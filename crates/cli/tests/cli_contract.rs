@@ -689,6 +689,86 @@ fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
     assert_eq!(requests[6].json(), json!({"strategy":"shared-queue"}));
 }
 
+#[test]
+fn runtime_config_get_selects_global_and_namespace_endpoints() {
+    let home = TempDir::new();
+    let response = json!({"revision":7,"values":{"strategy":"per-function"}});
+    let spec = || FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec());
+    let server = FakeServer::start(vec![
+        spec(),
+        FakeResponse::json(200, response.clone()),
+        spec(),
+        FakeResponse::json(200, response.clone()),
+    ]);
+    let endpoint = server.url();
+    for namespace in [None, Some("scheduler")] {
+        let mut args = vec!["--endpoint", &endpoint, "control-plane", "config", "get"];
+        args.extend(namespace);
+        let run = run_cli(&args, &[], None, home.path());
+        assert_exit(&run, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&run.stdout).unwrap(),
+            response
+        );
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .map(|request| request.target.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "/openapi.yaml",
+            "/v1/admin/runtime-config",
+            "/openapi.yaml",
+            "/v1/admin/runtime-config/scheduler"
+        ]
+    );
+}
+
+#[test]
+fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![
+        FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec()),
+        FakeResponse::json(200, json!({"revision": "unknown"})),
+        FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec()),
+    ]);
+    let endpoint = server.url();
+    for (spec, message) in [
+        (
+            "expectedRevision: null\nvalues: {}\n",
+            "snapshot has no integer revision",
+        ),
+        (
+            "expectedRevision: stale\nvalues: {}\n",
+            "'expectedRevision' must be an integer",
+        ),
+    ] {
+        let path = home.write("patch.yaml", spec);
+        let run = run_cli(
+            &[
+                "--endpoint",
+                &endpoint,
+                "control-plane",
+                "config",
+                "patch",
+                "scheduler",
+                "-f",
+                path.to_str().unwrap(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| request.method == "GET"));
+}
+
 // ---------------------------------------------------------------------------
 // Real TCP fake control plane
 // ---------------------------------------------------------------------------
@@ -3027,6 +3107,37 @@ fn exec_watch_rejects_negative_polling_interval_before_contacting_the_server() {
     );
     assert_exit(&run, 70);
     assert!(run.stderr.contains("Invalid --interval duration: -PT1S"));
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn exec_watch_rejects_empty_time_components_in_either_case() {
+    // Java issue #348: an empty lowercase time section was accepted by the JDK.
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![]);
+    let endpoint = server.url();
+    for interval in ["P1DT", "P1Dt"] {
+        let run = run_cli(
+            &[
+                "exec",
+                "get",
+                "e1",
+                "--watch",
+                "--interval",
+                interval,
+                "--endpoint",
+                &endpoint,
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(
+            run.stderr
+                .contains(&format!("Invalid --interval duration: {interval}"))
+        );
+    }
     assert_eq!(server.request_count(), 0);
 }
 
