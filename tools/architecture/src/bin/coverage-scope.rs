@@ -92,10 +92,23 @@ impl LineCounts {
     }
 }
 
+fn product_component(path: &Path) -> Option<&str> {
+    if path.extension()?.to_str()? != "rs" {
+        return None;
+    }
+    if let Ok(path) = path.strip_prefix("crates") {
+        return path.components().next()?.as_os_str().to_str();
+    }
+    ["xtask", "tools/containerd-transport-probe"]
+        .into_iter()
+        .find(|prefix| path.starts_with(prefix))
+}
+
 fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>> {
     let mut product = LineCounts::default();
     let mut tests = LineCounts::default();
     let mut other = LineCounts::default();
+    let mut components: BTreeMap<String, LineCounts> = BTreeMap::new();
     for (file, lines) in sources {
         let path = file.strip_prefix(root).unwrap_or(&file);
         if path
@@ -105,11 +118,8 @@ fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>>
             for covered in lines.into_values() {
                 tests.record(covered);
             }
-        } else if ["crates", "xtask", "tools/containerd-transport-probe"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-            && path.extension().is_some_and(|ext| ext == "rs")
-        {
+        } else if let Some(component) = product_component(path) {
+            let component = components.entry(component.to_owned()).or_default();
             let source = read_to_string(&file)?;
             let spans = test_spans(&source).map_err(|error| {
                 format!("{}: cannot parse Rust source: {error}", path.display())
@@ -119,6 +129,7 @@ fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>>
                     tests.record(covered);
                 } else {
                     product.record(covered);
+                    component.record(covered);
                 }
             }
         } else {
@@ -130,7 +141,16 @@ fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>>
     if product.total == 0 {
         return Err("no product lines found under the current worktree".into());
     }
-    Ok(json!({"product": product.summary(), "tests": tests.summary(), "other": other.summary()}))
+    let components: BTreeMap<_, _> = components
+        .into_iter()
+        .map(|(component, counts)| (component, counts.summary()))
+        .collect();
+    Ok(json!({
+        "product": product.summary(),
+        "components": components,
+        "tests": tests.summary(),
+        "other": other.summary(),
+    }))
 }
 
 fn test_spans(source: &str) -> syn::Result<Vec<RangeInclusive<usize>>> {

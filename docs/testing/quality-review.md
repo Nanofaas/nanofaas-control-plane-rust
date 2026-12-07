@@ -39,14 +39,12 @@ Per le composizioni si parte dai manifest e dalle ricette, con una prova
 per ogni percorso che cambia il codice compilato. Le suite usano
 `cargo llvm-cov --no-report` in un target pulito e condiviso, seguite
 da `cargo llvm-cov report --json`. LLVM calcola numeratore e denominatore
-sugli oggetti strumentati e sui profili uniti. Il conteggio delle sole
-righe esportate come `DA` in LCOV differisce dal riepilogo LLVM e quindi
-non viene usato come denominatore. Protocollo, CLI, control
-plane, backend containerd e tooling di distribuzione vanno riportati anche
-separatamente. Si documentano codice condizionale, test inline, sorgenti
-generate e processi terminati senza possibilità di scrivere il profilo.
-Il report di accettazione distingue il codice mai compilato dal codice
-strumentato ma mai percorso.
+sugli oggetti strumentati e sui profili uniti. Il secondo conteggio
+usa le righe `DA` di LCOV come denominatore per il solo codice prodotto.
+I due denominatori seguono criteri differenti. Il report LCOV riporta
+anche protocollo, CLI, control plane, backend containerd e tooling di
+distribuzione separatamente. La descrizione del perimetro distingue il
+codice fuori dalle build selezionate dal codice strumentato ma mai percorso.
 
 La misura iniziale del workspace sulla baseline ha eseguito 1.750 test
 con 19 ignorati. LLVM ha contato 45.958/52.155 righe strumentate
