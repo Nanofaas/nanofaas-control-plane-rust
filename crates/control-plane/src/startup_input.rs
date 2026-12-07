@@ -1579,12 +1579,14 @@ fn apply_canonical_value(
             state
                 .config
                 .concurrency_control_default_target_in_flight_per_pod =
-                parse_controller_default_target(source, value)?;
+                parse_controller_override(source, value)?
+                    .unwrap_or(DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET);
         }
         #[cfg(feature = "concurrency-control")]
         "nanofaas.concurrency-control.total-budget" => {
             state.config.concurrency_control_total_budget =
-                parse_controller_total_budget(source, value)?;
+                parse_controller_override(source, value)?
+                    .unwrap_or_else(default_concurrency_control_total_budget);
         }
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         "nanofaas.admission.profile" => {
@@ -1810,26 +1812,13 @@ fn parse_controller_poll_interval(source: &str, value: &str, default: u64) -> Re
     }
 }
 
-/// Spring `Integer` binding for the nullable adaptive fallback: empty/null or a
-/// nonpositive value uses 2; whitespace-only fails.
+/// Spring Integer binding for nullable controller settings. Only a
+/// positive override replaces the default. Whitespace-only values fail.
 #[cfg(feature = "concurrency-control")]
-fn parse_controller_default_target(source: &str, value: &str) -> Result<i32, String> {
-    match spring_integer(value) {
-        Ok(Some(parsed)) if parsed > 0 => Ok(parsed),
-        Ok(_) => Ok(DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET),
-        Err(()) => Err(format!("{source} is not a valid integer value")),
-    }
-}
-
-/// Spring `Integer` binding for the nullable budget: empty/null or nonpositive
-/// derives the runtime CPU-based default; whitespace-only fails.
-#[cfg(feature = "concurrency-control")]
-fn parse_controller_total_budget(source: &str, value: &str) -> Result<i32, String> {
-    match spring_integer(value) {
-        Ok(Some(parsed)) if parsed > 0 => Ok(parsed),
-        Ok(_) => Ok(default_concurrency_control_total_budget()),
-        Err(()) => Err(format!("{source} is not a valid integer value")),
-    }
+fn parse_controller_override(source: &str, value: &str) -> Result<Option<i32>, String> {
+    spring_integer(value)
+        .map(|parsed| parsed.filter(|&number| number > 0))
+        .map_err(|()| format!("{source} is not a valid integer value"))
 }
 
 fn apply_environment(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
