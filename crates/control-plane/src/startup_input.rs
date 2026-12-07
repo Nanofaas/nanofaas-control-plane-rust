@@ -53,6 +53,7 @@ const COMPACT_OUTCOME_BYTES: i64 = 116;
 const DEFAULT_HTTP_MAX_IN_MEMORY_MB: i32 = 16;
 /// Java `HttpClientProperties.DEFAULT_MAX_IDLE_TIME_MS`.
 const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
+const ASYNC_ENABLED_ENV_ALIAS: &str = "NANOFAAS_INVOCATION_ASYNC_ENABLED";
 
 /// Canonical properties supported in this build.
 /// Each row is `(canonical property, canonical environment spelling)`.
@@ -605,7 +606,7 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
     },
     UnsupportedInput {
         property: "nanofaas.invocation.async-enabled",
-        env: "NANOFAAS_INVOCATION_ASYNC_ENABLED",
+        env: ASYNC_ENABLED_ENV_ALIAS,
         area: "the async-queue module (not built in this binary)",
     },
     #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
@@ -1840,12 +1841,12 @@ fn apply_environment(state: &mut ParseState, environment: &Environment) -> Resul
         && environment
             .get("NANOFAAS_INVOCATION_ASYNCENABLED")
             .is_none()
-        && let Some(value) = environment.get("NANOFAAS_INVOCATION_ASYNC_ENABLED")
+        && let Some(value) = environment.get(ASYNC_ENABLED_ENV_ALIAS)
     {
         apply_canonical_value(
             "nanofaas.invocation.async-enabled",
             value,
-            "NANOFAAS_INVOCATION_ASYNC_ENABLED",
+            ASYNC_ENABLED_ENV_ALIAS,
             state,
         )?;
     }
@@ -2162,16 +2163,9 @@ fn reject_unsupported_environment(environment: &Environment) -> Result<(), Strin
 }
 
 fn is_supported_env(key: &str) -> bool {
-    supported_inputs().any(|(_, env)| env == key) || {
-        #[cfg(feature = "async-queue")]
-        {
-            key == "NANOFAAS_INVOCATION_ASYNC_ENABLED"
-        }
-        #[cfg(not(feature = "async-queue"))]
-        {
-            false
-        }
-    }
+    supported_inputs().any(|(_, env)| env == key)
+        || (cfg!(any(feature = "async-queue", feature = "sync-queue"))
+            && key == ASYNC_ENABLED_ENV_ALIAS)
 }
 
 fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
@@ -4173,6 +4167,22 @@ mod tests {
         assert_eq!(config.admission_profile, AdmissionProfile::FunctionQueue);
         assert_eq!(config.initial_strategy, "shared-queue");
         assert!(config.async_enabled, "profile default enables async");
+    }
+
+    #[cfg(all(feature = "sync-queue", not(feature = "async-queue")))]
+    #[test]
+    fn sync_only_build_accepts_both_async_enabled_environment_spellings() {
+        let canonical = parse_ok(&[], &[("NANOFAAS_INVOCATION_ASYNCENABLED", "true")]);
+        let alias = parse_ok(&[], &[("NANOFAAS_INVOCATION_ASYNC_ENABLED", "true")]);
+        assert!(canonical.async_enabled && alias.async_enabled);
+        let explicit = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_INVOCATION_ASYNCENABLED", "false"),
+                ("NANOFAAS_INVOCATION_ASYNC_ENABLED", "true"),
+            ],
+        );
+        assert!(!explicit.async_enabled);
     }
 
     #[cfg(feature = "sync-queue")]
