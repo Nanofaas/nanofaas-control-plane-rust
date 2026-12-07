@@ -384,3 +384,51 @@ Il lookup dell’inventario Docker/Podman decodifica l’indice di replica
 una volta e usa la stessa rappresentazione per il controllo e il
 recupero. Il parser delle porte gestisce il risultato vuoto in un solo
 punto. Passano 47 prove dell’adapter con runtime simulato.
+
+## Checkpoint Linux sul codice prodotto
+
+Sul sorgente `4aecec5` sono passate 9.974 esecuzioni di test in 103
+suite, con 92 ignorate. La matrice ha aggiunto le suite esistenti di
+concorrenza, timer e contatori. Le prove native hanno verificato sia
+il control plane con riavvio del daemon (97,78 s) sia il trasporto
+containerd con assegnazione CNI, esecuzione e rimozione del task
+(0,48 s). Il riepilogo LLVM conta 68.059/74.337 righe (91,55%).
+
+Il riepilogo LCOV separato conta **43.324/47.945 righe di prodotto
+(90,36%)**. Nel checkpoint precedente `4402aac` lo stesso strumento
+conta 43.056/47.978 (89,74%). Una fixture copre il caso reale del
+file `xtask/src/modules.rs`, che LLVM può attribuire a un secondo
+percorso quando viene incluso dal build script del control plane.
+
+| Componente | Righe coperte | Copertura |
+| --- | ---: | ---: |
+| Control plane | 39.342/43.387 | 90,68% |
+| CLI | 1.912/2.163 | 88,40% |
+| Protocollo | 168/179 | 93,85% |
+| Trasporto containerd | 1.105/1.300 | 85,00% |
+| `xtask` | 797/916 | 87,01% |
+
+## Pubblicazione artefatti e reconcile Kubernetes
+
+In `xtask/src/lib.rs` quattro scrittori sincronizzati hanno riprodotto
+l’assenza del binario anche dopo una risposta di pubblicazione riuscita.
+I lock di compilazione separano checkout e feature ma non proteggevano
+una destinazione comune. `write_artifact` riserva ora la destinazione
+con una directory di staging esclusiva, controlla il contenuto dopo
+averla acquisita e completa entrambi i file prima dei rename. Solo il
+proprietario ripulisce i file aperti dal proprio tentativo. Il percorso
+Java confrontato usa il task Gradle `bootJar` per `app.jar`; il
+publisher della coppia binario e manifest appartiene al port Rust.
+La prova è passata 32 volte dopo la correzione, passano 54 test `xtask`
+e Clippy stretto. DeepSeek ha verificato il confine di ownership e
+segnalato di riportare il percorso di staging nella diagnostica.
+
+Rivisti `kubernetes_resources.rs`, `kubernetes_resource_manager.rs`
+e `kubernetes_provider.rs`. I tre moduli condividono la derivazione del
+nome `fn-…`, conservando i nomi già persistiti. Il costruttore del Service
+restituisce l’oggetto direttamente. Il recupero fa un solo POST quando il
+Service manca oppure dopo DELETE e attesa se deve sostituirlo. Un Service
+headless esistente evita la costruzione dell’oggetto e le scritture.
+La revisione della patch DeepSeek ha mantenuto questa costruzione lazy.
+Sono passate 363 prove Kubernetes, incluse le fixture Java, e 17 prove
+catalogo (4 ignorate).
