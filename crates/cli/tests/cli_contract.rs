@@ -2863,8 +2863,12 @@ fn invoke_escapes_the_function_name_in_the_path() {
 #[test]
 fn exec_get_prints_the_execution_json() {
     let home = TempDir::new();
-    let body = execution_status();
-    let server = FakeServer::start(vec![FakeResponse::json(200, body.clone())]);
+    let body = br#"{
+        "executionId":"e1","status":"success","startedAt":"2025-01-02T03:04:05.123456789Z",
+        "finishedAt":"1969-12-31T23:59:58.500Z","output":{"z":1.000000000000000000001,"a":2},
+        "error":{"code":"fixture","future":1},"coldStart":null,"futureField":42
+    }"#;
+    let server = FakeServer::start(vec![FakeResponse::body(200, body.to_vec())]);
     let run = run_cli(
         &["exec", "get", "e1", "--endpoint", &server.url()],
         &[],
@@ -2872,7 +2876,14 @@ fn exec_get_prints_the_execution_json() {
         home.path(),
     );
     assert_exit(&run, 0);
-    assert_stdout_json(&run, &body);
+    assert_eq!(
+        run.stdout.trim(),
+        concat!(
+            r#"{"executionId":"e1","status":"success","startedAt":1735787045.123456789,"finishedAt":-1.500000000,"#,
+            r#""output":{"z":1.000000000000000000001,"a":2},"error":{"code":"fixture","message":null},"#,
+            r#""coldStart":false,"initDurationMs":null,"statusCode":null,"headers":null,"encoding":null}"#
+        )
+    );
     assert_eq!(server.requests()[0].method, "GET");
     assert_eq!(server.requests()[0].target, "/v1/executions/e1");
 }
@@ -2882,7 +2893,7 @@ fn exec_watch_prints_intermediate_status_and_stops_at_terminal_status() {
     let home = TempDir::new();
     let server = FakeServer::start(vec![
         FakeResponse::body(200, b"{\n  \"status\":\"queued\"\n}".to_vec()),
-        FakeResponse::json(200, json!({"status":"running"})),
+        FakeResponse::body(200, br#"{"status":"running","startedAt":1E-9}"#.to_vec()),
         FakeResponse::json(200, execution_status()),
     ]);
     let run = run_cli(
@@ -2910,6 +2921,21 @@ fn exec_watch_prints_intermediate_status_and_stops_at_terminal_status() {
                 .to_string()
         })
         .collect::<Vec<_>>();
+    let rows: Vec<Value> = run
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0].get("executionId"), Some(&Value::Null));
+    assert_eq!(rows[0]["coldStart"], false);
+    assert!(
+        run.stdout
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains(r#""startedAt":1E-9"#)
+    );
+    assert!(rows[2]["finishedAt"].is_number());
     assert_eq!(statuses, ["queued", "running", "success"]);
     assert_eq!(server.request_count(), 3);
 }
@@ -2938,10 +2964,10 @@ fn exec_watch_never_polls_again_after_its_deadline() {
         home.path(),
     );
     assert_exit(&run, 70);
-    assert_eq!(
-        run.stdout.lines().collect::<Vec<_>>(),
-        [r#"{"status":"queued"}"#]
-    );
+    let mut lines = run.stdout.lines();
+    let status: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(status["status"], "queued");
+    assert!(lines.next().is_none());
     assert!(run.stderr.contains("Timeout waiting for execution: e1"));
     assert_eq!(server.request_count(), 1);
 }
@@ -3542,7 +3568,7 @@ fn real_invocation_and_status_roundtrip() {
         archived["output"].is_null(),
         "keyless retained status must be compact"
     );
-    assert!(archived["finishedAt"].is_string());
+    assert!(archived["finishedAt"].is_number());
     let chosen_error = run_cli(
         &["--endpoint", &endpoint, "invoke", "echo", "-d", "2"],
         &[],

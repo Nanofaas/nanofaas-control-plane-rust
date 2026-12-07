@@ -141,10 +141,10 @@ impl ControlPlaneClient {
         }
     }
 
-    pub async fn get_execution_json(
+    pub(crate) async fn get_execution_body(
         &self,
         execution_id: &str,
-    ) -> Result<(Vec<u8>, Value), ClientError> {
+    ) -> Result<Vec<u8>, ClientError> {
         let url = self.endpoint(&format!(
             "v1/executions/{}",
             encode_path_segment(execution_id)
@@ -160,9 +160,7 @@ impl ControlPlaneClient {
                 &response.body,
             ));
         }
-        let value = serde_json::from_slice(&response.body)
-            .map_err(|_| ClientError::Parse("Failed to parse JSON"))?;
-        Ok((response.body, value))
+        Ok(response.body)
     }
 
     pub(crate) async fn openapi(&self) -> Result<Vec<u8>, ClientError> {

@@ -378,12 +378,26 @@ Jackson 2.23.0 e il modulo Java Time, sia in modalità singola sia in
 stampa del comando. La CLI Rust release è stata interrogata in entrambe
 le modalità con la stessa risposta HTTP su loopback.
 
-| Proprietà della fixture | stdout Java | stdout Rust corrente |
+| Proprietà della fixture | stdout Java | stdout Rust prima della correzione |
 | --- | --- | --- |
 | `startedAt: "2025-01-02T03:04:05.123456789Z"` | Numero `1735787045.123456789` | Stringa ISO |
 | `finishedAt: "2025-01-02T03:04:06Z"` | Numero `1735787046.000000000` | Stringa ISO |
 | `futureField: 42` | Campo scartato | Campo conservato |
 | Campi conosciuti omessi | Valore `null`, `coldStart` uguale a `false` | Campi assenti |
 
-L’allineamento richiede una decisione sulla compatibilità dello stdout
-Rust. Il caso è circoscritto alla proiezione CLI dello stato di esecuzione.
+Il 2026-12-07 l’utente ha approvato l’allineamento. Entrambe le modalità
+stampano lo stesso record compatto, con secondi Unix numerici e precisione
+al nanosecondo. La CLI conserva le cifre e l’ordine delle proprietà
+dell’output della funzione. Il parsing ISO usa `jiff` nella sola CLI.
+L’API del server, gli SDK e le scadenze di `--watch` conservano i loro contratti.
+
+La prova release ha eseguito 92 test, comprese le due prove contro il
+control plane release. Clippy è passato su tutti i target della CLI.
+L’oracolo Java e le due modalità Rust hanno restituito gli stessi byte
+per il caso con offset ISO, cifra al nanosecondo, epoch negativo
+frazionario e un campo sconosciuto. Il grafo normale e di build del core
+continua a escludere `jiff`.
+
+La CLI Linux x86_64 pesa 7.460.272 byte, 229.712 byte in più della
+release precedente. SHA-256
+`3c3b092c10befcd11afe120094dbe5abc515a56e77a1777a74683ac8e30151da`.

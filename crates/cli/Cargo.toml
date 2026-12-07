@@ -16,6 +16,7 @@ default = []
 [dependencies]
 nanofaas-protocol = { path = "../protocol" }
 base64 = "0.23"
+jiff = { version = "=0.2.46", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 serde_yaml = "0.9"
