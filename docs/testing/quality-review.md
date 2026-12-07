@@ -600,3 +600,44 @@ Il conteggio per righe LCOV attribuisce al prodotto **43.336/47.932
 **68.166/74.413 (91,61%)**, includendo percorsi di test compilati. Il
 checkpoint è il commit pubblicato `49d79b8cd4f8574fb709621db7930f98f74bef3b`.
 I cambiamenti successivi richiedono la propria misura.
+
+## Forecasting, autoscaler e one-shot V1
+
+Rivisti i percorsi Oracle, i modelli e le osservazioni di forecasting, il
+calcolo e il worker dell’autoscaler, le fasi del coordinatore one-shot,
+lo scambio READY, l’attuatore e il passaggio fra epoche. Rivisti anche il
+pool ordinario, la readiness dei container, il recupero containerd e le
+ricevute CNI. La pulizia P2P ha riguardato il parsing dell’endpoint,
+l’ammissione dei metadati e la coda delle ritrasmissioni.
+
+- Due upload Oracle potevano associare alla prima risposta la revisione
+  di un secondo upload. Rust risponde usando la stessa istantanea
+  immutabile che ha appena installato. Il probe concorrente Java esegue
+  lo store originale e riproduce l’interleaving della response.
+  [Issue Java #352](https://github.com/Nanofaas/nanofaas/issues/352).
+- Un record ripristinato con minimo superiore al massimo arrestava
+  l’intero worker Rust. La prova di processo usa due Deployment già
+  pronti su API Kubernetes locale simulata e verifica che la funzione
+  valida continui a pubblicare le metriche. Java intercetta già il
+  fallimento del calcolo per singola funzione. Passano 21 prove sulle
+  formule e 17 prove di processo del catalogo, con quattro ignorate.
+- Nel one-shot V1 il tempo ancora disponibile veniva misurato da
+  prima del congelamento degli input. La regressione locale passa da
+  `Expired` a una scadenza a 140 ms, di cui 40 ancora disponibili
+  dopo il congelamento. Il budget resta misurato dall’avvio monotono.
+  Il probe sul coordinatore Java originale conferma la stessa
+  scadenza anticipata. [Issue Java #353](https://github.com/Nanofaas/nanofaas/issues/353).
+
+DeepSeek ha implementato la pubblicazione Oracle, la correzione
+dell’origine V1 e parti della pulizia del solver e del pool. La revisione
+ha completato la proprietà di dispatch e rilascio del pool, verificato
+l’ordine di selezione e gli stati di drenaggio. Ha confrontato i comportamenti Java. Le tre
+semplificazioni P2P sono state applicate dopo che il relativo incarico
+DeepSeek ha raggiunto il timeout.
+
+Nella ricetta Docker one-shot pubblica passano 1.396 prove di libreria,
+con 11 ignorate, e una prova di processo sulle route. Passano anche
+le sei prove di processo nella composizione P2P dedicata, Clippy stretto
+del workspace sui target normali e 75 test Python. Le dieci regole
+sorgente passano nel perimetro documentato. Il grafo Cargo normal/build
+del core esclude le dipendenze Kubernetes.
