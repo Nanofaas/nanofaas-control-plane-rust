@@ -472,3 +472,39 @@ risultato. La fixture osservava un tentativo di import Docker. Il
 packager rifiuta ora la libreria irrisolta prima dell’import. Passano
 le tre prove negative con Docker simulato. Il percorso Java usa
 la propria immagine JVM e non richiama questo packager.
+
+## Checkpoint successivo e inventario
+
+Su `6beaf04`, la matrice Linux ha completato 9.984 esecuzioni con 92
+ignorate e le due prove native containerd. LCOV conta **43.294/47.898
+righe di prodotto (90,39%)**. LLVM conta 68.083/74.336 (91,59%).
+I 2.501 grafi di dipendenze e le 10 regole sui sorgenti sono passati,
+insieme alle relative fixture. Il controllo sorgente segnala ancora
+8.789 riferimenti irrisolti nel perimetro descritto dalla documentazione
+architetturale. Clippy stretto sui target normali è passato.
+
+L’inventario ha letto e calcolato l’hash di tutti i 1.470 file tracciati
+su `6beaf04`. Il controllo AST ha accettato 481 sorgenti Rust e ha
+rilevato le due fixture intenzionalmente non valide. Sono validi i
+209 file JSON e JSONL, i 113 script Python, i 31 script shell e i
+37 file TOML o lock. Sono stati risolti 706 link Markdown relativi e
+87 riferimenti letterali da `include_str!` e `include_bytes!`. Questi
+controlli leggono il sorgente e i riferimenti senza espandere macro.
+Le sei ricette e il preset `java-default` passano `xtask`.
+
+In `capacity.rs`, `queue.rs`, `concurrency_governor.rs`, `resolve.rs`
+e `image_user.rs` sono stati rivisti il rilascio del reader prima
+della riserva, il lock dei listener, l’annullamento del governor,
+il calcolo delle cifre CPU e il risultato dello smontaggio OCI.
+DeepSeek ha verificato la cancellazione e i quattro esiti OCI.
+Passano 51 prove di coda, controller e default, 13 prove del registro
+e 4 di configurazione e utente OCI. La fixture OCI sintetica non
+esegue i mount nativi.
+
+Nel lotto one-shot sono stati esaminati `offload_auction_exchange.rs`,
+`offload_auction_memory.rs`, `offload_clock_health.rs`,
+`offload_epoch_events.rs`, `offload_round_inbox.rs`,
+`offload_route_view.rs`, `offload_router.rs` e `offload_routing_plan.rs`.
+FIFO, crediti e scadenze hanno owner distinti. Restano le strutture
+limitate già usate per i roster e le ricevute. La revisione manuale
+degli altri moduli e degli oracoli continua.
