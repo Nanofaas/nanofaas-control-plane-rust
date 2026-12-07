@@ -96,28 +96,13 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     pub(crate) fn parse(endpoint: &str) -> Result<Self, PoolError> {
-        let url =
-            url::Url::parse(endpoint).map_err(|error| PoolError::InvalidUrl(error.to_string()))?;
-        let scheme = match url.scheme() {
-            "http" => Scheme::Http,
-            "https" => Scheme::Https,
-            other => return Err(PoolError::UnsupportedScheme(other.to_string())),
-        };
-        let host = match url.host() {
-            Some(url::Host::Domain(domain)) => domain.to_string(),
-            Some(url::Host::Ipv4(address)) => address.to_string(),
-            Some(url::Host::Ipv6(address)) => format!("[{}]", address),
-            None => return Err(PoolError::InvalidUrl("endpoint has no host".to_string())),
-        };
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| PoolError::InvalidUrl("endpoint has no port".to_string()))?;
+        let (url, key) = parse_destination(endpoint)?;
         let path_and_query = match url.query() {
             Some(query) => format!("{}?{}", url.path(), query),
             None => url.path().to_string(),
         };
         Ok(Self {
-            key: DestinationKey { scheme, host, port },
+            key,
             path_and_query,
             authorization: url_basic_authorization(&url),
         })
@@ -138,23 +123,32 @@ impl Endpoint {
     pub(crate) fn authorization(&self) -> Option<&str> {
         self.authorization.as_deref()
     }
-
-    fn reference_address(&self) -> ReferenceAddress {
-        ReferenceAddress {
-            host: self.key.host.clone(),
-            port: self.key.port,
-        }
-    }
 }
 
-/// D14: reuse the existing HTTP/HTTPS endpoint parser for references. Other
-/// schemes and unparseable values hold no reference; registration and LOCAL
-/// behavior are unchanged.
+fn parse_destination(endpoint: &str) -> Result<(url::Url, DestinationKey), PoolError> {
+    let url =
+        url::Url::parse(endpoint).map_err(|error| PoolError::InvalidUrl(error.to_string()))?;
+    let scheme = match url.scheme() {
+        "http" => Scheme::Http,
+        "https" => Scheme::Https,
+        other => return Err(PoolError::UnsupportedScheme(other.to_string())),
+    };
+    let host = match url.host() {
+        Some(url::Host::Domain(domain)) => domain.to_string(),
+        Some(url::Host::Ipv4(address)) => address.to_string(),
+        Some(url::Host::Ipv6(address)) => format!("[{}]", address),
+        None => return Err(PoolError::InvalidUrl("endpoint has no host".to_string())),
+    };
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| PoolError::InvalidUrl("endpoint has no port".to_string()))?;
+    Ok((url, DestinationKey { scheme, host, port }))
+}
+
+/// D14: references and connections use the same normalized HTTP destination.
 fn endpoint_reference(endpoint: Option<&str>) -> Option<ReferenceAddress> {
-    let endpoint = endpoint?;
-    Endpoint::parse(endpoint)
-        .ok()
-        .map(|endpoint| endpoint.reference_address())
+    let (_, DestinationKey { host, port, .. }) = parse_destination(endpoint?).ok()?;
+    Some(ReferenceAddress { host, port })
 }
 
 /// The locked Reqwest URL-userinfo behavior. A username that is not valid UTF-8
@@ -344,14 +338,13 @@ impl HttpPool {
                 .references
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous = references.remove(name);
-            if let Some(next) = next.clone() {
-                references.insert(name.to_string(), next);
-            }
-            let retire = previous.filter(|previous| {
-                next.as_ref() != Some(previous)
-                    && !references.values().any(|address| address == previous)
-            });
+            let previous = match next {
+                Some(next) if references.get(name) == Some(&next) => return,
+                Some(next) => references.insert(name.to_owned(), next),
+                None => references.remove(name),
+            };
+            let retire =
+                previous.filter(|previous| !references.values().any(|address| address == previous));
             retire
                 .map(|address| self.take_destinations_at(&address))
                 .unwrap_or_default()
@@ -376,18 +369,10 @@ impl HttpPool {
             .destinations
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let keys: Vec<DestinationKey> = destinations
-            .keys()
-            .filter(|key| key.host == address.host && key.port == address.port)
-            .cloned()
-            .collect();
-        let mut removed = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some(destination) = destinations.remove(&key) {
-                removed.push(destination);
-            }
-        }
-        removed
+        destinations
+            .extract_if(|key, _| key.host == address.host && key.port == address.port)
+            .map(|(_, destination)| destination)
+            .collect()
     }
 
     /// One explicit small snapshot for the management gauges. `connections`
