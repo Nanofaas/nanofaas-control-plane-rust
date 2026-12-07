@@ -36,10 +36,12 @@ cargo llvm-cov --workspace --locked --offline --json --output-path target/covera
 ```
 
 Per le composizioni si parte dai manifest e dalle ricette, con una prova
-per ogni percorso che cambia il codice compilato. La copertura aggregata
-riporta numeratore e denominatore a partire dalle linee uniche per percorso
-e numero riga. I report di composizione restano consultabili per far
-emergere percorsi specifici con bassa copertura. Protocollo, CLI, control
+per ogni percorso che cambia il codice compilato. Le suite usano
+`cargo llvm-cov --no-report` in un target pulito e condiviso, seguite
+da `cargo llvm-cov report --json`. LLVM calcola numeratore e denominatore
+sugli oggetti strumentati e sui profili uniti. Il conteggio delle sole
+righe esportate come `DA` in LCOV differisce dal riepilogo LLVM e quindi
+non viene usato come denominatore. Protocollo, CLI, control
 plane, backend containerd e tooling di distribuzione vanno riportati anche
 separatamente. Si documentano codice condizionale, test inline, sorgenti
 generate e processi terminati senza possibilità di scrivere il profilo.
@@ -59,6 +61,13 @@ righe strumentate (92,29%). La CLI passa a 1.951/2.304 (84,68%).
 Nessun file di profilo è rimasto nelle directory dei sorgenti.
 Il risultato include percorsi di test inline e non comprende ancora
 l’unione delle build opzionali.
+
+I test generici sono avviati con il workspace core. Per le ricette
+opzionali si affiancano test di libreria e suite che configurano
+i provider della ricetta. La suite core M1 senza provider, per esempio,
+incontra un vero client Kubernetes con il preset `java-default` e
+richiede un ambiente diverso per la registrazione `DEPLOYMENT`.
+Il test core ora indica il nome esatto del contratto in caso di timeout.
 
 Un processo figlio strumentato deve ereditare `LLVM_PROFILE_FILE` anche
 quando il test isola la configurazione applicativa con `env_clear()`.
@@ -90,3 +99,14 @@ senza componenti. La CLI Java originale compilata da `8a681ff4`
 invia una GET con `--interval P1Dt` e rifiuta `--interval P1DT`.
 La CLI Rust rifiuta entrambe le forme prima di inviare richieste.
 [Issue Java #348](https://github.com/Nanofaas/nanofaas/issues/348).
+
+DeepSeek via Claude Code con effort `xhigh` ha riesaminato il diff
+del harness. Ha verificato tutte le chiamate ad ambiente isolato e
+la conservazione della semantica dei processi figli. La successiva
+semplificazione dei test di lifecycle riusa il server di test
+condiviso e ha passato le sette prove più i 40 contratti core.
+I 93 test della CLI passano, con due prove esterne lasciate ignorate.
+
+La riscrittura locale della conversione del segno del parser ha
+conservato esattamente tutti i 5.006 risultati Rust. Il percorso di
+input JSON inline riusa la stringa ricevuta dalla CLI.
