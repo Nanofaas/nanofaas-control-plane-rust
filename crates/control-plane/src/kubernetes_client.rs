@@ -790,12 +790,9 @@ fn facade_client(state: &Arc<State>, default_namespace: String) -> Client {
 }
 
 fn clear_source_native_auth(auth: &mut kube::config::AuthInfo) {
-    auth.token = None;
-    auth.token_file = None;
+    clear_non_basic_auth(auth);
     auth.username = None;
     auth.password = None;
-    auth.auth_provider = None;
-    auth.exec = None;
 }
 
 fn clear_non_basic_auth(auth: &mut kube::config::AuthInfo) {

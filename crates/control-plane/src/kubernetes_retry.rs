@@ -1,9 +1,7 @@
-//! Test-only Kubernetes management retry policy and Retry-After parsing.
+//! Kubernetes management retry policy and Retry-After parsing.
 //!
-//! Compiled for the private test suite and the optional provider feature. The
-//! policy follows Fabric8 8.0.0's bounded
-//! management retries, with D24 using the computed Retry-After delay instead
-//! of the dependency's premature retry timing.
+//! The optional provider uses Fabric8 8.0.0's bounded retry schedule.
+//! D24 applies the server's Retry-After when it exceeds the backoff.
 
 use std::error::Error as StdError;
 use std::time::Duration;
@@ -43,7 +41,7 @@ pub(crate) fn retry_after_duration(value: Option<&str>, now: Timestamp) -> Durat
     // seconds, including a leading plus and overflow rejection.
     if let Ok(seconds) = value.parse::<i32>() {
         return if seconds > 0 {
-            Duration::from_millis(seconds as u64 * 1000)
+            Duration::from_secs(seconds as u64)
         } else {
             Duration::ZERO
         };
