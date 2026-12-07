@@ -9,10 +9,10 @@ momento dell’integrazione.
 | Lotto | Confini della revisione | Stato |
 | --- | --- | --- |
 | Protocollo | `crates/protocol`, tipi wire e parser condivisi | Cinque file baseline revisionati, fix verificato |
-| CLI e distribuzione | `crates/cli`, `xtask`, ricette e comandi di packaging | Da rivedere |
-| Core | Registro, catalogo, API, dispatch, retry, callback, pool, code e controllo carico | Da rivedere |
-| Moduli opzionali | Provider, P2P, forwarding, offload, forecasting e composizione | Da rivedere |
-| Verifiche e documentazione | Test e fixture, script, tool, oracoli, documenti e file radice | Da rivedere |
+| CLI e distribuzione | `crates/cli`, `xtask`, ricette e comandi di packaging | CLI e composizione revisionate, resta il resto del packaging |
+| Core | Registro, catalogo, API, dispatch, retry, callback, pool, code e controllo carico | Scheduler, idempotenza e ingresso HTTP revisionati, altri percorsi in esame |
+| Moduli opzionali | Provider, P2P, forwarding, offload, forecasting e composizione | Revisionati endpoint, codec e framing P2P, header offload e parte del trasporto OCI |
+| Verifiche e documentazione | Test e fixture, script, tool, oracoli, documenti e file radice | Eseguiti controlli automatici e lotti mirati, revisione del contenuto in corso |
 
 DeepSeek via Claude Code riceve incarichi circoscritti con effort `xhigh`.
 Codex legge sorgenti e patch, controlla ownership e lifecycle e verifica
@@ -286,7 +286,7 @@ e separatori. Passano la regressione e 131 test P2P. [Issue Java #350](https://g
 Rivisti anche framing, wire Java, envelope applicativo e la gestione
 locale delle richieste. Il probe del codec Java conserva il timeout
 anche mentre attende l’uscita del processo. Su loopback, le dieci prove
-di framing e interoperabilità con il codec originale Java 25 sono
+di framing e interoperabilità con il codec Java originale su JDK 25 sono
 passate, inclusi join in entrambe le direzioni, partenza e guasto.
 Il codec Java rigenera la fixture versionata byte per byte.
 
@@ -296,3 +296,25 @@ profonda alle build con coda. La soluzione verificata la elimina
 anche in quelle build. Il confronto del tipo JSON ignora il case ASCII
 senza allocare una `String`. Passano le 14 prove API e le suite di
 integrazione async (22) e sync (13).
+
+L’eseguibile P2P restituisce exit 1 con la diagnostica precisa oltre
+4.096 byte. Passano tutte le sei prove locali del processo P2P.
+
+La lettura limitata restituisce gli header posseduti dalla richiesta
+insieme al body. Invoke, enqueue e callback ne riusano i valori e
+l’ordine dei valori ripetuti. Le prove confermano la precedenza degli
+errori di lettura, i 40 contratti core, gli header ripetuti e le queue
+async e sync. La copia dell’intera mappa è stata rimossa dai tre percorsi.
+
+La CLI e il server condividono `FunctionResponse`. La mappa dei
+`deploymentObjects` si legge come vuota se assente, come già faceva
+la CLI. Il formato di spec della CLI mantiene la gestione dei campi
+sconosciuti del lettore Java. Passano 95 prove CLI, 8 del protocollo
+e Clippy stretto sui due crate.
+
+Il forwarding ordinario e one-shot condividono il filtro degli
+header nell’adattatore HTTP offload. La prova verifica primo valore,
+byte originali Latin-1, header di tracing, esclusioni di trasporto
+e proprietà degli header interni. Passano le 4 prove locali eager e
+pressure con un artefatto composto, 78 prove mirate offload e la suite
+di processo one-shot.
