@@ -11,6 +11,7 @@ use nanofaas_protocol::{
 };
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Accounting overhead for one retained registry entry.
@@ -548,7 +549,9 @@ impl FunctionUpdateRequest {
 
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
-    functions: BTreeMap<String, RegisteredFunction>,
+    /// Entries are shared between a published registry and a cloned candidate;
+    /// a mutation copies only the record it publishes.
+    functions: BTreeMap<String, Arc<RegisteredFunction>>,
     bytes: usize,
 }
 
@@ -568,7 +571,7 @@ impl Registry {
                 record.is_available()
                     && record.response.effective_execution_mode == ExecutionMode::Deployment
             })
-            .filter_map(AutoscaleTarget::read)
+            .filter_map(|record| AutoscaleTarget::read(record))
             .collect()
     }
     pub fn new() -> Self {
@@ -609,7 +612,7 @@ impl Registry {
                 crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
             registry.functions.insert(
                 name,
-                RegisteredFunction {
+                Arc::new(RegisteredFunction {
                     unavailable: availability(&entry),
                     entry,
                     response,
@@ -628,7 +631,7 @@ impl Registry {
                         feature = "containerd-backend"
                     ))]
                     pending_scale: None,
-                },
+                }),
             );
             registry.bytes = total_bytes;
         }
@@ -655,6 +658,7 @@ impl Registry {
             .map_or(0, Unavailable::removal_pending_bytes);
         let marker = Unavailable::removal_pending(resources);
         let marker_bytes = marker.removal_pending_bytes();
+        let function = Arc::make_mut(function);
         function.bytes = function
             .bytes
             .saturating_sub(previous_bytes)
@@ -741,7 +745,7 @@ impl Registry {
         let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
         self.functions.insert(
             name,
-            RegisteredFunction {
+            Arc::new(RegisteredFunction {
                 entry,
                 response: response.clone(),
                 bytes: entry_bytes,
@@ -760,7 +764,7 @@ impl Registry {
                     feature = "containerd-backend"
                 ))]
                 pending_scale: None,
-            },
+            }),
         );
         self.bytes = total_bytes;
         Ok(response)
@@ -794,19 +798,21 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
-        existing.entry = entry;
-        existing.response = response.clone();
-        existing.bytes = entry_bytes;
-        existing.unavailable = None;
-        #[cfg(any(
-            test,
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
-        ))]
-        {
-            existing.pending_update = false;
-        }
-        existing.pending_scale = None;
+        let generation = existing.generation;
+        *existing = Arc::new(RegisteredFunction {
+            entry,
+            response: response.clone(),
+            bytes: entry_bytes,
+            generation,
+            unavailable: None,
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            pending_update: false,
+            pending_scale: None,
+        });
         self.bytes = total_bytes;
         Ok(response)
     }
@@ -839,7 +845,7 @@ impl Registry {
         let generation = crate::generation::allocate().ok_or(RegistryError::GenerationExhausted)?;
         self.functions.insert(
             name,
-            RegisteredFunction {
+            Arc::new(RegisteredFunction {
                 entry,
                 response: response.clone(),
                 bytes: entry_bytes,
@@ -858,7 +864,7 @@ impl Registry {
                     feature = "containerd-backend"
                 ))]
                 pending_scale: None,
-            },
+            }),
         );
         self.bytes = self.bytes.saturating_add(entry_bytes);
         Ok(response)
@@ -875,7 +881,7 @@ impl Registry {
     pub(crate) fn detach(&mut self, name: &str) -> Option<RegisteredFunction> {
         let function = self.functions.remove(name)?;
         self.bytes = self.bytes.saturating_sub(function.bytes);
-        Some(function)
+        Some(Arc::unwrap_or_clone(function))
     }
 
     /// Restores a detached record with a fresh generation. Reusing the retired
@@ -919,7 +925,7 @@ impl Registry {
             function.pending_scale = None;
         }
         self.bytes = self.bytes.saturating_add(function.bytes);
-        self.functions.insert(name, function);
+        self.functions.insert(name, Arc::new(function));
         Ok(generation)
     }
 
@@ -967,6 +973,7 @@ impl Registry {
             .functions
             .get_mut(name)
             .expect("validated managed target");
+        let record = Arc::make_mut(record);
         record.entry.deployment_metadata.desired_replicas = Some(replicas);
         record.pending_scale = Some(source);
     }
@@ -982,6 +989,10 @@ impl Registry {
             .functions
             .get_mut(name)
             .expect("serialized managed target");
+        if record.pending_scale.is_none() {
+            return;
+        }
+        let record = Arc::make_mut(record);
         #[cfg(all(
             feature = "autoscaler",
             any(
@@ -1011,8 +1022,10 @@ impl Registry {
                 .desired_replicas
                 .is_some_and(|desired| desired > 0)
         {
+            let generation = record.generation;
+            let record = Arc::make_mut(record);
             record.pending_scale = Some(ScaleSource::WakeUp(WakeUpTransition::AwaitingReady(
-                record.generation,
+                generation,
             )));
         }
     }
@@ -1036,6 +1049,7 @@ impl Registry {
             && wake.awaiting_ready()
             && record.pending_scale == Some(ScaleSource::WakeUp(wake))
         {
+            let record = Arc::make_mut(record);
             record.pending_scale = None;
         }
     }
@@ -1049,7 +1063,9 @@ impl Registry {
         let Some(function) = self.functions.get_mut(name) else {
             return false;
         };
-        function.pending_update = pending;
+        if function.pending_update != pending {
+            Arc::make_mut(function).pending_update = pending;
+        }
         true
     }
 
@@ -1109,6 +1125,7 @@ impl Registry {
     ))]
     pub(crate) fn mark_restore_failed(&mut self, name: &str, reason: String) {
         if let Some(record) = self.functions.get_mut(name) {
+            let record = Arc::make_mut(record);
             record.unavailable = Some(Unavailable::application(reason, true));
         }
     }
@@ -1193,17 +1210,34 @@ impl Registry {
         if total_bytes > max_registry_bytes {
             return Err(RegistryError::ByteCapacity);
         }
-        existing.entry = entry;
-        existing.response = response.clone();
-        existing.bytes = entry_bytes;
+        let generation = existing.generation;
         #[cfg(any(
             test,
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
         ))]
-        {
-            existing.pending_update = false;
-        }
+        let pending_scale = existing.pending_scale;
+        *existing = Arc::new(RegisteredFunction {
+            entry,
+            response: response.clone(),
+            bytes: entry_bytes,
+            generation,
+            unavailable: None,
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            pending_update: false,
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider",
+                feature = "containerd-backend"
+            ))]
+            pending_scale,
+        });
         self.bytes = total_bytes;
         Ok(UpdateResult {
             response,
@@ -1243,7 +1277,10 @@ impl Registry {
         }
         Ok(self.functions.remove(name).map(|removed| {
             self.bytes = self.bytes.saturating_sub(removed.bytes);
-            removed.response
+            match Arc::try_unwrap(removed) {
+                Ok(function) => function.response,
+                Err(removed) => removed.response.clone(),
+            }
         }))
     }
 
@@ -1298,8 +1335,10 @@ impl Registry {
     /// lifecycle install adopts a live standalone capacity identity. The id is
     /// not serialized, so this never requires another durable save.
     pub(crate) fn set_generation(&mut self, name: &str, generation: u64) {
-        if let Some(function) = self.functions.get_mut(name) {
-            function.generation = generation;
+        if let Some(function) = self.functions.get_mut(name)
+            && function.generation != generation
+        {
+            Arc::make_mut(function).generation = generation;
         }
     }
 
@@ -1489,4 +1528,60 @@ fn bounded_reason(reason: &str) -> String {
         reason
     };
     text.chars().take(512).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_shares_untouched_records_until_mutation() {
+        const LIMIT: usize = 1 << 20;
+        let entries = ["alpha", "beta"]
+            .map(|name| {
+                let spec = serde_json::from_value(serde_json::json!({
+                    "name": name, "image": "unused", "executionMode": "LOCAL", "timeoutMs": 2_000
+                }))
+                .unwrap();
+                let resolved =
+                    resolve(spec, FunctionDefaults::default(), Duration::from_secs(60)).unwrap();
+                CatalogEntry::new(resolved.to_function_spec(), None)
+            })
+            .into();
+        let published = Registry::restore(entries, 2, LIMIT).unwrap();
+        let mut candidate = published.clone();
+        let shared = |candidate: &Registry, name| {
+            Arc::ptr_eq(&candidate.functions[name], &published.functions[name])
+        };
+        assert!(shared(&candidate, "alpha"));
+        assert!(shared(&candidate, "beta"));
+
+        let mut patch = FunctionUpdateRequest {
+            timeout_ms: Some(2_000),
+            concurrency: None,
+            max_retries: None,
+            concurrency_control: None,
+        };
+        let apply = |candidate: &mut Registry, patch: &FunctionUpdateRequest| {
+            candidate
+                .update(
+                    "beta",
+                    patch,
+                    FunctionDefaults::default(),
+                    Duration::from_secs(60),
+                    LIMIT,
+                )
+                .unwrap()
+        };
+        assert!(!apply(&mut candidate, &patch).changed);
+        assert!(shared(&candidate, "beta"));
+
+        patch.timeout_ms = Some(2_500);
+        let changed = apply(&mut candidate, &patch);
+        assert!(changed.changed);
+        assert_eq!(changed.response.timeout_ms, 2_500);
+        assert!(shared(&candidate, "alpha"));
+        assert!(!shared(&candidate, "beta"));
+        assert_eq!(published.get("beta").unwrap().timeout_ms, 2_000);
+    }
 }
