@@ -318,6 +318,27 @@ L’[integrazione NanoLab](docs/testing/composition-progress.md#nanolab-inputs-f
 resta aperta. Le ricette Java originali continuano a usare
 `io.github.nanofaas.build`.
 
+Gradle può assemblare anche una distribuzione mista con un control plane Rust.
+La [ricetta dimostrativa](recipes/gradle/local-demo-rust.yaml) usa il formato
+del plugin Gradle e i workload Java Lite e Python originali. Dal checkout
+Java, con una versione del plugin che supporta `build.mode: rust`, passa
+la ricetta e il percorso di un checkout Rust pulito.
+
+```sh
+./gradlew assembleRecipe -Precipe=../nanofaas-rust/recipes/gradle/local-demo-rust.yaml \
+  -PnanofaasRustDir=../nanofaas-rust \
+  -PnanofaasGradlePluginDir=../nanofaas-gradle-plugin
+```
+
+Per collaudare un checkout del plugin si usa l’opzione
+`nanofaasGradlePluginDir` mostrata sopra. `assembleRecipe` produce
+il binario, il manifest e le immagini locali. Per pubblicare, aggiungi
+`registry.repository` e `registry.tag` alla ricetta ed esegui
+`publishRecipe` con le stesse opzioni. Il report registra le identità
+di origine Rust e i digest delle immagini pubblicate. La ricetta
+dimostrativa è pronta per l’assembly locale. Il registry viene scelto
+da chi esegue la pubblicazione.
+
 Gradle resta negli SDK e negli altri componenti Java originali. Le prove
 EXTERNAL con [Rust, Python, Go, JavaScript, Java Lite e Java Spring invariati](docs/testing/sdk-compatibility-progress.md)
 coprono invocazioni HTTP, retry, callback e replay con chiave di idempotenza.
