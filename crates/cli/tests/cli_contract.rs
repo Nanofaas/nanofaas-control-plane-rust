@@ -727,6 +727,60 @@ fn runtime_config_get_selects_global_and_namespace_endpoints() {
 }
 
 #[test]
+fn runtime_config_reports_missing_namespaces_and_validation_errors() {
+    let home = TempDir::new();
+    let values = home.write("invalid.yaml", "strategy: unavailable\n");
+    let values = values.to_str().unwrap();
+    let spec = || FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec());
+    let server = FakeServer::start(vec![
+        spec(),
+        FakeResponse::new(404),
+        spec(),
+        FakeResponse::json(
+            422,
+            json!({"errors":["invalid strategy","queue is disabled"]}),
+        ),
+    ]);
+    let endpoint = server.url();
+    let missing = run_cli(
+        &[
+            "--endpoint",
+            &endpoint,
+            "control-plane",
+            "config",
+            "get",
+            "missing",
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&missing, 70);
+    assert!(missing.stderr.contains("namespace does not exist"));
+    let invalid = run_cli(
+        &[
+            "--endpoint",
+            &endpoint,
+            "control-plane",
+            "config",
+            "validate",
+            "scheduler",
+            "-f",
+            values,
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&invalid, 70);
+    assert!(
+        invalid
+            .stderr
+            .contains("invalid strategy; queue is disabled")
+    );
+}
+
+#[test]
 fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
     let home = TempDir::new();
     let server = FakeServer::start(vec![
