@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn build(file: &Path, runtime: &str, local_image: bool) -> Result<Spec, CliError> {
     let mut document = read_spec_document(file)?;
-    let recipe = document
+    let cli_metadata = document
         .as_object_mut()
         .and_then(|object| object.remove("x-cli"));
     let mut desired = decode_spec(file, document)?;
@@ -24,26 +24,34 @@ pub(crate) fn build(file: &Path, runtime: &str, local_image: bool) -> Result<Spe
                 file.display()
             ))
         })?;
-    let build = recipe
+    let build_options = cli_metadata
         .as_ref()
         .and_then(|recipe| recipe.get("build"))
         .filter(|value| !value.is_null())
         .ok_or_else(|| CliError::Runtime(format!("Missing x-cli.build in {}", file.display())))?;
-    let context = text(build, "context").ok_or_else(|| {
+    let context = nonblank_text_field(build_options, "context").ok_or_else(|| {
         CliError::Runtime(format!("Missing x-cli.build.context in {}", file.display()))
     })?;
 
-    let manifest =
+    let manifest_path =
         normalize_path(std::path::absolute(file).map_err(|error| {
             CliError::Runtime(format!("Failed to resolve recipe path: {error}"))
         })?);
-    let directory = manifest.parent().ok_or_else(|| {
+    let directory = manifest_path.parent().ok_or_else(|| {
         CliError::Runtime(format!("Missing recipe directory: {}", file.display()))
     })?;
-    let context = normalize_path(directory.join(context));
-    let dockerfile =
-        normalize_path(context.join(text(build, "dockerfile").as_deref().unwrap_or("Dockerfile")));
-    let push = build.get("push").and_then(boolean).unwrap_or(true);
+    let build_context = normalize_path(directory.join(context));
+    let dockerfile = normalize_path(
+        build_context.join(
+            nonblank_text_field(build_options, "dockerfile")
+                .as_deref()
+                .unwrap_or("Dockerfile"),
+        ),
+    );
+    let push = build_options
+        .get("push")
+        .and_then(scalar_bool)
+        .unwrap_or(true);
     if local_image {
         if push {
             return Err(CliError::Runtime(
@@ -90,11 +98,11 @@ pub(crate) fn build(file: &Path, runtime: &str, local_image: bool) -> Result<Spe
     if let Some(path) = &iidfile {
         command.arg("--iidfile").arg(path);
     }
-    if let Some(platform) = text(build, "platform") {
+    if let Some(platform) = nonblank_text_field(build_options, "platform") {
         command.args(["--platform", &platform]);
     }
     command.arg("-f").arg(dockerfile);
-    if let Some(args) = build.get("buildArgs").and_then(Value::as_object) {
+    if let Some(args) = build_options.get("buildArgs").and_then(Value::as_object) {
         for (name, value) in args {
             command
                 .arg("--build-arg")
@@ -102,7 +110,7 @@ pub(crate) fn build(file: &Path, runtime: &str, local_image: bool) -> Result<Spe
         }
     }
     let status = command
-        .arg(context)
+        .arg(build_context)
         .status()
         .map_err(|error| CliError::Runtime(format!("Failed to run {operation}: {error}")))?;
     if !status.success() {
@@ -210,7 +218,7 @@ impl Drop for LocalImageDirectory {
     }
 }
 
-fn text(object: &Value, field: &str) -> Option<String> {
+fn nonblank_text_field(object: &Value, field: &str) -> Option<String> {
     object
         .get(field)
         .filter(|value| !value.is_null())
@@ -226,7 +234,7 @@ fn scalar_text(value: &Value) -> String {
     }
 }
 
-fn boolean(value: &Value) -> Option<bool> {
+fn scalar_bool(value: &Value) -> Option<bool> {
     match value {
         Value::Bool(value) => Some(*value),
         Value::Number(value) => value
