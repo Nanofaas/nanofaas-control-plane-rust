@@ -1040,3 +1040,41 @@ nsenter -t "$docker_rootless_child_pid" -U -n \
 
 Il report usa il formato bundle locale. Per NanoLab resta aperta la
 [compatibilità del consumer fissato](#nanolab-inputs-for-the-m6-distribution-milestone).
+
+## Assemblaggio e pubblicazione con il plugin Gradle
+
+Il plugin Gradle al commit `f57af720766723165dfeb5e99b11cdd62b18ddcd`
+accetta il control plane `build.mode: rust` nelle ricette v2.
+`validateRecipe` delega la selezione a `xtask`, `assembleRecipe`
+include l’artefatto Rust e `publishRecipe` pubblica con il flusso
+registry del plugin. La distribuzione contiene il riferimento al
+manifest Rust, il commit, il profilo, il target e il digest del
+binario. Le funzioni e i servizi seguono le build già previste.
+La [ricetta di esempio](../../recipes/gradle/local-demo-rust.yaml)
+seleziona Docker, coda async e funzioni Java Lite e Python.
+
+- La suite del plugin esegue 253 test senza fallimenti o esclusioni.
+  Passano `validatePlugins` e PMD stretto. Le prove del plugin
+  includono anche Buildx per la singola piattaforma host e il rifiuto
+  di una piattaforma diversa, usando il driver Docker simulato.
+- Gradle 9.9.3 nel checkout Java `8a681ff4` valida la ricetta di
+  esempio con il plugin incluso e risolve i produttori Java Lite
+  e Python. Gli SDK originali risultano invariati al confronto Git.
+- Con Gradle 9.7.1, Docker rootless 28.5.2 e Docker Distribution
+  2.8.2 su loopback, sono state assemblate e pubblicate due immagini.
+  La ricetta di collaudo combina il control plane Rust `c0ea7f4`
+  con un servizio Dockerfile sintetico. Dopo `assembleRecipe` il
+  registry risponde 404 al riferimento dell’immagine. Dopo
+  `publishRecipe` i due digest del report coincidono con quelli
+  letti dal registry. Il pull del control plane riesce e l’immagine
+  avviata senza rete esterna risponde `UP` su `/actuator/health`
+  e `[]` su `/v1/functions`. Solo per il container di collaudo
+  è stato usato `apparmor=unconfined` con il daemon rootless.
+- Passano le fixture negative del packager Rust che condivide
+  la preparazione del filesystem minimo Linux. Il binario core
+  misurato nel test di pubblicazione ha SHA-256
+  `833bc4fbcecc57d6ea06594a70b6923e8def33e17169ba58e17417d1f8583d86`.
+
+Il collaudo ha usato un registry locale. Il progetto Java può
+consumare il checkout del plugin con `nanofaasGradlePluginDir`.
+NanoLab conserva il proprio traguardo già rinviato.
