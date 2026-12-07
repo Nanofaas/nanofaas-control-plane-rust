@@ -253,3 +253,46 @@ p95 6,78 ms. È un campione breve con metriche soak. I comandi
 nella [procedura footprint](m2-core-checkpoint-footprint.md#riproduzione)
 valgono anche qui, con ambiente isolato e opzioni
 `--smoke --idle-seconds 5 --load-seconds 10 --rate 100 --concurrency 16 --cycles 0`.
+
+Il checkpoint `356e74f` raggiunge **67.748/74.327 righe (91,15%)**.
+Il workspace conta 64.891/71.201 righe (91,14%) nelle sette build,
+inclusa la prova containerd passata in 96,37 s. Le 9.893 esecuzioni
+del workspace prima della prova nativa hanno 90 casi ignorati.
+Il trasporto conta 2.857/3.126 righe (91,39%) su sorgenti disgiunti,
+con 39 prove riuscite e 2 ignorate. Per un runtime estratto su SSD
+la prova richiede anche il `PATH` delle utility CNI e le librerie
+condivise di crun. Sono state escluse le tracce dei tentativi di
+allestimento con dipendenze mancanti o BusyBox dinamico.
+
+Sul medesimo checkpoint sono passati 2.501 grafi di dipendenza,
+11 fixture del controllo dei grafi, 10 regole sui sorgenti e 20
+prove del relativo analizzatore. L’analizzatore riporta 8.772
+riferimenti irrisolti. La copertura delle regole sorgente resta
+quella descritta nei [controlli architetturali](../architecture/tool-evaluation.md).
+Clippy con `-D warnings` sui target normali passa. Con `--all-targets`
+restano diagnostiche relative a codice P2P e offload incluso nei test.
+
+## Endpoint P2P e ingresso HTTP
+
+DeepSeek ha riesaminato `p2p_endpoint.rs` e `p2p_gossip_rounds.rs`.
+La revisione locale ha confermato il disallineamento del limite di
+annuncio. Nel sorgente Java `8a681ff4`, `DefaultPeerTransport`
+configura e codifica l’endpoint in entrambi i casi. Un annuncio di
+4.096 byte appare nell’elenco dei vicini, mentre a 4.097 byte viene
+scartato. Rust segnala durante l’avvio l’endpoint che supera il
+limite calcolato sul formato UTF-8 effettivo, inclusi ID, incarnazione
+e separatori. Passano la regressione e 131 test P2P. [Issue Java #350](https://github.com/Nanofaas/nanofaas/issues/350).
+
+Rivisti anche framing, wire Java, envelope applicativo e la gestione
+locale delle richieste. Il probe del codec Java conserva il timeout
+anche mentre attende l’uscita del processo. Su loopback, le dieci prove
+di framing e interoperabilità con il codec originale Java 25 sono
+passate, inclusi join in entrambe le direzioni, partenza e guasto.
+Il codec Java rigenera la fixture versionata byte per byte.
+
+Nel percorso HTTP `enqueue_async` legge la configurazione immutabile
+dallo stato che già possiede. La proposta DeepSeek confinava la copia
+profonda alle build con coda. La soluzione verificata la elimina
+anche in quelle build. Il confronto del tipo JSON ignora il case ASCII
+senza allocare una `String`. Passano le 14 prove API e le suite di
+integrazione async (22) e sync (13).
