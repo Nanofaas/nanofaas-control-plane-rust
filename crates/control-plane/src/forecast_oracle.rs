@@ -182,6 +182,16 @@ impl Stored {
             rows,
         })
     }
+
+    /// Projects this immutable trace into the detached admin summary.
+    fn summary(&self) -> OracleSummary {
+        OracleSummary {
+            revision: self.revision,
+            entry_count: self.entry_count,
+            node_id: Some(self.node_id.clone()),
+            produced_at: Some(self.produced_at),
+        }
+    }
 }
 
 pub(crate) struct OracleForecastStore {
@@ -212,12 +222,7 @@ impl OracleForecastStore {
 
     pub(crate) fn summary(&self) -> OracleSummary {
         match self.snapshot_state() {
-            Some(stored) => OracleSummary {
-                revision: stored.revision,
-                entry_count: stored.entry_count,
-                node_id: Some(stored.node_id.clone()),
-                produced_at: Some(stored.produced_at),
-            },
+            Some(stored) => stored.summary(),
             None => OracleSummary {
                 revision: 0,
                 entry_count: 0,
@@ -229,16 +234,19 @@ impl OracleForecastStore {
 
     /// Atomically replaces the current trace when `expected_revision` matches.
     /// Validation and replacement construction happen before the write lock;
-    /// the revision is rechecked under the lock at publication.
+    /// the revision is rechecked under the lock at publication. Returns the
+    /// summary of the trace committed by this call, so a later replacement
+    /// cannot change the caller's installed-revision report.
     pub(crate) fn replace(
         &self,
         expected_revision: u64,
         trace: OracleTrace,
-    ) -> Result<(), OracleReplaceError> {
+    ) -> Result<OracleSummary, OracleReplaceError> {
         if expected_revision != self.revision() {
             return Err(OracleReplaceError::RevisionConflict);
         }
         let replacement = Arc::new(Stored::from_trace(expected_revision, trace)?);
+        let committed = Arc::clone(&replacement);
         let mut guard = self
             .current
             .write()
@@ -250,7 +258,7 @@ impl OracleForecastStore {
         let replaced = guard.replace(replacement);
         drop(guard);
         drop(replaced);
-        Ok(())
+        Ok(committed.summary())
     }
 
     pub(crate) fn forecast(&self, query: &OracleQuery<'_>, evaluated_at: i128) -> OracleSnapshot {
@@ -517,6 +525,33 @@ mod tests {
         assert_eq!(store.revision(), 3);
         assert_eq!(store.summary().entry_count, 0);
         assert_eq!(store.forecast(&query, START).status, OracleStatus::Missing);
+    }
+
+    #[test]
+    fn replace_reports_the_trace_it_installed() {
+        let store = store();
+        let installed = store
+            .replace(
+                0,
+                trace(1, START, vec![row("f", 1, START, START + secs(100), 10.0)]),
+            )
+            .unwrap();
+        let next = store
+            .replace(1, trace(2, START + secs(1), Vec::new()))
+            .unwrap();
+
+        assert_eq!(
+            installed,
+            OracleSummary {
+                revision: 1,
+                entry_count: 1,
+                node_id: Some("edge".into()),
+                produced_at: Some(START),
+            }
+        );
+        assert_eq!(next.revision, 2);
+        assert_eq!(next.entry_count, 0);
+        assert_eq!(store.summary(), next);
     }
 
     #[test]

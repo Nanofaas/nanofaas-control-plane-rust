@@ -75,7 +75,7 @@ async fn upload(State(store): State<Arc<OracleForecastStore>>, request: Request)
         return StatusCode::CONFLICT.into_response();
     };
     match store.replace(expected, trace.into()) {
-        Ok(()) => Json(WireSummary::from(store.summary())).into_response(),
+        Ok(summary) => Json(WireSummary::from(summary)).into_response(),
         Err(OracleReplaceError::RevisionConflict) => StatusCode::CONFLICT.into_response(),
         Err(OracleReplaceError::InvalidTrace) => StatusCode::BAD_REQUEST.into_response(),
     }
