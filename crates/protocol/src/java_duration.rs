@@ -94,9 +94,7 @@ fn parse_signed_integer(bytes: &[u8], start: usize) -> Option<(i64, usize)> {
     let mut magnitude: i128 = 0;
     let maximum_magnitude = i128::from(i64::MAX) + 1;
     while is_digit(bytes, index) {
-        magnitude = magnitude
-            .checked_mul(10)?
-            .checked_add(i128::from(bytes[index] - b'0'))?;
+        magnitude = magnitude * 10 + i128::from(bytes[index] - b'0');
         if magnitude > maximum_magnitude {
             return None;
         }
@@ -105,15 +103,8 @@ fn parse_signed_integer(bytes: &[u8], start: usize) -> Option<(i64, usize)> {
     if index == digits_start {
         return None;
     }
-    let value = if negative {
-        if magnitude == maximum_magnitude {
-            i64::MIN
-        } else {
-            -(magnitude as i64)
-        }
-    } else {
-        i64::try_from(magnitude).ok()?
-    };
+    let signed = if negative { -magnitude } else { magnitude };
+    let value = i64::try_from(signed).ok()?;
     Some((value, index))
 }
 
