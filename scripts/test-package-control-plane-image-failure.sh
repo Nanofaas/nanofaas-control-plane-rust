@@ -1,9 +1,9 @@
 #!/bin/sh
 # Focused failure-path check for scripts/package-control-plane-image.sh.
 #
-# It proves that a mismatched artifact hash and an existing destination fail
-# before the packaging script resolves a Docker socket or creates packaging
-# output. No Docker daemon is used.
+# Invalid artifact metadata and an existing destination fail before resolution
+# of the Docker socket. Unresolved shared libraries fail before any Docker
+# command. No Docker daemon is used.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -74,4 +74,36 @@ test ! -e "$work/existing/nanofaas-control-plane-image.tar"
 test ! -e "$work/existing/package-report.json"
 grep -q 'already exists' "$work/existing.err"
 
-printf '%s\n' 'bad-artifact=rejected existing-destination=untouched docker=not-invoked'
+# GNU ldd can return success while reporting an unresolved required library.
+# Give the script a socket pathname and trap any attempt to invoke Docker.
+python3 -I - "$work/local.sock" <<'PY_SOCKET'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(sys.argv[1])
+PY_SOCKET
+mkdir "$work/bin"
+cat > "$work/bin/ldd" <<'MOCK_LDD'
+#!/bin/sh
+printf '%s\n' 'libnanofaas-missing.so => not found'
+MOCK_LDD
+cat > "$work/bin/docker" <<'MOCK_DOCKER'
+#!/bin/sh
+printf '%s\n' "$*" > "$NANOFAAS_TEST_DOCKER_CALL"
+exit 1
+MOCK_DOCKER
+chmod +x "$work/bin/ldd" "$work/bin/docker"
+if PATH="$work/bin:$PATH" NANOFAAS_TEST_DOCKER_CALL="$work/docker-called" \
+    sh "$packager" "$work/local.sock" "$good" "$work/library-output" 2>"$work/library.err"; then
+    printf 'expected packaging to reject an unresolved shared library\n' >&2
+    exit 1
+fi
+test ! -e "$work/library-output"
+if [ -e "$work/docker-called" ]; then
+    printf 'packaging contacted Docker despite an unresolved shared library\n' >&2
+    exit 1
+fi
+grep -q 'required shared library libnanofaas-missing.so not found' "$work/library.err"
+
+printf '%s\n' 'bad-artifact=rejected existing-destination=untouched unresolved-library=rejected docker=not-invoked'
