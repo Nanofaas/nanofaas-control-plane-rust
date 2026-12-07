@@ -236,35 +236,12 @@ impl IdempotencyStore {
             return AcquireResult::Missing;
         }
 
-        let (result, reclaim) = match binding {
-            Binding::Pending { .. } => (AcquireResult::Pending, false),
-            Binding::Terminal { execution_id, .. } => (
-                AcquireResult::Existing {
-                    execution_id: execution_id.clone(),
-                    terminal: true,
-                },
-                false,
-            ),
-            Binding::Published { execution_id, .. } => (
-                AcquireResult::Existing {
-                    execution_id: execution_id.clone(),
-                    terminal: false,
-                },
-                false,
-            ),
-            Binding::Abandoned { execution_id, .. } => (
-                AcquireResult::Existing {
-                    execution_id: execution_id.clone(),
-                    terminal: false,
-                },
-                execution_id == expected_execution_id,
-            ),
-        };
-        if reclaim {
+        if matches!(binding, Binding::Abandoned { execution_id, .. } if execution_id == expected_execution_id)
+        {
             let token = self.reclaim_in_place(function, key, now);
             AcquireResult::Claimed { token }
         } else {
-            result
+            binding.acquire_result()
         }
     }
 
