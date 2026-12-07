@@ -464,16 +464,15 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    let headers = request.headers().clone();
     let config = state.config();
-    let body = match read_limited_body(
+    let (headers, body) = match read_limited_body(
         request,
         config.ingress_body_bytes,
         config.ingress_drain_bytes,
     )
     .await
     {
-        Ok(body) => body,
+        Ok(request) => request,
         Err(BodyReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(BodyReadError::Malformed) => return bad_request(),
     };
@@ -1186,16 +1185,15 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    let headers = request.headers().clone();
     let config = state.config();
-    let body = match read_limited_body(
+    let (headers, body) = match read_limited_body(
         request,
         config.ingress_body_bytes,
         config.ingress_drain_bytes,
     )
     .await
     {
-        Ok(body) => body,
+        Ok(request) => request,
         Err(BodyReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(BodyReadError::Malformed) => return bad_request(),
     };
@@ -2063,15 +2061,14 @@ async fn complete_execution(
     let Some(execution_id) = execution_id.strip_suffix(":complete") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let headers = request.headers().clone();
     let config = state.config();
-    let body = match read_limited_body(request, json_body_limit(config), config.ingress_drain_bytes)
-        .await
-    {
-        Ok(body) => body,
-        Err(BodyReadError::TooLarge) => return content_too_large(),
-        Err(BodyReadError::Malformed) => return bad_request(),
-    };
+    let (headers, body) =
+        match read_limited_body(request, json_body_limit(config), config.ingress_drain_bytes).await
+        {
+            Ok(request) => request,
+            Err(BodyReadError::TooLarge) => return content_too_large(),
+            Err(BodyReadError::Malformed) => return bad_request(),
+        };
     if !supported_json_content_type(&headers) {
         return unsupported_media_type();
     }
@@ -2434,8 +2431,8 @@ async fn drain_limited_body(request: Request, limit: usize) -> Result<(), BodyRe
     Ok(())
 }
 
-/// Reads an invocation body under the ingress byte limit. An oversized body is
-/// drained (bounded by `drain_limit`) so a chunked HTTP/1.1 connection remains
+/// Returns the request headers and body under the ingress byte limit.
+/// An oversized body is drained (bounded by `drain_limit`) so a chunked HTTP/1.1 connection remains
 /// reusable; past that ceiling the read stops and the connection is closed.
 ///
 /// The collected buffer starts empty and is allocated only when a non-empty
@@ -2449,11 +2446,11 @@ async fn read_limited_body(
     request: Request,
     limit: usize,
     drain_limit: usize,
-) -> Result<Vec<u8>, BodyReadError> {
+) -> Result<(HeaderMap, Vec<u8>), BodyReadError> {
     if declared_content_length(&request).is_some_and(|length| length > limit as u64) {
         return Err(BodyReadError::TooLarge);
     }
-    let mut body = request.into_body();
+    let (axum::http::request::Parts { headers, .. }, mut body) = request.into_parts();
     let mut collected = Vec::new();
     let mut total = 0usize;
     let mut oversized = false;
@@ -2479,7 +2476,7 @@ async fn read_limited_body(
     if oversized {
         Err(BodyReadError::TooLarge)
     } else {
-        Ok(collected)
+        Ok((headers, collected))
     }
 }
 
@@ -2938,9 +2935,17 @@ mod tests {
             Ok(Bytes::from_static(b"multi")),
             Ok(Bytes::from_static(br#"frame"}"#)),
         ];
-        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+        let mut request = framed_request(frames, Arc::clone(&polls));
+        request
+            .headers_mut()
+            .append("x-test", HeaderValue::from_static("first"));
+        request
+            .headers_mut()
+            .append("x-test", HeaderValue::from_static("second"));
+        let (headers, collected) = read_limited_body(request, 64, 4096)
             .await
             .expect("multiframe body within the limit");
+        assert!(headers.get_all("x-test").iter().eq(["first", "second"]));
         assert_eq!(collected.as_slice(), br#"{"input":"multiframe"}"#);
         assert_eq!(collected.len(), 22);
         assert!(collected.capacity() <= 64, "{collected:?}");
@@ -2951,9 +2956,10 @@ mod tests {
             Ok(Bytes::from(vec![b'a'; 32])),
             Ok(Bytes::from(vec![b'b'; 32])),
         ];
-        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
-            .await
-            .expect("exactly 64 bytes across frames");
+        let (_, collected) =
+            read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+                .await
+                .expect("exactly 64 bytes across frames");
         assert_eq!(collected.len(), 64);
         assert_eq!(&collected[..32], &[b'a'; 32]);
         assert_eq!(&collected[32..], &[b'b'; 32]);
@@ -2963,18 +2969,20 @@ mod tests {
     #[tokio::test]
     async fn read_limited_body_allocates_nothing_before_data() {
         let polls = Arc::new(AtomicUsize::new(0));
-        let collected = read_limited_body(framed_request(Vec::new(), Arc::clone(&polls)), 64, 4096)
-            .await
-            .expect("empty body");
+        let (_, collected) =
+            read_limited_body(framed_request(Vec::new(), Arc::clone(&polls)), 64, 4096)
+                .await
+                .expect("empty body");
         assert_eq!(collected.len(), 0);
         assert_eq!(collected.capacity(), 0, "no allocation before data");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "one EOF poll");
 
         let polls = Arc::new(AtomicUsize::new(0));
         let frames = vec![Ok(Bytes::new()), Ok(Bytes::new())];
-        let collected = read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
-            .await
-            .expect("zero-length frames");
+        let (_, collected) =
+            read_limited_body(framed_request(frames, Arc::clone(&polls)), 64, 4096)
+                .await
+                .expect("zero-length frames");
         assert_eq!(collected.len(), 0);
         assert_eq!(collected.capacity(), 0, "empty frames allocate nothing");
     }
@@ -2989,7 +2997,7 @@ mod tests {
                 .iter()
                 .map(|size| Ok(Bytes::from(vec![b'x'; *size])))
                 .collect();
-            let collected = read_limited_body(framed_request(frames, polls), 1_000, 4096)
+            let (_, collected) = read_limited_body(framed_request(frames, polls), 1_000, 4096)
                 .await
                 .expect("body at the non-power-of-two limit");
             assert_eq!(collected.len(), 1_000, "{sizes:?}");
@@ -3003,7 +3011,7 @@ mod tests {
         // Many one-byte frames would double 64 -> 128 on the final byte.
         let polls = Arc::new(AtomicUsize::new(0));
         let frames = (0..65).map(|_| Ok(Bytes::from_static(b"x"))).collect();
-        let collected = read_limited_body(framed_request(frames, polls), 65, 4096)
+        let (_, collected) = read_limited_body(framed_request(frames, polls), 65, 4096)
             .await
             .expect("65 one-byte frames");
         assert_eq!(collected.len(), 65);
