@@ -173,22 +173,8 @@ test -S "$socket"
 staging=$(mktemp -d "$output_parent/.nanofaas-package-image.XXXXXX")
 run_token=$(basename -- "$staging")
 
-mkdir -p "$fixture/rootfs/data" "$fixture/rootfs/etc/ssl/certs"
-cp /etc/ssl/certs/ca-certificates.crt "$fixture/rootfs/etc/ssl/certs/"
-LC_ALL=C ldd "$binary" > "$fixture/libraries"
-awk '
-    $2 == "=>" && $3 == "not" && $4 == "found" {
-        print "error: required shared library " $1 " not found" > "/dev/stderr"
-        missing = 1
-    }
-    $2 == "=>" && $3 ~ /^\// {print $3}
-    $1 ~ /^\// {print $1}
-    END {exit missing}
-' "$fixture/libraries" > "$fixture/library-paths"
-while IFS= read -r library; do
-    mkdir -p "$fixture/rootfs$(dirname "$library")"
-    cp -L "$library" "$fixture/rootfs$library"
-done < "$fixture/library-paths"
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+sh "$script_dir/stage-control-plane-rootfs.sh" "$fixture/rootfs" "$fixture"
 
 tar -C "$fixture/rootfs" -cf "$fixture/rootfs.tar" .
 
