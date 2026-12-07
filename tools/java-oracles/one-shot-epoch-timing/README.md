@@ -35,3 +35,42 @@ il collegamento alla configurazione e alle API e la conduzione
 automatica del cambio di epoca. Dopo la scadenza della proprietà
 il catalogo Rust drena prima di trasferire il controllo, come
 Java. [Prova di recupero](../../../docs/testing/one-shot-docker-epoch-resize.md)
+
+## Scadenza anticipata di una preparazione V1
+
+`LegacyAuctionDeadlineProbe.java` esegue il coordinatore Java originale con
+un trasporto locale senza peer e due orologi pilotati. Con un budget di
+500 ms e 40 ms ancora disponibili nel calendario UTC, l’asta Java
+completa se gli input sono già pronti. Se il congelamento fa avanzare
+entrambi gli orologi di 100 ms, la stessa asta Java termina con
+`DEADLINE`. [Issue Java #353](https://github.com/Nanofaas/nanofaas/issues/353).
+
+Dalla radice del port, impostare `JAVA_REPO` al checkout Java e
+`JAVA_PROBE_DEPS` al percorso assoluto di una directory con Reactor Core 3.9.0,
+Reactive Streams 1.0.4, Spring Context 7.1.0, Jackson Core e Databind
+3.1.8 e Jackson Annotations 2.21. Eseguire il probe con JDK 25.
+
+```bash
+probe="$PWD/tools/java-oracles/one-shot-epoch-timing/LegacyAuctionDeadlineProbe.java"
+classes=$(mktemp -d)
+trap 'rm -rf -- "$classes"' EXIT
+(
+  cd "$JAVA_REPO" || exit 1
+  mapfile -t sources < <(git ls-files \
+    '*/src/main/java/*/oneshot/auction/*.java' \
+    '*/src/main/java/*/oneshot/coordination/*.java' \
+    '*/src/main/java/*/oneshot/solver/*.java' \
+    '*/src/main/java/*/ForecastSnapshot.java' '*/src/main/java/*/ForecastQuery.java' \
+    '*/src/main/java/*/PeerEndpoint.java' '*/src/main/java/*/PeerReceiver.java' \
+    '*/src/main/java/*/PeerSubscription.java' '*/src/main/java/*/PeerTransport.java' \
+    ':!**/AuctionRuntimeHints.java')
+  javac -cp "$JAVA_PROBE_DEPS/*" -d "$classes" "${sources[@]}" "$probe" &&
+    java -cp "$classes:$JAVA_PROBE_DEPS/*" LegacyAuctionDeadlineProbe
+)
+```
+
+La prova Rust `v1_auction_keeps_the_time_remaining_after_freezing_inputs`
+usa un orologio Tokio fermo. Verifica che il limite V1 cada a 140 ms
+dall’avvio monotono, pari ai 100 ms già trascorsi più i 40 ms ancora
+disponibili. Una prova separata mantiene il tetto di 500 ms dal primo
+campione monotono.
