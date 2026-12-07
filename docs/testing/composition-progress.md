@@ -1078,3 +1078,35 @@ seleziona Docker, coda async e funzioni Java Lite e Python.
 Il collaudo ha usato un registry locale. Il progetto Java può
 consumare il checkout del plugin con `nanofaasGradlePluginDir`.
 NanoLab conserva il proprio traguardo già rinviato.
+
+### Collaudo della ricetta Gradle con gli SDK originali
+
+Con il plugin `f57af72`, il checkout Java `8a681ff4` e il checkout
+Rust `6d158b8`, Gradle 9.9.3 ha eseguito `assembleRecipe` sulla
+ricetta di esempio in Docker rootless 28.5.2. La build ha prodotto
+il control plane Rust e le immagini dei due `word-stats`, usando
+`installDist` e il Dockerfile Java per Java Lite e il Dockerfile
+Python originale per Python. Il manifest Rust conferma i moduli
+`async-queue` e `container-deployment-provider` e il digest del
+binario `675e6f2fd5926fb649065fa2558a27d57fadc41caf701c7b070703859e88e63d`.
+
+Con una copia della ricetta che aggiungeva solo repository e tag,
+`publishRecipe` ha pubblicato le tre immagini nel registry
+Docker Distribution 2.8.2 su loopback. Il registry ha restituito
+gli stessi digest registrati nel report. Gli ID locali coincidono
+con quelli dell’assemblaggio senza pubblicazione.
+
+Avviato con gli ID immutabili del report, il control plane ha
+registrato e invocato entrambe le funzioni gestite. Per ciascuna
+sono passati registrazione 201, invocazione 200, accodamento 202,
+lettura del risultato 200 e cancellazione 204. Il risultato contiene
+i conteggi attesi, la pulizia lascia zero container gestiti e
+il control plane termina con codice 0.
+
+Nel primo tentativo di dispatch, il resolver della rete Docker
+temporanea ha restituito un errore perché `iptables` era fuori
+dal PATH del daemon. La ripetizione ha aggiunto `/usr/sbin` al
+PATH del solo daemon di prova e ha riusato le immagini già pubblicate.
+DeepSeek ha riesaminato l’ordine dei task. La revisione ha verificato
+che `stageRecipe` precede l’assemblaggio Rust e che questo scrive
+in `control-plane/`, mentre Java Lite viene scritto in `functions/`.
