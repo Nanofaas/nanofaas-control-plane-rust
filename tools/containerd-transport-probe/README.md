@@ -1,5 +1,11 @@
 # Prova del trasporto Unix di containerd
 
+La libreria di questo workspace è usata dal provider containerd della
+[ricetta Linux](../../recipes/containerd.yaml). Le prove del primo probe
+riportano i relativi checkpoint. Lo
+[stato della composizione pubblica](../../docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo)
+riepiloga il provider attuale.
+
 Il test usa `containerd-client` 0.9.0 su Linux x86_64 GNU con Rust 1.100.1.
 Un server HTTP/2 locale simula il protocollo gRPC di `Version`, `Containers/List`
 e `Tasks/Get` su un socket Unix. Il test verifica il namespace su ogni
