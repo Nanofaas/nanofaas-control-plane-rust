@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, decode_base64, json_pointer,
-    request, substitute, validate_header,
+    substitute, try_request, validate_header,
 };
 use nanofaas_control_plane::Config;
 use serde::Deserialize;
@@ -151,14 +151,15 @@ async fn run_case(case: &Case) {
         let mut function = function.clone();
         substitute(&mut function, &upstream_url);
         let body = serde_json::to_vec(&function).expect("setup function JSON");
-        let response = request(
+        let response = try_request(
             server.api_addr,
             "POST",
             "/v1/functions",
             &[("Content-Type".to_string(), "application/json".to_string())],
             &body,
         )
-        .await;
+        .await
+        .unwrap_or_else(|error| panic!("case {}: setup registration request: {error}", case.id));
         assert_eq!(
             response.status,
             201,
@@ -182,14 +183,20 @@ async fn run_case(case: &Case) {
         Vec::new()
     };
 
-    let response = request(
+    let response = try_request(
         server.api_addr,
         &case.request.method,
         &case.request.path,
         &headers,
         &body,
     )
-    .await;
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "case {}: {} {}: {error}",
+            case.id, case.request.method, case.request.path
+        )
+    });
 
     let mut expected = if SUPPORTED_DEVIATION_CASES.contains(&case.id.as_str()) {
         case.expected.clone()
