@@ -534,8 +534,12 @@ pub fn write_artifact(
         .map_err(|error| format!("cannot create output directory: {error}"))?;
     let staging_name = OsStr::new(".nanofaas-artifact-staging");
     let staging = output.join(staging_name);
-    fs::create_dir(&staging)
-        .map_err(|error| format!("cannot reserve output directory: {error}"))?;
+    fs::create_dir(&staging).map_err(|error| {
+        format!(
+            "cannot reserve artifact staging directory {}: {error}",
+            staging.display()
+        )
+    })?;
     let binary_destination = output.join("nanofaas-control-plane");
     let binary_temp = staging.join("nanofaas-control-plane");
     let manifest_path = output.join("artifact-manifest.json");
