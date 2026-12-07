@@ -258,6 +258,7 @@ binario e manifest. Richiede sorgenti salvati in un commit, checkout pulito e
 una directory di destinazione nuova o vuota.
 
 ```bash
+cargo run -p xtask --locked -- modules list
 cargo run -p xtask --locked -- modules validate --preset core
 cargo run -p xtask --locked -- build --preset core --profile release --output artifacts/core
 ```

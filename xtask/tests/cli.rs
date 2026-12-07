@@ -21,6 +21,25 @@ fn temp_output(label: &str) -> PathBuf {
 }
 
 #[test]
+fn modules_list_prints_pinned_inventory_and_rejects_arguments() {
+    let output = xtask(&["modules", "list"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "async-queue\nautoscaler\nbuild-metadata\nconcurrency-control\n",
+            "container-deployment-provider\ncontainerd-deployment-provider\nforecasting\n",
+            "forecasting-wasm\nk8s-deployment-provider\noffload\np2p-discovery\n",
+            "runtime-config\nsync-queue\n"
+        )
+    );
+    let extra = xtask(&["modules", "list", "core"]);
+    assert!(!extra.status.success());
+    assert!(extra.stdout.is_empty());
+    assert!(stderr(&extra).contains("modules list does not take arguments"));
+}
+
+#[test]
 fn core_validation_is_architecturally_valid_and_buildable() {
     let output = xtask(&["modules", "validate", "--preset", "core"]);
     assert!(output.status.success(), "{}", stderr(&output));

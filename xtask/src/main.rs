@@ -110,6 +110,15 @@ fn modules_command(args: &[String]) -> Result<(), String> {
     let Some(subcommand) = args.first() else {
         return Err("missing modules subcommand".into());
     };
+    if subcommand == "list" {
+        if args.len() != 1 {
+            return Err("modules list does not take arguments".into());
+        }
+        for id in xtask::modules::known_ids()? {
+            println!("{id}");
+        }
+        return Ok(());
+    }
     if subcommand != "validate" {
         return Err(format!("unknown modules subcommand {subcommand}"));
     }
@@ -244,6 +253,7 @@ fn repository_root() -> Result<PathBuf, String> {
 
 fn print_usage() {
     println!("Usage:");
+    println!("  xtask modules list");
     println!("  xtask modules validate --preset core|java-default");
     println!("  xtask modules validate --modules <comma,list>");
     println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");
