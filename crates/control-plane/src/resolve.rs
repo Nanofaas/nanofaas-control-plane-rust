@@ -181,8 +181,11 @@ fn cpu_fits_digits(value: &serde_json::Number) -> bool {
         return false;
     };
     let fraction = mantissa.split_once('.').map_or(0, |(_, tail)| tail.len()) as i64;
-    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
-    let precision = digits.trim_start_matches('0').len() as i64;
+    let precision = mantissa
+        .bytes()
+        .filter(|digit| *digit != b'.')
+        .skip_while(|digit| *digit == b'0')
+        .count() as i64;
     let Some(scale) = fraction.checked_sub(exponent) else {
         return false;
     };

@@ -575,9 +575,7 @@ impl Inner {
     fn notify_capacity_available(&self, function: &str) {
         let listeners = self.listeners().clone();
         for listener in listeners {
-            if catch_unwind(AssertUnwindSafe(|| listener(function))).is_err() {
-                // A listener failure must not undo or repeat the accounting transition.
-            }
+            let _ = catch_unwind(AssertUnwindSafe(|| listener(function)));
         }
     }
 

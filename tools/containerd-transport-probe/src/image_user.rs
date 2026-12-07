@@ -169,13 +169,9 @@ pub fn resolve_user_in_overlayfs_mount(
     match (resolved, unmounted) {
         (Ok(user), Ok(())) => Ok(user),
         (Ok(_), Err(error)) => Err(MountedUserError::Unmount(error.into())),
-        (Err(error), Ok(())) => Err(MountedUserError::Resolve {
+        (Err(error), unmounted) => Err(MountedUserError::Resolve {
             error,
-            unmount: Ok(()),
-        }),
-        (Err(error), Err(unmount)) => Err(MountedUserError::Resolve {
-            error,
-            unmount: Err(unmount.into()),
+            unmount: unmounted.map_err(Into::into),
         }),
     }
 }

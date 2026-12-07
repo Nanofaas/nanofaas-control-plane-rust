@@ -131,10 +131,9 @@ pub(crate) struct QueuedGrant {
 /// exited; the last clone releases it outside every engine and invocation lock.
 pub(crate) struct QueuedTicket {
     queued_input: Mutex<Option<InputReferenceGuard>>,
-    /// Keeps the execution's physical ownership alive until the engine drops
-    /// the ticket, even if the coordinator has already exited. It is held, not
-    /// read.
-    _ownership: Arc<ExecutionOwnership>,
+    /// Keeps physical ownership until the ticket drops. A dispatched grant
+    /// clones this handle. Declared after `queued_input` so the reader drops first.
+    ownership: Arc<ExecutionOwnership>,
     grant_tx: mpsc::Sender<QueuedGrant>,
 }
 
@@ -146,7 +145,7 @@ impl QueuedTicket {
     ) -> Self {
         Self {
             queued_input: Mutex::new(Some(queued_input)),
-            _ownership: ownership,
+            ownership,
             grant_tx,
         }
     }
@@ -158,12 +157,6 @@ impl QueuedTicket {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
-    }
-
-    /// The ownership clone carried by a dispatched grant, so the input-byte
-    /// reservation outlives the engine ticket and the coordinator.
-    pub(crate) fn ownership_clone(&self) -> Arc<ExecutionOwnership> {
-        Arc::clone(&self._ownership)
     }
 }
 
@@ -282,7 +275,7 @@ impl EngineDispatch<QueuedTicket> for QueueDispatch {
                 Ok(())
             }
             PreparedQueuedAttempt::Grant(physical_input) => {
-                let ownership = task.ownership_clone();
+                let ownership = Arc::clone(&task.ownership);
                 match task.grant_tx.try_send(QueuedGrant {
                     attempt: ticket.id.attempt,
                     lease,

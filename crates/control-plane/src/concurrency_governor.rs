@@ -88,8 +88,7 @@ impl ConcurrencyGovernor {
 
 impl Drop for ConcurrencyGovernor {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-        self.abort_handle.abort();
+        self.abort();
     }
 }
 
