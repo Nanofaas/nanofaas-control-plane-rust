@@ -992,21 +992,14 @@ impl DestinationPool {
                 }
                 state.pending.retain(|waiter| !waiter.tx.is_closed());
                 let expired = self.take_expired_idle_locked(&mut state, Instant::now());
+                let can_acquire_directly = state.scanning == 0 && state.pending.is_empty();
                 if !expired.is_empty() {
                     AcquireAction::DiscardExpired(expired)
-                } else if state.scanning > 0 || !state.pending.is_empty() {
-                    if state.pending.len() >= self.config.pending_max {
-                        return Err(PoolError::PendingLimit);
-                    }
-                    let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
-                    let (tx, rx) = oneshot::channel();
-                    state.pending.push_back(PendingWaiter { id, tx });
-                    AcquireAction::Wait(id, rx)
-                } else if let Some(mut entry) = state.idle.pop_front() {
+                } else if can_acquire_directly && let Some(mut entry) = state.idle.pop_front() {
                     entry.idle_since = None;
                     state.active += 1;
                     AcquireAction::Checkout(entry)
-                } else if state.physical() < self.config.max_connections {
+                } else if can_acquire_directly && state.physical() < self.config.max_connections {
                     state.connecting += 1;
                     AcquireAction::Connect
                 } else {
