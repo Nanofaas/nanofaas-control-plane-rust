@@ -1187,7 +1187,7 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         return catalog_fail_closed();
     }
     let headers = request.headers().clone();
-    let config = state.config().clone();
+    let config = state.config();
     let body = match read_limited_body(
         request,
         config.ingress_body_bytes,
@@ -1253,7 +1253,7 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     {
         enqueue_async(
-            state, name, headers, ingress, config, dispatch, generation, metadata,
+            state, name, headers, ingress, dispatch, generation, metadata,
         )
         .await
     }
@@ -1263,17 +1263,16 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
 /// advisory queue-full refusal, then the key lookup/replay and fresh admission.
 /// No response waiter is reserved and no `X-Execution-Id` header is emitted.
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-#[allow(clippy::too_many_arguments)]
 async fn enqueue_async(
     state: AppState,
     name: String,
     headers: HeaderMap,
     ingress: IngressInvocation<'_>,
-    config: crate::config::Config,
     dispatch: DispatchSpec,
     generation: u64,
     mut metadata: Option<BTreeMap<String, String>>,
 ) -> Response {
+    let config = state.config();
     if !config.async_enabled {
         return StatusCode::NOT_IMPLEMENTED.into_response();
     }
@@ -1347,7 +1346,7 @@ async fn enqueue_async(
             }
             KeyedLookup::Fresh { token } => {
                 let mut claim = state.invocation().keyed_claim(&name, &key, token);
-                let input_bytes = match validate_input(input, &config) {
+                let input_bytes = match validate_input(input, config) {
                     Ok(bytes) => bytes,
                     Err(reason) => {
                         return api_error(
@@ -1390,7 +1389,7 @@ async fn enqueue_async(
         }
     }
 
-    let input_bytes = match validate_input(input, &config) {
+    let input_bytes = match validate_input(input, config) {
         Ok(bytes) => bytes,
         Err(reason) => {
             return api_error(
@@ -2492,15 +2491,17 @@ fn supported_json_content_type(headers: &HeaderMap) -> bool {
         return false;
     };
     let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or(content_type)
-        .trim()
-        .to_ascii_lowercase();
+        .split_once(';')
+        .map_or(content_type, |(media, _)| media)
+        .trim();
     let Some((kind, subtype)) = media_type.split_once('/') else {
         return false;
     };
-    kind == "application" && (subtype == "json" || subtype.ends_with("+json"))
+    kind.eq_ignore_ascii_case("application")
+        && (subtype.eq_ignore_ascii_case("json")
+            || subtype
+                .rsplit_once('+')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("json")))
 }
 
 fn input_required() -> Response {
