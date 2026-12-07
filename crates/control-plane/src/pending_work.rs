@@ -23,7 +23,7 @@
 //! - Counts are maintained as plain fields because all mutation is under the future
 //!   engine gate; there is no volatile/concurrent gauge map in this increment.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map};
 
 use crate::scheduler::{SchedulingTicket, TicketId};
 
@@ -164,32 +164,33 @@ impl<T> PendingWorkStore<T> {
     }
 
     /// Finishes a committed submit, successful or failed: removes its reservation
-    /// and returns the owned entry to the caller. A repeated call, or one on a non-submitting entry, is
-    /// a no-op and returns `None`.
+    /// and returns the owned entry to the caller. A repeated call or a call on an
+    /// entry that is not submitting returns `None`.
     pub(crate) fn finish_submit(&mut self, id: &TicketId) -> Option<PendingEntry<T>> {
-        let insertion = *self.by_id.get(id)?;
-        if self.ordered.get(&insertion)?.phase != PendingPhase::Submitting {
-            return None;
-        }
-        let stored = self.ordered.remove(&insertion)?;
-        self.by_id.remove(id);
-        self.submitting -= 1;
-        self.release_reservation(&stored.entry);
-        Some(stored.entry)
+        self.remove_entry(id, true)
     }
 
     /// Removes a pending or claimed entry, returning it and releasing its one
     /// reservation. A submitting entry is left untouched and returns `None`.
     pub(crate) fn remove(&mut self, id: &TicketId) -> Option<PendingEntry<T>> {
-        let insertion = *self.by_id.get(id)?;
-        let phase = self.ordered.get(&insertion)?.phase;
-        if phase == PendingPhase::Submitting {
+        self.remove_entry(id, false)
+    }
+
+    fn remove_entry(&mut self, id: &TicketId, submitting: bool) -> Option<PendingEntry<T>> {
+        let insertion = self.by_id.get(id)?;
+        let btree_map::Entry::Occupied(stored) = self.ordered.entry(*insertion) else {
+            return None;
+        };
+        let phase = stored.get().phase;
+        if (phase == PendingPhase::Submitting) != submitting {
             return None;
         }
-        let stored = self.ordered.remove(&insertion)?;
+        let stored = stored.remove();
         self.by_id.remove(id);
-        if phase == PendingPhase::Claimed {
-            self.claimed -= 1;
+        match phase {
+            PendingPhase::Pending => {}
+            PendingPhase::Claimed => self.claimed -= 1,
+            PendingPhase::Submitting => self.submitting -= 1,
         }
         self.release_reservation(&stored.entry);
         Some(stored.entry)

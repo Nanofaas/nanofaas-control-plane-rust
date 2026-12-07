@@ -7,9 +7,8 @@
 //! an unused identity; it never changes live capacity, registry contents or
 //! transport ownership.
 //!
-//! This module is private to the crate and is not a public API. The
-//! `FunctionGeneration` value type remains in the test-only scheduler until the
-//! production capacity increment needs it.
+//! The registry, capacity tracking and scheduler share the private
+//! `FunctionGeneration` value to distinguish incarnations of the same name.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
