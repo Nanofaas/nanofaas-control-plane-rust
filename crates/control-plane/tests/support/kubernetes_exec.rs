@@ -556,33 +556,35 @@ async fn parent_path_is_resolved_before_child_env_override() {
 async fn empty_parent_path_entry_does_not_allow_child_env_relookup() {
     let executable = std::env::current_exe().expect("test executable");
     let name = "kubernetes_exec::kubernetes_exec_tests::path_edge_child";
-    let output = std::process::Command::new(&executable)
-        .args(["--exact", name, "--nocapture"])
-        .env("PATH", ":/usr/bin:/bin")
-        .env("NANOFAAS_EXEC_PATH_CHILD", "1")
-        .output()
-        .expect("path edge child");
-    assert!(output.status.success(), "path edge child failed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        text.contains("PATH_RESULT=cwd"),
-        "absolute parent-PATH candidate must be selected: {text}"
-    );
-    assert!(
-        !text.contains("PATH_RESULT=env"),
-        "child env PATH must not trigger a second lookup"
-    );
+    for (mode, expected) in [("executable", "cwd"), ("non-executable", "host")] {
+        let output = std::process::Command::new(&executable)
+            .args(["--exact", name, "--nocapture"])
+            .env("PATH", ":/usr/bin:/bin")
+            .env("NANOFAAS_EXEC_PATH_CHILD", mode)
+            .output()
+            .expect("path edge child");
+        assert!(output.status.success(), "path edge child failed");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            text.contains(&format!("PATH_RESULT={expected}")),
+            "expected candidate must be selected from the parent PATH: {text}"
+        );
+        assert!(
+            !text.contains("PATH_RESULT=env"),
+            "child env PATH must not trigger a second lookup"
+        );
+    }
 }
 
 #[tokio::test]
 async fn path_edge_child() {
-    if std::env::var("NANOFAAS_EXEC_PATH_CHILD").is_err() {
+    let Ok(mode) = std::env::var("NANOFAAS_EXEC_PATH_CHILD") else {
         return;
-    }
+    };
     let dir = TempDir::new();
     let cwd = dir.path().join("cwd");
     let env_dir = dir.path().join("env");
@@ -597,8 +599,13 @@ async fn path_edge_child() {
         ),
     )
     .expect("cwd printf");
-    std::fs::set_permissions(&cwd_printf, std::fs::Permissions::from_mode(0o755))
-        .expect("cwd printf executable");
+    let mode = if mode == "non-executable" {
+        0o644
+    } else {
+        0o755
+    };
+    std::fs::set_permissions(&cwd_printf, std::fs::Permissions::from_mode(mode))
+        .expect("set cwd printf mode");
     let env_printf = env_dir.join("printf");
     std::fs::write(
         &env_printf,
@@ -625,6 +632,9 @@ async fn path_edge_child() {
         }
         ExecUpdate::Token(token) if token == "synthetic-token-env" => {
             println!("PATH_RESULT=env");
+        }
+        ExecUpdate::Token(token) if token == "synthetic-token-host" => {
+            println!("PATH_RESULT=host");
         }
         ExecUpdate::Unchanged => println!("PATH_RESULT=unchanged"),
         other => println!("PATH_RESULT=other:{other:?}"),

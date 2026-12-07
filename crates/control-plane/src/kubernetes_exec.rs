@@ -1,10 +1,8 @@
 //! Private exec credential executor.
 //!
-//! This module is compiled for the private test suite and the optional provider
-//! feature for the current private
-//! milestone. It owns one local child process per call, parses structured
-//! credential output from stdout only, and returns a concrete credential update.
-//! It does not integrate with bootstrap or the shared client yet.
+//! The optional Kubernetes provider uses this module for credential loading and
+//! refresh. It owns the local child, parses credential output from stdout and
+//! returns a concrete credential update.
 //!
 //! Corrected behavior (D30/D31):
 //! - exec arguments are passed literally, without an implicit shell;
@@ -19,7 +17,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Stdio;
 
 use crate::child_process::ChildProcess;
@@ -88,25 +86,31 @@ struct ExecStatus {
     client_key_data: Option<String>,
 }
 
-/// Resolve a bare command against the parent PATH before child environment
-/// overrides are applied. A command containing a separator is used as-is;
-/// bootstrap owns relative-path rebasing. A missing command is a no-change
-/// fallback, matching the Java shell-127 observation.
-fn resolve_command(command: &str) -> Option<PathBuf> {
+/// Resolve against the parent's PATH, skipping candidates that cannot start.
+/// Bootstrap owns rebasing explicit relative command paths.
+fn spawn_exec(exec: &ExecConfig) -> Result<Option<ChildProcess>, ExecError> {
+    let Some(command) = exec.command.as_deref() else {
+        return Ok(None);
+    };
     if command.contains(std::path::MAIN_SEPARATOR) {
-        return Some(PathBuf::from(command));
+        return spawn_command(Path::new(command), exec);
     }
-    let path = std::env::var_os("PATH")?;
-    for directory in std::env::split_paths(&path) {
-        let candidate = directory.join(command);
-        if candidate.exists() {
-            // Return an absolute selected candidate so a later child env PATH
-            // override cannot trigger a second lookup. This is a Rust executor
-            // invariant; Java's empty-PATH-entry handling is not claimed here.
-            return std::path::absolute(&candidate).ok();
+    let Some(path) = std::env::var_os("PATH") else {
+        return Ok(None);
+    };
+    let candidates = std::env::split_paths(&path)
+        .map(|dir| dir.join(command))
+        .filter(|candidate| candidate.is_file());
+    for candidate in candidates {
+        let Ok(candidate) = std::path::absolute(candidate) else {
+            continue;
+        };
+        // An absolute path prevents a second lookup in the child's override PATH.
+        if let Some(child) = spawn_command(&candidate, exec)? {
+            return Ok(Some(child));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Java accepts a complete leading JSON value followed by trailing text.
@@ -129,16 +133,7 @@ fn leading_json_len(stdout: &str) -> Option<usize> {
     Some(stream.byte_offset())
 }
 
-/// Execute one local exec credential command. No output is logged or retained
-/// after the call beyond the selected credential update.
-pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> {
-    let Some(command_name) = exec.command.as_deref() else {
-        return Ok(ExecUpdate::Unchanged);
-    };
-    let Some(program) = resolve_command(command_name) else {
-        return Ok(ExecUpdate::Unchanged);
-    };
-
+fn spawn_command(program: &Path, exec: &ExecConfig) -> Result<Option<ChildProcess>, ExecError> {
     let mut command = Command::new(program);
     if let Some(args) = &exec.args {
         command.args(args);
@@ -156,14 +151,20 @@ pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> 
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = match ChildProcess::spawn(command) {
-        Ok(child) => child,
+    match ChildProcess::spawn(command) {
+        Ok(child) => Ok(Some(child)),
         Err(error) => match error.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
-                return Ok(ExecUpdate::Unchanged);
-            }
-            kind => return Err(ExecError::Spawn(kind)),
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => Ok(None),
+            kind => Err(ExecError::Spawn(kind)),
         },
+    }
+}
+
+/// Execute one local exec credential command. No output is logged or retained
+/// after the call beyond the selected credential update.
+pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> {
+    let Some(mut child) = spawn_exec(exec)? else {
+        return Ok(ExecUpdate::Unchanged);
     };
     let mut stdout = child.child().stdout.take().expect("piped stdout");
     let mut bytes = Vec::new();
