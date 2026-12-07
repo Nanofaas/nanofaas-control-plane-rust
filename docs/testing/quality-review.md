@@ -228,3 +228,19 @@ ora valida la porta prima di avviare i worker e contabilizza gli
 errori durante la creazione della connessione. Entrambe le regressioni
 fallivano e ora passano, insieme a tutti i 75 test Python. Il driver
 è uno strumento di misura del porting.
+
+## Scheduler e idempotenza
+
+Rivisti `crates/control-plane/src/idempotency.rs`, `scheduler.rs`,
+`scheduler_engine.rs`, `scheduler_worker.rs`, `pending_work.rs` e
+`generation.rs`, oltre alla fixture `scheduler_index_policy.rs`.
+Lo store idempotente riusa il risultato della binding esistente e
+non copia l’ID che verrebbe sostituito durante una nuova claim.
+L’indice attivo identifica la propria strategia. Il cambio a caldo
+continua a sostituire indice ed epoca sotto lo stesso lock. Il criterio
+UTF-16 di spareggio è condiviso da ticket, scadenze e ritardi. Due
+metodi di estensione vuoti sono stati rimossi e la prova mantiene
+la stessa sequenza osservata nell’oracolo Java. Lo store delle
+prenotazioni centralizza la rimozione e restituisce il payload al
+chiamante, che lo rilascia fuori dal lock. Passano 113 prove mirate
+sullo scheduler, 30 sull’idempotenza e 21 sullo store pending.
