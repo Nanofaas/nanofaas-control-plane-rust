@@ -122,3 +122,15 @@ for that invariant. Reproduce with
 `python3 scripts/architecture_mutations.py --lifecycle-only --output target/architecture/mutation-lifecycle`.
 The script verifies the tool-selected shard against the actual listed mutation,
 not an assumed line number or index. No new runtime/test code was needed.
+
+## Current syntax parser limitation
+
+The later product tree uses `cfg` attributes in locations that
+rust-code-analysis 0.0.25 does not parse. A rerun reported 59 error nodes
+across `catalog_coordinator.rs` (4), `forecast_selection.rs` (1),
+`runtime_config.rs` (1) and `startup_input.rs` (53). These sources compile
+in the real Linux feature matrix. The advisory script returns exit
+status 1 with an `incomplete` report and relative file paths and suppresses
+the rankings in that case. Its valid Rust fixture still produces an
+`advisory` report with function metrics. No complexity score is used as
+an acceptance gate.
