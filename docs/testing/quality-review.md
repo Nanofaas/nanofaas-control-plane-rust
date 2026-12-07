@@ -546,3 +546,43 @@ tracciati del port. I confronti comportamentali Java usano le fixture
 specifiche dei rispettivi lotti.
 
 La build candidata misurata proviene dal sorgente `8e829cf`.
+
+## Costo del pool ordinario
+
+`managed_replica_pool` condivide un solo mutex tra provider e lease.
+La sequenza degli endpoint mantiene l’ordine di round-robin. Ogni slot
+contiene presenza, readiness, drenaggio e conteggio. Le lease ancora
+aperte mantengono lo slot quando la replica esce dal gruppo. Il rilascio
+legge la presenza nello slot e registra nello stesso lock l’istante in
+cui finisce l’ultima lease. I 18 test mirati includono rimozione e
+rientro, readiness tra acquisizione e dispatch, concorrenza e scadenza
+con orologio fermo.
+
+Il microbenchmark Rust locale ripete 100.000 cicli di acquisizione,
+dispatch e rilascio e 150 aggiornamenti di membership per versione e
+configurazione. Alterna l’ordine in sette prove. Ogni ciclo verifica che
+il dispatch sia ammesso. Si confrontano i sorgenti del pool di `49d79b8`
+e di questo lotto con la stessa compilazione `rustc -O`.
+
+| Endpoint | Ciclo mediano prima | Ciclo mediano dopo | Aggiornamento mediano prima | Aggiornamento mediano dopo |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 286 ns | 220 ns | 290 ns | 128 ns |
+| 16 | 331 ns | 232 ns | 3.716 ns | 1.544 ns |
+| 512 | 818 ns | 235 ns | 141.571 ns | 56.958 ns |
+| 2.048 | 2.290 ns | 238 ns | 659.271 ns | 233.594 ns |
+
+La prova usa il pool in isolamento, in un thread e senza I/O di rete.
+Le misure descrivono il costo interno, con gli stessi nomi e lo stesso
+ordine ad ogni aggiornamento. La prova non misura il throughput di un
+provider o la RAM del server.
+
+```sh
+bench=$(mktemp -d)
+trap 'rm -rf -- "$bench"' EXIT
+pool=crates/control-plane/src/managed_replica_pool.rs
+git show "49d79b8:$pool" > "$bench/before.rs"
+cp "$pool" "$bench/after.rs"
+cp tools/probes/compare_managed_pool.rs "$bench/compare.rs"
+rustc --edition 2024 -O "$bench/compare.rs" -o "$bench/compare"
+"$bench/compare"
+```
