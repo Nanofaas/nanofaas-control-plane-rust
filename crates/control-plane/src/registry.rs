@@ -1468,7 +1468,7 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
                 .deployment_metadata
                 .deployment_backend
                 .as_deref()
-                .filter(|backend| !backend.trim().is_empty());
+                .filter(|backend| !java_is_blank(backend));
             let managed = backend.is_some();
             let reason = match backend {
                 Some(backend) => {
@@ -1491,7 +1491,7 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
 /// diagnostic, and every reported reason is truncated to 512 characters. The
 /// complete recovery identifiers remain in the durable record.
 fn bounded_reason(reason: &str) -> String {
-    let text = if reason.trim().is_empty() {
+    let text = if java_is_blank(reason) {
         "provider state could not be verified"
     } else {
         reason

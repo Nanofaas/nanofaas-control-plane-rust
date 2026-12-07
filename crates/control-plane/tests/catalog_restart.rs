@@ -1403,6 +1403,23 @@ fn managed_catalog() -> String {
 
 #[cfg(not(feature = "k8s-deployment-provider"))]
 #[tokio::test]
+async fn an_unknown_backend_id_that_java_keeps_cannot_be_forgotten_by_delete() {
+    let catalog = TempCatalog::new("unknown-nonbreaking-backend");
+    catalog.write(&managed_catalog().replace(
+        r#""deploymentBackend":"k8s""#,
+        r#""deploymentBackend":"\u00a0""#,
+    ));
+    let before = catalog.bytes();
+    let (server, api, _management) = start(&catalog).await;
+    let removed = request(api, "DELETE", "/v1/functions/managed", &[], &[]).await;
+    assert_eq!(removed.status, 503, "{}", removed.text());
+    assert_eq!(removed.json()["error"], "SERVICE_UNAVAILABLE");
+    assert_eq!(catalog.bytes(), before);
+    stop(server).await;
+}
+
+#[cfg(not(feature = "k8s-deployment-provider"))]
+#[tokio::test]
 async fn unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch() {
     let catalog = TempCatalog::new("managed-unavailable");
     catalog.write(&managed_catalog());

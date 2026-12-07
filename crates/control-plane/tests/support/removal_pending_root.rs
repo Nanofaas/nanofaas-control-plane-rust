@@ -108,6 +108,25 @@ fn removal_pending_root_replacement_is_bounded_and_does_not_accumulate() {
 }
 
 #[test]
+fn removal_diagnostics_preserve_nonbreaking_text_and_replace_java_blank_text() {
+    let mut registry = Registry::restore(vec![managed_entry()], 4, 64 * 1024).unwrap();
+    assert!(
+        registry.mark_removal_pending("pending-root", vec!["\u{00a0}".into(), "\u{001c}".into()])
+    );
+    let DispatchLookup::RemovalPending {
+        remaining_resources,
+        ..
+    } = registry.dispatch_lookup("pending-root")
+    else {
+        panic!("expected removal-pending outcome");
+    };
+    assert_eq!(
+        remaining_resources,
+        ["\u{00a0}", "provider state could not be verified"]
+    );
+}
+
+#[test]
 fn restoration_rebuilds_public_metadata_and_charges_the_restored_record() {
     let entry = managed_entry();
     let mut registry = Registry::restore(vec![entry], 4, 64 * 1024).unwrap();
