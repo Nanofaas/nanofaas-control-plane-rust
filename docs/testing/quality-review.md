@@ -8,7 +8,7 @@ momento dell’integrazione.
 
 | Lotto | Confini della revisione | Stato |
 | --- | --- | --- |
-| Protocollo | `crates/protocol`, tipi wire e parser condivisi | In revisione |
+| Protocollo | `crates/protocol`, tipi wire e parser condivisi | Cinque file baseline revisionati, fix verificato |
 | CLI e distribuzione | `crates/cli`, `xtask`, ricette e comandi di packaging | Da rivedere |
 | Core | Registro, catalogo, API, dispatch, retry, callback, pool, code e controllo carico | Da rivedere |
 | Moduli opzionali | Provider, P2P, forwarding, offload, forecasting e composizione | Da rivedere |
@@ -140,3 +140,53 @@ Il digest del file WASM corrisponde al manifest e non sono emersi
 link relativi mancanti nei documenti Markdown controllati. I 73 test
 Python sono passati. Questi controlli integrano la revisione del contenuto
 dei singoli lotti.
+
+## Baseline aggregata Linux
+
+Misura sul codice `b5b4f0c`. Con Cargo LLVM Cov 0.9.3 e Rust
+1.100.1, le suite seriali su core e sei composizioni hanno completato
+9.889 esecuzioni di test, con 90 ignorate. Lo stesso test può essere
+eseguito in più composizioni. Il risultato del workspace senza prove
+native è 61.677/71.221 righe (86,60%).
+
+La prova con containerd 2.2.2, crun 1.8.1, CNI e SDK Rust originale
+ha verificato installazione, dispatch e recupero con daemon riavviato
+in uno scope systemd utente. È passata in 97,79 s. Con il profilo di
+questa prova il workspace copre 64.880/71.221 righe (91,10%). Il
+workspace di trasporto containerd, misurato a parte, copre
+2.745/3.126 righe (87,81%). LLVM non ha riportato file in comune tra
+i due report. Sul totale disgiunto, **67.625/74.347 righe (90,96%)**.
+
+Per riprodurre la misura, installare `cargo-llvm-cov` e
+`llvm-tools-preview`, rendere `protoc` disponibile a Cargo, esportare i
+percorsi dei tool descritti nella
+[fixture containerd](../../tools/containerd-transport-probe/README.md#riavvio-del-daemon-con-cgroup-delegato)
+e usare l’eseguibile dell’SDK originale. BusyBox deve essere statico
+e leggibile dal namespace della prova. Per l’host con linker Zig
+vale lo [shim già documentato](../architecture/tool-evaluation.md#reproduction-without-private-local-files).
+
+```sh
+NANOFAAS_COVERAGE_NATIVE_CONTAINERD=/path/to/containerd \
+  sh scripts/measure_rust_coverage.sh target/coverage-review
+```
+
+Lo script scrive `workspace.json` e `containerd-transport.json`.
+Il profilo opzionale viene raccolto nello stesso target LLVM delle
+altre composizioni. La misura riguarda righe strumentate e include
+il codice di test inline compilato nei sorgenti. I test terminati
+bruscamente possono perdere i contatori. SDK, NanoLab, piattaforme
+diverse dalla macchina di prova e feature private non selezionate
+restano fuori da questa misura. [Procedura LLVM di merge](https://github.com/taiki-e/cargo-llvm-cov#merge-coverages-generated-under-different-test-conditions).
+
+La nuova scansione informativa di rust-code-analysis 0.0.25 ha
+analizzato 149 file Rust del control plane e segnalato 59 nodi
+`ERROR` in quattro file. Tra questi figurano attributi `cfg` su
+elementi di array accettati dalla toolchain. Il report della
+complessità è parziale e non viene usato come criterio di
+accettazione.
+
+Il successivo lotto armonizza i nomi interni di `deploy`, unifica
+gli override interi del controller preservando il fallback della
+CPU e allinea la condizione del lint di rimozione alla presenza
+di containerd. Passano i test startup in entrambe le composizioni
+con code e Clippy stretto sui target normali del core.
