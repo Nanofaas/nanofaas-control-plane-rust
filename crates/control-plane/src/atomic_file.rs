@@ -66,6 +66,19 @@ pub(crate) fn create_private_dirs(path: &Path) -> io::Result<()> {
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Exclusively create a new private file at `path`. The caller generates the
+/// name and retries on `AlreadyExists`.
+pub(super) fn create_exclusive(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 pub(super) fn create_temporary(
     parent: &Path,
     prefix: &str,
@@ -75,14 +88,7 @@ pub(super) fn create_temporary(
     for _ in 0..TEMP_CREATE_ATTEMPTS {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!("{prefix}{process}-{sequence}{suffix}"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&path) {
+        match create_exclusive(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
