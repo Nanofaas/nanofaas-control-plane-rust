@@ -170,7 +170,7 @@ pub struct FunctionSpec {
 ///
 /// Mirrors `FunctionResponse` with `@JsonInclude(NON_NULL)`: absent optional
 /// values are omitted, while resolved `command` and `env` are always present.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionResponse {
     pub name: String,
@@ -201,7 +201,7 @@ pub struct FunctionResponse {
     pub image_pull_secrets: Option<Vec<Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offload: Option<OffloadPolicy>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deployment_objects: BTreeMap<String, String>,
 }
 

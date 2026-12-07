@@ -1,6 +1,7 @@
 use crate::CliError;
 use crate::client::{ClientError, ControlPlaneClient};
-use crate::spec::{FunctionDetails, Spec, read_patch};
+use crate::spec::{Spec, read_patch};
+use nanofaas_protocol::FunctionResponse;
 use std::path::PathBuf;
 
 #[derive(Debug)]
@@ -32,7 +33,7 @@ pub(crate) async fn apply(
             "Control plane returned a different function name".to_owned(),
         ));
     }
-    if previous.has_immutable_differences(desired) {
+    if desired.has_immutable_differences(&previous) {
         if !replace {
             return Err(ClientError::Runtime(
                 "Immutable function fields differ. Rerun with --replace to allow deletion and re-registration.".to_owned(),
@@ -40,7 +41,7 @@ pub(crate) async fn apply(
         }
         return replace_function(client, name, desired, previous).await;
     }
-    let patch = previous.mutable_patch(desired);
+    let patch = desired.mutable_patch(&previous);
     if !patch.is_empty() {
         client.update_function(name, &patch).await?;
     }
@@ -51,7 +52,7 @@ async fn replace_function(
     client: &ControlPlaneClient,
     name: &str,
     desired: &Spec,
-    previous: FunctionDetails,
+    previous: FunctionResponse,
 ) -> Result<(), ClientError> {
     let replicas = if previous
         .deployment_backend
@@ -74,7 +75,7 @@ async fn replace_function(
             )));
         }
     };
-    if let Err(error) = client.register_function(&previous.into_spec()).await {
+    if let Err(error) = client.register_function(&Spec::from(previous)).await {
         return Err(ClientError::Runtime(format!(
             "Replacing function '{name}' failed and the previous function could not be restored. {failure}\nRestore failed: {}",
             error.message(),

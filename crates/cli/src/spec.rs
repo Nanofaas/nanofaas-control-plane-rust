@@ -1,8 +1,8 @@
 use crate::CliError;
 use crate::input::{MAX_SPEC_BYTES, read_file_capped};
 use nanofaas_protocol::{
-    ConcurrencyControlConfig, ConcurrencyControlMode, ExecutionMode, FunctionEnv, OffloadPolicy,
-    ResourceSpec, RuntimeMode, ScalingConfig,
+    ConcurrencyControlConfig, ConcurrencyControlMode, ExecutionMode, FunctionEnv, FunctionResponse,
+    OffloadPolicy, ResourceSpec, RuntimeMode, ScalingConfig,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -33,45 +33,6 @@ pub struct Spec {
     pub scaling_config: Option<ScalingConfig>,
     pub image_pull_secrets: Option<Vec<Option<String>>>,
     pub offload: Option<OffloadPolicy>,
-}
-
-/// The management response for one function.
-///
-/// Mirrors Java `FunctionDetails`/`FunctionResponse` with `NON_NULL`
-/// optional fields and an empty `deploymentObjects` omitted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FunctionDetails {
-    pub name: String,
-    pub image: String,
-    pub command: Vec<String>,
-    pub env: FunctionEnv,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resources: Option<ResourceSpec>,
-    pub timeout_ms: i32,
-    pub concurrency: i32,
-    pub queue_size: i32,
-    pub max_retries: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub endpoint_url: Option<String>,
-    pub requested_execution_mode: ExecutionMode,
-    pub effective_execution_mode: ExecutionMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deployment_backend: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub degradation_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtime_mode: Option<RuntimeMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtime_command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scaling_config: Option<ScalingConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_pull_secrets: Option<Vec<Option<String>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offload: Option<OffloadPolicy>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deployment_objects: BTreeMap<String, String>,
 }
 
 /// The `fn list` projection: Java prints null components as `null`.
@@ -322,11 +283,11 @@ impl FunctionPatch {
     }
 }
 
-impl FunctionDetails {
-    pub(crate) fn has_immutable_differences(&self, desired: &Spec) -> bool {
-        let mode = desired.execution_mode.unwrap_or(ExecutionMode::Deployment);
-        let actual_scaling = self.scaling_config.as_ref();
-        let scaling_differs = desired.scaling_config.as_ref().is_some_and(|scaling| {
+impl Spec {
+    pub(crate) fn has_immutable_differences(&self, current: &FunctionResponse) -> bool {
+        let mode = self.execution_mode.unwrap_or(ExecutionMode::Deployment);
+        let actual_scaling = current.scaling_config.as_ref();
+        let scaling_differs = self.scaling_config.as_ref().is_some_and(|scaling| {
             differs(
                 actual_scaling.and_then(|s| s.strategy.as_ref()),
                 scaling.strategy.as_ref(),
@@ -341,38 +302,38 @@ impl FunctionDetails {
                 scaling.metrics.as_ref(),
             )
         });
-        self.requested_execution_mode != mode
-            || differs(Some(&self.image), desired.image.as_ref())
-            || differs(Some(&self.command), desired.command.as_ref())
-            || differs(Some(&self.env), desired.env.as_ref())
-            || differs(self.resources.as_ref(), desired.resources.as_ref())
-            || differs(Some(&self.queue_size), desired.queue_size.as_ref())
+        current.requested_execution_mode != mode
+            || differs(Some(&current.image), self.image.as_ref())
+            || differs(Some(&current.command), self.command.as_ref())
+            || differs(Some(&current.env), self.env.as_ref())
+            || differs(current.resources.as_ref(), self.resources.as_ref())
+            || differs(Some(&current.queue_size), self.queue_size.as_ref())
             || (mode != ExecutionMode::Deployment
-                && differs(self.endpoint_url.as_ref(), desired.endpoint_url.as_ref()))
-            || differs(self.runtime_mode.as_ref(), desired.runtime_mode.as_ref())
+                && differs(current.endpoint_url.as_ref(), self.endpoint_url.as_ref()))
+            || differs(current.runtime_mode.as_ref(), self.runtime_mode.as_ref())
             || differs(
+                current.runtime_command.as_ref(),
                 self.runtime_command.as_ref(),
-                desired.runtime_command.as_ref(),
             )
             || scaling_differs
             || differs(
+                current.image_pull_secrets.as_ref(),
                 self.image_pull_secrets.as_ref(),
-                desired.image_pull_secrets.as_ref(),
             )
-            || differs(self.offload.as_ref(), desired.offload.as_ref())
+            || differs(current.offload.as_ref(), self.offload.as_ref())
     }
 
-    pub(crate) fn mutable_patch(&self, desired: &Spec) -> FunctionPatch {
-        let actual_control = self
+    pub(crate) fn mutable_patch(&self, current: &FunctionResponse) -> FunctionPatch {
+        let actual_control = current
             .scaling_config
             .as_ref()
             .and_then(|s| s.concurrency_control.as_ref());
-        let requested_control = desired
+        let requested_control = self
             .scaling_config
             .as_ref()
             .and_then(|s| s.concurrency_control.as_ref());
-        let deployment = desired.execution_mode.unwrap_or(ExecutionMode::Deployment)
-            == ExecutionMode::Deployment;
+        let deployment =
+            self.execution_mode.unwrap_or(ExecutionMode::Deployment) == ExecutionMode::Deployment;
         let concurrency_control = requested_control
             .filter(|&requested| {
                 // Rust stores the supplied control block. Java normalizes it on
@@ -382,35 +343,37 @@ impl FunctionDetails {
             })
             .cloned();
         FunctionPatch {
-            concurrency: desired
+            concurrency: self
                 .concurrency
-                .filter(|&value| value != self.concurrency),
-            timeout_ms: desired.timeout_ms.filter(|&value| value != self.timeout_ms),
-            max_retries: desired
+                .filter(|&value| value != current.concurrency),
+            timeout_ms: self.timeout_ms.filter(|&value| value != current.timeout_ms),
+            max_retries: self
                 .max_retries
-                .filter(|&value| value != self.max_retries),
+                .filter(|&value| value != current.max_retries),
             concurrency_control,
         }
     }
+}
 
-    pub(crate) fn into_spec(self) -> Spec {
-        Spec {
-            name: Some(self.name),
-            image: Some(self.image),
-            command: Some(self.command),
-            env: Some(self.env),
-            resources: self.resources,
-            timeout_ms: Some(self.timeout_ms),
-            concurrency: Some(self.concurrency),
-            queue_size: Some(self.queue_size),
-            max_retries: Some(self.max_retries),
-            endpoint_url: self.endpoint_url,
-            execution_mode: Some(self.requested_execution_mode),
-            runtime_mode: self.runtime_mode,
-            runtime_command: self.runtime_command,
-            scaling_config: self.scaling_config,
-            image_pull_secrets: self.image_pull_secrets,
-            offload: self.offload,
+impl From<FunctionResponse> for Spec {
+    fn from(current: FunctionResponse) -> Self {
+        Self {
+            name: Some(current.name),
+            image: Some(current.image),
+            command: Some(current.command),
+            env: Some(current.env),
+            resources: current.resources,
+            timeout_ms: Some(current.timeout_ms),
+            concurrency: Some(current.concurrency),
+            queue_size: Some(current.queue_size),
+            max_retries: Some(current.max_retries),
+            endpoint_url: current.endpoint_url,
+            execution_mode: Some(current.requested_execution_mode),
+            runtime_mode: current.runtime_mode,
+            runtime_command: current.runtime_command,
+            scaling_config: current.scaling_config,
+            image_pull_secrets: current.image_pull_secrets,
+            offload: current.offload,
         }
     }
 }

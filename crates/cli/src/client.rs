@@ -1,9 +1,9 @@
 use crate::CliError;
 use crate::input::{MAX_BODY_BYTES, encode_path_segment};
 use crate::spec::{
-    FunctionDetails, FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse,
-    ReplicaStatus, Spec,
+    FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse, ReplicaStatus, Spec,
 };
+use nanofaas_protocol::FunctionResponse;
 use reqwest::{Client, Method, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -116,7 +116,7 @@ impl ControlPlaneClient {
     pub async fn get_function_or_null(
         &self,
         name: &str,
-    ) -> Result<Option<FunctionDetails>, ClientError> {
+    ) -> Result<Option<FunctionResponse>, ClientError> {
         let url = self.endpoint(&format!("v1/functions/{}", encode_path_segment(name)))?;
         let response = self
             .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
@@ -254,7 +254,7 @@ impl ControlPlaneClient {
     ) -> Result<(), ClientError> {
         let body = serde_json::to_vec(patch)
             .map_err(|_| ClientError::Parse("Failed to serialize function patch JSON"))?;
-        self.function_management::<FunctionDetails>(
+        self.function_management::<FunctionResponse>(
             Method::PATCH,
             name,
             "",
@@ -458,7 +458,7 @@ impl ControlPlaneClient {
     pub(crate) async fn register_function(
         &self,
         spec: &Spec,
-    ) -> Result<FunctionDetails, ClientError> {
+    ) -> Result<FunctionResponse, ClientError> {
         let url = self.endpoint("v1/functions")?;
         let body =
             serde_json::to_vec(spec).map_err(|_| ClientError::Parse("Failed to serialize JSON"))?;
