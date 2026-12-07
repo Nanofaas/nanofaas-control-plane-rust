@@ -192,7 +192,7 @@ cargo run --locked --offline -p xtask -- modules validate --modules container-de
 
 ## Matrice iniziale di copertura
 
-Tutte le righe sono **da implementare/verificare**. Le fonti sono percorsi nel repository Java al commit fissato nel design.
+La matrice registra l’inventario iniziale. I risultati dei lotti completati sono nella [revisione del porting](testing/quality-review.md) e nella [composizione pubblica](#composizione-pubblica-e-lavoro-residuo). Le fonti Java si riferiscono al commit fissato nel design.
 
 | Area | Riferimenti | Verifica prevista | Milestone |
 |---|---|---|---|
