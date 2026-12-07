@@ -53,6 +53,13 @@ con ambiente isolato hanno scritto file di profilo fuori dalla
 directory raccolta da Cargo LLVM Cov. Il dato quantifica lo stato
 iniziale dello strumento e richiede una nuova misura per l’accettazione.
 
+Dopo aver ereditato il percorso dei profili nei processi figli, il
+workspace core ha eseguito 1.752 test e ha coperto 48.133/52.155
+righe strumentate (92,29%). La CLI passa a 1.951/2.304 (84,68%).
+Nessun file di profilo è rimasto nelle directory dei sorgenti.
+Il risultato include percorsi di test inline e non comprende ancora
+l’unione delle build opzionali.
+
 Un processo figlio strumentato deve ereditare `LLVM_PROFILE_FILE` anche
 quando il test isola la configurazione applicativa con `env_clear()`.
 Le prove di copertura devono verificare che esistano profili del processo
@@ -74,3 +81,12 @@ Il confronto con JDK 25 conferma due esempi rifiutati e due valori
 validi estremi. I due test di regressione falliscono sul sorgente
 iniziale e passano con il fix. Passano tutti gli otto test del crate,
 fmt e Clippy stretto sui suoi target.
+
+La CLI Java chiama direttamente `Duration.parse` per l’intervallo.
+Le regressioni di overflow precedenti esistevano nel solo parser Rust.
+Il confronto più ampio con JDK 25, su 5.006 input deterministici, ha
+trovato 19 divergenze riconducibili a un separatore di tempo minuscolo
+senza componenti. La CLI Java originale compilata da `8a681ff4`
+invia una GET con `--interval P1Dt` e rifiuta `--interval P1DT`.
+La CLI Rust rifiuta entrambe le forme prima di inviare richieste.
+[Issue Java #348](https://github.com/Nanofaas/nanofaas/issues/348).
