@@ -190,3 +190,41 @@ gli override interi del controller preservando il fallback della
 CPU e allinea la condizione del lint di rimozione alla presenza
 di containerd. Passano i test startup in entrambe le composizioni
 con code e Clippy stretto sui target normali del core.
+
+## Terzo lotto di revisione
+
+Ripetuta la misura completa sul sorgente `6b2d895`, con esecuzione
+nativa containerd riuscita. Il workspace copre 64.922/71.252 righe
+(91,12%), il trasporto 2.745/3.126 (87,81%). I due insiemi di file
+sono disgiunti e danno **67.667/74.378 righe (90,98%)**. Le modifiche
+successive sono escluse da questo checkpoint.
+
+La suite di configurazione ha riprodotto il rifiuto dell’alias
+`NANOFAAS_INVOCATION_ASYNC_ENABLED` nella sola composizione `sync-queue`.
+Lo stesso alias viene risolto da Spring 7.1 per la proprietà letta
+dallo scheduler Java. Rust ora riconosce l’alias nelle composizioni
+che lo possono usare. Passano le prove di precedenza in core,
+`sync-queue` e `async-queue`.
+
+La prova Unix gRPC del trasporto verifica selezione della piattaforma
+OCI, configurazione del processo, snapshot e manifesto privo di
+una piattaforma compatibile. La misura autonoma del trasporto con
+la prova raggiunge 2.857/3.126 righe (91,39%). La revisione ha ridotto
+la proposta DeepSeek ai passaggi necessari per esercitare l’API.
+Altre semplificazioni locali riguardano il parsing delle opzioni
+CLI, i nomi degli ID per l’utente OCI e il riuso della finestra
+previsionale già utilizzata in produzione.
+
+DeepSeek ha letto `check_callback_metadata_local.py`,
+`check_catalog_process_local.py`, `check_async_queue_local.py`,
+`check_application_counters_local.py`,
+`check_concurrency_control_local.py` e `measure_support.py` in `scripts/`.
+La revisione ha confermato il rischio di import da un altro checkout
+per gli script che anteponevano `scripts/` relativo alla directory
+corrente. Python include già la directory dello script all’avvio
+diretto. Sei comandi `--help` passano da una directory contenente
+un modulo omonimo che fallirebbe all’import. Il driver di benchmark
+ora valida la porta prima di avviare i worker e contabilizza gli
+errori durante la creazione della connessione. Entrambe le regressioni
+fallivano e ora passano, insieme a tutti i 75 test Python. Il driver
+è uno strumento di misura del porting.
