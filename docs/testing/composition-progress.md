@@ -102,9 +102,12 @@ files**, so a source file absent from HEAD cannot be certified as the commit.
 `git status --porcelain --untracked-files=all` is used. Ignored build output
 (`target/`, local artifacts) does not invalidate identity. The commit and
 `Cargo.lock` SHA-256 are checked before and after Cargo; any change fails the
-build. The output directory must be new or empty; existing files are refused,
-never deleted or silently replaced. Normal `cargo build`/`cargo test` remain
-possible in a dirty tree.
+build. The output directory must be new or empty. The publisher reserves a
+staging directory inside it while checking for existing files and publishing
+the binary and manifest. Competing builds targeting the same directory fail
+without replacing existing artifacts. A forced interruption can leave staging
+files. A retry can use a fresh output directory. Normal `cargo build` and
+`cargo test` remain possible in a dirty tree.
 
 ## OpenAPI
 

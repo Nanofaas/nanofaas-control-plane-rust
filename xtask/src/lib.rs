@@ -10,6 +10,7 @@ pub mod modules;
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -503,70 +504,73 @@ pub fn preflight_output(output: &Path) -> Result<(), String> {
             output.display()
         ));
     }
-    if fs::read_dir(output)
-        .map_err(|error| format!("cannot read output directory: {error}"))?
-        .next()
-        .transpose()
-        .map_err(|error| format!("cannot read output entry: {error}"))?
-        .is_some()
-    {
-        return Err(
-            "output directory must be new or empty; refusing to overwrite existing files".into(),
-        );
+    ensure_empty_output(output, None)
+}
+
+fn ensure_empty_output(output: &Path, reserved: Option<&OsStr>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(output).map_err(|error| format!("cannot read output directory: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read output entry: {error}"))?;
+        if Some(entry.file_name().as_os_str()) != reserved {
+            return Err(
+                "output directory must be new or empty; refusing to overwrite existing files"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }
 
 /// Publish a binary and then its manifest in a new or empty directory. Each
-/// file uses an atomic rename; a failed write leaves no new manifest. Existing
-/// artifact directories are refused rather than partially replaced.
+/// file uses an atomic rename; a failed write leaves no new manifest. An
+/// exclusive staging directory protects concurrent writers of the same output.
 pub fn write_artifact(
     output: &Path,
     mut manifest: BuildManifest,
     binary_source: &Path,
 ) -> Result<BuildOutcome, String> {
-    preflight_output(output)?;
     fs::create_dir_all(output)
         .map_err(|error| format!("cannot create output directory: {error}"))?;
+    let staging_name = OsStr::new(".nanofaas-artifact-staging");
+    let staging = output.join(staging_name);
+    fs::create_dir(&staging)
+        .map_err(|error| format!("cannot reserve output directory: {error}"))?;
     let binary_destination = output.join("nanofaas-control-plane");
-    let binary_existed = binary_destination.exists();
-    let binary_temp = output.join(format!(
-        ".nanofaas-control-plane.tmp.{}",
-        std::process::id()
-    ));
+    let binary_temp = staging.join("nanofaas-control-plane");
     let manifest_path = output.join("artifact-manifest.json");
-    let manifest_temp = output.join(format!(
-        ".artifact-manifest.json.tmp.{}",
-        std::process::id()
-    ));
+    let manifest_temp = staging.join("artifact-manifest.json");
 
     let result = (|| -> Result<(), String> {
+        // Preflight before Cargo is advisory. Only the reservation owner may
+        // check the output, publish and clean up after a failed rename.
+        ensure_empty_output(output, Some(staging_name))?;
         fs::copy(binary_source, &binary_temp).map_err(|error| {
             format!(
                 "cannot copy binary from {}: {error}",
                 binary_source.display()
             )
         })?;
-        fs::rename(&binary_temp, &binary_destination)
-            .map_err(|error| format!("cannot publish binary: {error}"))?;
-        manifest.binary_sha256 = hash_file(&binary_destination)?;
+        manifest.binary_sha256 = hash_file(&binary_temp)?;
         let bytes = serde_json::to_vec_pretty(&manifest.to_json())
             .map_err(|error| format!("cannot serialize manifest: {error}"))?;
         fs::write(&manifest_temp, bytes)
             .map_err(|error| format!("cannot write manifest: {error}"))?;
-        fs::rename(&manifest_temp, &manifest_path)
-            .map_err(|error| format!("cannot publish manifest: {error}"))?;
+        fs::rename(&binary_temp, &binary_destination)
+            .map_err(|error| format!("cannot publish binary: {error}"))?;
+        if let Err(error) = fs::rename(&manifest_temp, &manifest_path) {
+            let _ = fs::remove_file(&binary_destination);
+            return Err(format!("cannot publish manifest: {error}"));
+        }
         Ok(())
     })();
 
-    if let Err(error) = result {
+    if result.is_err() {
         let _ = fs::remove_file(&binary_temp);
         let _ = fs::remove_file(&manifest_temp);
-        if !binary_existed {
-            let _ = fs::remove_file(&binary_destination);
-        }
-        return Err(error);
     }
+    let _ = fs::remove_dir(&staging);
+    result?;
     Ok(BuildOutcome {
         manifest_path,
         manifest,
@@ -1094,13 +1098,8 @@ mod tests {
         assert_eq!(json["effectiveModules"], json!(["build-metadata"]));
     }
 
-    #[test]
-    fn artifact_manifest_hashes_the_published_binary() {
-        let source_dir = TempDir::new("source");
-        let output = TempDir::new("output");
-        let binary = source_dir.path().join("nanofaas-control-plane");
-        fs::write(&binary, b"built-binary").unwrap();
-        let manifest = BuildManifest {
+    fn artifact_manifest() -> BuildManifest {
+        BuildManifest {
             requested_modules: vec![],
             effective_modules: vec![],
             dependency_features: vec![],
@@ -1111,7 +1110,16 @@ mod tests {
             profile: "release".into(),
             tls: "rustls".into(),
             binary_sha256: String::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn artifact_manifest_hashes_the_published_binary() {
+        let source_dir = TempDir::new("source");
+        let output = TempDir::new("output");
+        let binary = source_dir.path().join("nanofaas-control-plane");
+        fs::write(&binary, b"built-binary").unwrap();
+        let manifest = artifact_manifest();
         let outcome = write_artifact(output.path(), manifest, &binary).unwrap();
         let published = output.path().join("nanofaas-control-plane");
         let expected = hash_file(&published).unwrap();
@@ -1124,6 +1132,52 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_publication_keeps_one_consistent_artifact() {
+        let source = TempDir::new("concurrent-source");
+        let output = TempDir::new("concurrent-output");
+        let ready = std::sync::Barrier::new(4);
+        let attempts = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for id in 0..4 {
+                let binary = source.path().join(format!("source-{id}"));
+                fs::write(&binary, format!("binary {id}")).unwrap();
+                let manifest = BuildManifest {
+                    source_commit: format!("{id:040x}"),
+                    ..artifact_manifest()
+                };
+                let (ready, output) = (&ready, output.path());
+                workers.push(scope.spawn(move || {
+                    ready.wait();
+                    (id, write_artifact(output, manifest, &binary))
+                }));
+            }
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let successful: Vec<_> = attempts
+            .iter()
+            .filter_map(|(id, result)| result.as_ref().ok().map(|outcome| (id, outcome)))
+            .collect();
+        assert_eq!(successful.len(), 1, "{attempts:?}");
+        let (id, outcome) = successful[0];
+        let published = output.path().join("nanofaas-control-plane");
+        assert_eq!(
+            fs::read_to_string(&published).unwrap(),
+            format!("binary {id}")
+        );
+        assert_eq!(
+            outcome.manifest.binary_sha256,
+            hash_file(&published).unwrap()
+        );
+        let written: Value =
+            serde_json::from_slice(&fs::read(&outcome.manifest_path).unwrap()).unwrap();
+        assert_eq!(written, outcome.manifest.to_json());
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn unowned_output_entries_are_not_deleted() {
         let source_dir = TempDir::new("source-unowned");
         let output = TempDir::new("output-unowned");
@@ -1131,21 +1185,22 @@ mod tests {
         fs::write(&binary, b"built").unwrap();
         let keep = output.path().join("keep.txt");
         fs::write(&keep, b"unowned").unwrap();
-        let manifest = BuildManifest {
-            requested_modules: vec![],
-            effective_modules: vec![],
-            dependency_features: vec![],
-            source_commit: "a".repeat(40),
-            lockfile_sha256: "b".repeat(64),
-            target: "x86_64-unknown-linux-gnu".into(),
-            rustc_version: "1.100.1".into(),
-            profile: "release".into(),
-            tls: "rustls".into(),
-            binary_sha256: String::new(),
-        };
+        let manifest = artifact_manifest();
         assert!(write_artifact(output.path(), manifest, &binary).is_err());
         assert_eq!(fs::read(&keep).unwrap(), b"unowned");
         assert!(!output.path().join("artifact-manifest.json").exists());
+    }
+
+    #[test]
+    fn failed_staging_releases_the_output_for_a_retry() {
+        let source = TempDir::new("retry-source");
+        let output = TempDir::new("retry-output");
+        let binary = source.path().join("binary");
+        let error = write_artifact(output.path(), artifact_manifest(), &binary).unwrap_err();
+        assert!(error.contains("cannot copy binary"), "{error}");
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
+        fs::write(&binary, b"retry succeeded").unwrap();
+        assert!(write_artifact(output.path(), artifact_manifest(), &binary).is_ok());
     }
 
     #[test]
