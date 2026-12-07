@@ -257,6 +257,9 @@ runtime checks passed. Source and SDK files were not removed.
 
 ## NanoLab inputs for the M6 distribution milestone
 
+The user deferred NanoLab integration beyond this delivery on 2026-12-07.
+The standalone Docker one-shot bundle is the verified local package.
+
 The local NanoLab checkout at `d9f768b3` has two distinct entry points.
 
 - `packages/nanolab/src/nanolab/plans/_local_control_plane.py` starts
