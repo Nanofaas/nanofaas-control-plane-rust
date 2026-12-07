@@ -1,4 +1,4 @@
-//! Ordinary managed replica admission for tests and the Kubernetes provider.
+//! Ordinary managed replica admission shared by the deployment providers.
 //!
 //! This is the private foundation for the ordinary (non-physical
 //! slot) path of the original Java `ManagedReplicaPool`. One mutex-protected
@@ -7,7 +7,7 @@
 //! tasks/timers/probes/executors, and does not integrate logical-generation
 //! fencing or physical HTTP dispatch ownership. Those remain provider gates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) const DEFAULT_LIMIT: usize = 4;
@@ -41,6 +41,11 @@ impl std::error::Error for PoolLimitError {}
 #[derive(Debug, Default)]
 struct Slot {
     in_flight: usize,
+    /// Present in the caller-supplied ordered membership.
+    member: bool,
+    /// Eligible for admission. Readiness is per slot, so names without a slot
+    /// are never eligible.
+    ready: bool,
     draining: bool,
     #[cfg(any(
         test,
@@ -54,9 +59,8 @@ struct Slot {
 struct State {
     /// Ordered membership exactly as supplied by the caller; duplicates are
     /// preserved. The watcher already supplies sorted, deduplicated addresses.
+    /// Membership and readiness live in each slot; this Vec drives round robin.
     backends: Vec<String>,
-    /// Java's `Set.copyOf(ready)` semantics for readiness checks.
-    ready: HashSet<String>,
     slots: HashMap<String, Slot>,
     cursor: usize,
     in_flight: usize,
@@ -69,7 +73,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             backends: Vec::new(),
-            ready: HashSet::new(),
             slots: HashMap::new(),
             cursor: 0,
             in_flight: 0,
@@ -115,33 +118,43 @@ impl ManagedReplicaPool {
         Ok(())
     }
 
-    /// Readiness-only update; membership and slots are untouched.
+    /// Readiness-only update; membership is untouched. Only existing slots
+    /// change readiness, so names without a slot remain ineligible.
     #[cfg(test)]
     pub(crate) fn update_ready_backends(&self, ready: Vec<String>) {
-        self.lock().ready = ready.into_iter().collect();
+        let mut state = self.lock();
+        for slot in state.slots.values_mut() {
+            slot.ready = false;
+        }
+        for backend in ready {
+            if let Some(slot) = state.slots.get_mut(&backend) {
+                slot.ready = true;
+            }
+        }
     }
 
-    /// Full membership update. Supplied identities become ready. Removed
-    /// identities with active leases remain draining and counted. Kubernetes
-    /// uses endpoint URLs as identities and Docker uses immutable runtime IDs.
+    /// Supplied identities become ready. Removed identities remain draining
+    /// while they own leases. Kubernetes uses endpoint URLs and local
+    /// providers use immutable runtime IDs.
     pub(crate) fn update_backends(&self, backends: Vec<String>) {
         let mut state = self.lock();
-        let ready: HashSet<String> = backends.iter().cloned().collect();
 
-        for (backend, slot) in state.slots.iter_mut() {
-            if !ready.contains(backend) {
-                slot.draining = true;
-            }
+        for slot in state.slots.values_mut() {
+            slot.member = false;
+            slot.ready = false;
+            slot.draining = true;
+        }
+        for backend in &backends {
+            let slot = state.slots.entry(backend.clone()).or_default();
+            slot.member = true;
+            slot.ready = true;
+            slot.draining = false;
         }
         state
             .slots
-            .retain(|backend, slot| ready.contains(backend) || slot.in_flight > 0);
-        for backend in &backends {
-            state.slots.entry(backend.clone()).or_default().draining = false;
-        }
+            .retain(|_, slot| slot.member || slot.in_flight > 0);
 
         state.backends = backends;
-        state.ready = ready;
     }
 
     #[cfg(any(
@@ -215,7 +228,7 @@ impl ManagedReplicaPool {
             let Some(slot) = state.slots.get(backend) else {
                 continue;
             };
-            if state.ready.contains(backend) && !slot.draining && slot.in_flight < state.per_pod {
+            if slot.ready && !slot.draining && slot.in_flight < state.per_pod {
                 selected = Some((index, backend.clone()));
                 break;
             }
@@ -326,13 +339,10 @@ impl ManagedReplicaLease {
         if self.finished || self.dispatched || state.closed {
             return false;
         }
-        if !state.ready.contains(&self.backend) {
-            return false;
-        }
         let Some(slot) = state.slots.get(&self.backend) else {
             return false;
         };
-        if slot.draining {
+        if !slot.ready || slot.draining {
             return false;
         }
         self.dispatched = true;
@@ -359,13 +369,6 @@ impl ManagedReplicaLease {
         debug_assert!(state.in_flight > 0, "lease global count is positive");
         state.in_flight -= 1;
 
-        // Membership is the ordered backend list, not the independently
-        // mutable readiness set. A cleared readiness must not delete a current
-        // member slot on release.
-        let is_member = state
-            .backends
-            .iter()
-            .any(|backend| backend == &self.backend);
         let slot = state
             .slots
             .get_mut(&self.backend)
@@ -382,7 +385,7 @@ impl ManagedReplicaLease {
         {
             drained_at.send_replace(Some(tokio::time::Instant::now()));
         }
-        let removed_empty = slot.in_flight == 0 && !is_member;
+        let removed_empty = slot.in_flight == 0 && !slot.member;
         if removed_empty {
             state.slots.remove(&self.backend);
         }
