@@ -110,3 +110,33 @@ I 93 test della CLI passano, con due prove esterne lasciate ignorate.
 La riscrittura locale della conversione del segno del parser ha
 conservato esattamente tutti i 5.006 risultati Rust. Il percorso di
 input JSON inline riusa la stringa ricevuta dalla CLI.
+
+## Secondo lotto di revisione
+
+La CLI di gestione passa i segmenti al costruttore URL. Java e Rust
+inviavano una DELETE a `/v1/functions/` per `.` e a `/v1/` per `..`.
+Il server simulato rispondeva 404 e le due CLI terminavano con codice 0.
+Rust ora rifiuta i segmenti che la libreria URL normalizzerebbe prima
+della DELETE. La regressione ha riprodotto il falso successo e la suite
+CLI corretta passa 94 test. [Issue Java #349](https://github.com/Nanofaas/nanofaas/issues/349).
+
+DeepSeek ha identificato due inventari uguali dei moduli implementati.
+`xtask` e il build script leggono ora lo stesso inventario. Il vincolo
+dell’host di `xtask` resta distinto da quello del target Cargo. Il preset
+Java valida gli stessi descrittori già letti per selezionarlo. La
+revisione ha evitato di introdurre uno stato globale per il parsing
+dei descrittori. Passano i test di `xtask` e la build diretta containerd.
+La combinazione Kubernetes più Docker viene ancora rifiutata dal build
+script con la diagnostica prevista.
+
+La patch DeepSeek per `atomic_file.rs` e `p2p_state_file.rs` riusa
+l’apertura esclusiva con permessi privati. Il chiamante continua a
+possedere il nome, il retry, la sincronizzazione e la pulizia del
+file che ha creato. Passano 4 test sul file P2P e 23 sul catalogo.
+
+La scansione meccanica della baseline ha analizzato 391 file di dati,
+script, configurazioni e artefatti. Non ha rilevato errori di sintassi.
+Il digest del file WASM corrisponde al manifest e non sono emersi
+link relativi mancanti nei documenti Markdown controllati. I 73 test
+Python sono passati. Questi controlli integrano la revisione del contenuto
+dei singoli lotti.
