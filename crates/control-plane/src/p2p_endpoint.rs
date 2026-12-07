@@ -8,6 +8,7 @@ use crate::{generation::format_uuid_v4, java_text::java_is_blank};
 
 pub(crate) const TOPIC: &str = "nanofaas.endpoint.v1";
 const MAX_BYTES: usize = 4096;
+const INCARNATION_BYTES: usize = "00000000-0000-0000-0000-000000000000".len();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
@@ -80,12 +81,18 @@ pub(crate) struct ApplicationEndpoint {
 }
 
 impl ApplicationEndpoint {
-    pub(crate) fn new(node_id: &str, invocation_uri: &str) -> Option<Self> {
+    pub(crate) fn new(node_id: &str, invocation_uri: &str) -> Result<Self, &'static str> {
         if java_is_blank(node_id) || node_id.contains('\n') || !valid_invocation_uri(invocation_uri)
         {
-            return None;
+            return Err("invalid P2P invocation endpoint");
         }
-        Some(Self {
+        // The session adds a fixed-width UUID and the wire adds the version and separators.
+        let wire_bytes =
+            node_id.len() + invocation_uri.len() + INCARNATION_BYTES + b"1\n\n\n".len();
+        if wire_bytes > MAX_BYTES {
+            return Err("P2P invocation endpoint announcement exceeds 4096 bytes");
+        }
+        Ok(Self {
             node_id: node_id.into(),
             invocation_uri: invocation_uri.into(),
         })
@@ -215,8 +222,28 @@ mod tests {
             "https://example.test:8443/invoke"
         );
         assert_ne!(first.incarnation, second.incarnation);
-        assert!(ApplicationEndpoint::new("peer\n", "https://example.test").is_none());
-        assert!(ApplicationEndpoint::new("peer", "ftp://example.test").is_none());
+        assert!(ApplicationEndpoint::new("peer\n", "https://example.test").is_err());
+        assert!(ApplicationEndpoint::new("peer", "ftp://example.test").is_err());
+    }
+
+    #[test]
+    fn application_endpoint_fits_the_peer_wire_limit_in_utf8_bytes() {
+        let prefix = "https://example.test/é";
+        let sample = ApplicationEndpoint::new("edge", prefix).unwrap();
+        let available = MAX_BYTES - sample.snapshot().encode().len();
+        let uri = format!("{prefix}{}", "a".repeat(available));
+        let wire = ApplicationEndpoint::new("edge", &uri)
+            .unwrap()
+            .snapshot()
+            .encode();
+        assert_eq!(wire.len(), MAX_BYTES);
+        assert!(Endpoint::decode(&wire, "edge").is_some());
+
+        let oversized = format!("{uri}a");
+        assert_eq!(
+            ApplicationEndpoint::new("edge", &oversized).unwrap_err(),
+            "P2P invocation endpoint announcement exceeds 4096 bytes"
+        );
     }
 
     #[test]

@@ -155,12 +155,8 @@ impl MembershipRuntime {
             .invocation_uri
             .as_deref()
             .map(|uri| {
-                ApplicationEndpoint::new(&id, uri).ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid P2P invocation endpoint",
-                    )
-                })
+                ApplicationEndpoint::new(&id, uri)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
             })
             .transpose()?;
         let (application_publication, application_session) = match application_endpoint {
