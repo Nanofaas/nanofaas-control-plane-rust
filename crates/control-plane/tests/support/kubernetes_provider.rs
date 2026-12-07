@@ -152,8 +152,7 @@ fn deployment_json(
 }
 
 fn service_json(spec: &FunctionSpec) -> Value {
-    serde_json::to_value(builder().service(spec).expect("Service builds"))
-        .expect("Service serializes")
+    serde_json::to_value(builder().service(spec)).expect("Service serializes")
 }
 
 fn scale_json(replicas: i32) -> Value {

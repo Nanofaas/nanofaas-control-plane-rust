@@ -350,7 +350,7 @@ fn matches_all_published_resource_builder_rows() {
                 let input: FixtureSpec =
                     serde_json::from_value(row.input.clone()).expect("fixture spec");
                 let spec = to_spec(&input);
-                let built = builder_for(&input).service(&spec).expect("service");
+                let built = builder_for(&input).service(&spec);
                 assert_serialized(&row.id, "service", &built, &row.output["service"]);
             }
             continue;
@@ -380,12 +380,12 @@ fn matches_all_published_resource_builder_rows() {
                 assert_serialized(&row.id, "deployment", &deployment, &row.output);
             }
             "service" => {
-                let service = builder.service(&spec).expect("service");
+                let service = builder.service(&spec);
                 assert_serialized(&row.id, "service", &service, &row.output);
             }
             "deployment+service" => {
                 let deployment = builder.deployment(&spec).expect("deployment");
-                let service = builder.service(&spec).expect("service");
+                let service = builder.service(&spec);
                 assert_serialized(
                     &row.id,
                     "deployment",

@@ -220,7 +220,7 @@ fn deployment_for(spec: &FunctionSpec) -> Deployment {
 }
 
 fn service_for(spec: &FunctionSpec) -> Service {
-    builder().service(spec).expect("service")
+    builder().service(spec)
 }
 
 fn hpa_for(spec: &FunctionSpec) -> HorizontalPodAutoscaler {

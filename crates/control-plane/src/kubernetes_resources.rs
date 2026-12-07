@@ -86,8 +86,8 @@ impl KubernetesResourceBuilder {
     }
 
     pub(crate) fn deployment(&self, spec: &FunctionSpec) -> Result<Deployment, BuildError> {
-        let name = spec.name.clone().unwrap_or_default();
-        let labels = labels(&name);
+        let name = spec.name.as_deref().unwrap_or_default();
+        let labels = labels(name);
         let replicas = deployment_replicas(spec);
         let template = PodTemplateSpec {
             metadata: Some(ObjectMeta {
@@ -127,14 +127,14 @@ impl KubernetesResourceBuilder {
         };
         Ok(Deployment {
             metadata: ObjectMeta {
-                name: Some(format!("fn-{name}")),
+                name: Some(resource_name(name)),
                 labels: Some(labels),
                 ..Default::default()
             },
             spec: Some(DeploymentSpec {
                 replicas: Some(replicas),
                 selector: LabelSelector {
-                    match_labels: Some(function_selector(&name)),
+                    match_labels: Some(function_selector(name)),
                     ..Default::default()
                 },
                 template,
@@ -144,13 +144,13 @@ impl KubernetesResourceBuilder {
         })
     }
 
-    pub(crate) fn service(&self, spec: &FunctionSpec) -> Result<Service, BuildError> {
-        let name = spec.name.clone().unwrap_or_default();
-        Ok(Service {
+    pub(crate) fn service(&self, spec: &FunctionSpec) -> Service {
+        let name = spec.name.as_deref().unwrap_or_default();
+        Service {
             metadata: ObjectMeta {
                 annotations: Some(annotations()),
-                labels: Some(labels(&name)),
-                name: Some(format!("fn-{name}")),
+                labels: Some(labels(name)),
+                name: Some(resource_name(name)),
                 ..Default::default()
             },
             spec: Some(ServiceSpec {
@@ -161,12 +161,12 @@ impl KubernetesResourceBuilder {
                     target_port: Some(IntOrString::Int(8080)),
                     ..Default::default()
                 }]),
-                selector: Some(function_selector(&name)),
+                selector: Some(function_selector(name)),
                 type_: Some("ClusterIP".to_string()),
                 ..Default::default()
             }),
             status: None,
-        })
+        }
     }
 
     pub(crate) fn hpa(
@@ -191,11 +191,12 @@ impl KubernetesResourceBuilder {
             }),
             ..Default::default()
         });
-        let name = spec.name.clone().unwrap_or_default();
+        let name = spec.name.as_deref().unwrap_or_default();
+        let resource = resource_name(name);
         Ok(Some(HorizontalPodAutoscaler {
             metadata: ObjectMeta {
-                labels: Some(labels(&name)),
-                name: Some(format!("fn-{name}")),
+                labels: Some(labels(name)),
+                name: Some(resource.clone()),
                 ..Default::default()
             },
             spec: Some(HorizontalPodAutoscalerSpec {
@@ -206,7 +207,7 @@ impl KubernetesResourceBuilder {
                 scale_target_ref: CrossVersionObjectReference {
                     api_version: Some("apps/v1".to_string()),
                     kind: "Deployment".to_string(),
-                    name: format!("fn-{name}"),
+                    name: resource,
                 },
             }),
             status: None,
@@ -223,6 +224,10 @@ impl KubernetesResourceBuilder {
             })
             .collect()
     }
+}
+
+pub(crate) fn resource_name(function_name: &str) -> String {
+    format!("fn-{function_name}")
 }
 
 pub(crate) fn is_headless(service: &Service) -> bool {

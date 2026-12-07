@@ -12,7 +12,7 @@ use crate::deployment_result::{ImageInventoryError, NodeImage, PartialImageInven
 use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
-    BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
+    BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless, resource_name,
 };
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
@@ -350,9 +350,9 @@ impl KubernetesResourceManager {
         spec: &FunctionSpec,
     ) -> Result<(), ResourceOperationError> {
         let deployment = builder.deployment(spec)?;
-        let service = builder.service(spec)?;
+        let service = builder.service(spec);
         let hpa = builder.hpa(spec)?;
-        let name = resource_name(spec);
+        let name = resource_name(spec.name.as_deref().unwrap_or_default());
 
         let mut created_deployment = false;
         let mut created_service = false;
@@ -438,17 +438,17 @@ impl KubernetesResourceManager {
             }
         }
 
-        if existing_service.is_none() {
-            let service = builder.service(spec)?;
-            service_api.create(&PostParams::default(), &service).await?;
-        } else if let Some(existing) = &existing_service
-            && !is_headless(existing)
+        if existing_service
+            .as_ref()
+            .is_none_or(|service| !is_headless(service))
         {
-            service_api
-                .delete_opt(&service_name, &DeleteParams::background())
-                .await?;
-            self.wait_for_service_absence(&service_name).await?;
-            let service = builder.service(spec)?;
+            if existing_service.is_some() {
+                service_api
+                    .delete_opt(&service_name, &DeleteParams::background())
+                    .await?;
+                self.wait_for_service_absence(&service_name).await?;
+            }
+            let service = builder.service(spec);
             service_api.create(&PostParams::default(), &service).await?;
         }
 
@@ -475,7 +475,7 @@ impl KubernetesResourceManager {
         function_name: &str,
         replicas: i32,
     ) -> Result<(), ResourceOperationError> {
-        let name = format!("fn-{function_name}");
+        let name = resource_name(function_name);
         self.scale_deployment(&name, replicas).await
     }
 
@@ -486,7 +486,7 @@ impl KubernetesResourceManager {
         &self,
         function_name: &str,
     ) -> Result<ReplicaStatus, ResourceOperationError> {
-        let name = format!("fn-{function_name}");
+        let name = resource_name(function_name);
         let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
         let Some(deployment) = api.get_opt(&name).await? else {
             return Ok(ReplicaStatus {
@@ -541,7 +541,7 @@ impl KubernetesResourceManager {
         spec: &FunctionSpec,
     ) -> Result<(), ResourceOperationError> {
         let desired_env = builder.environment(spec);
-        let name = resource_name(spec);
+        let name = resource_name(spec.name.as_deref().unwrap_or_default());
         let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
 
         let Some(first) = api.get_opt(&name).await? else {
@@ -589,7 +589,7 @@ impl KubernetesResourceManager {
     /// acknowledgement and an API 404 both count as cleaned. There is no
     /// short-circuit, retry, extra GET or garbage-collection wait here.
     pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), PartialDeprovision> {
-        let name = format!("fn-{function_name}");
+        let name = resource_name(function_name);
         let mut failures = Vec::new();
 
         self.delete(
@@ -779,7 +779,7 @@ impl KubernetesResourceManager {
         }
 
         let function_name = spec.name.as_deref().unwrap_or_default();
-        let expected = format!("fn-{function_name}");
+        let expected = resource_name(function_name);
         if namespace != &self.namespace || deployment != &expected || service != &expected {
             return Err(ResourceOperationError::InvalidPersistedNames(format!(
                 "Persisted deployment object names do not match function '{function_name}'"
@@ -810,10 +810,6 @@ impl KubernetesResourceManager {
             }),
         }
     }
-}
-
-fn resource_name(spec: &FunctionSpec) -> String {
-    format!("fn-{}", spec.name.as_deref().unwrap_or_default())
 }
 
 fn first_container_env(

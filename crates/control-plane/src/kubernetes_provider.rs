@@ -16,7 +16,7 @@ use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
 use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
-use crate::kubernetes_resources::KubernetesResourceBuilder;
+use crate::kubernetes_resources::{KubernetesResourceBuilder, resource_name};
 use crate::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
@@ -32,12 +32,8 @@ pub(crate) const BACKEND_ID: &str = "k8s";
 #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 const MAX_READY_FALLBACK_AGE: std::time::Duration = std::time::Duration::from_secs(20);
 
-fn service_name(function_name: &str) -> String {
-    format!("fn-{function_name}")
-}
-
 fn service_for_spec(spec: &FunctionSpec) -> String {
-    service_name(spec.name.as_deref().unwrap_or_default())
+    resource_name(spec.name.as_deref().unwrap_or_default())
 }
 
 #[derive(Debug)]
@@ -447,7 +443,7 @@ impl KubernetesProvider {
     }
 
     pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
-        let service = service_name(function_name);
+        let service = resource_name(function_name);
         let _write = self.track_replica_write(&service);
         // Resources first. A partial delete leaves the pool and its cleanup
         // handle intact for a retry.
@@ -464,7 +460,7 @@ impl KubernetesProvider {
         function_name: &str,
         replicas: i32,
     ) -> Result<(), ProviderError> {
-        let _write = self.track_replica_write(&service_name(function_name));
+        let _write = self.track_replica_write(&resource_name(function_name));
         self.resource_manager
             .set_replicas(function_name, replicas)
             .await?;
@@ -475,7 +471,7 @@ impl KubernetesProvider {
         &self,
         function_name: &str,
     ) -> Result<ReplicaStatus, ProviderError> {
-        let service = service_name(function_name);
+        let service = resource_name(function_name);
         let pods = self.state.functions().get(&service).cloned();
         let deployment = if let Some(pods) = &pods
             && pods.replica_revision().is_some()
@@ -582,7 +578,7 @@ impl KubernetesProvider {
         max_age: std::time::Duration,
         fail_initial_read: bool,
     ) -> Result<Option<impl FnOnce() -> bool>, InitialReadFailed> {
-        let service = service_name(function);
+        let service = resource_name(function);
         let Some(pods) = self.state.functions().get(&service).cloned() else {
             return Ok(None);
         };
@@ -667,7 +663,7 @@ impl KubernetesProvider {
         let pods = self
             .state
             .functions()
-            .get(&service_name(function_name))
+            .get(&resource_name(function_name))
             .cloned()?;
         pods.pool.acquire()
     }
@@ -765,8 +761,7 @@ impl KubernetesProvider {
     }
 
     fn provision_result(&self, spec: &FunctionSpec) -> ProvisionResult {
-        let name = spec.name.as_deref().unwrap_or_default();
-        let resource = format!("fn-{name}");
+        let resource = service_for_spec(spec);
         ProvisionResult {
             endpoint_url: None,
             backend_id: BACKEND_ID.to_string(),
