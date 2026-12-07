@@ -22,6 +22,12 @@ Locally, 15 CNI tests passed with default features absent, and 44 tests
 passed with the public containerd feature selected, with two native
 tests ignored. The public provider also compiled with `protoc` 3.21.12.
 
+The `ed16d6a` rerun reports 17 diagnostics in the default-feature library
+test build. The P2P endpoint, gossip and metadata cleanup removed three
+control-flow diagnostics. The remaining set has 16 unused-item diagnostics
+from optional paths and one argument-count diagnostic. Strict Clippy on the
+normal workspace targets passes.
+
 The source checks cover the dependencies described in the versioned rule
 table. Their scope is the selected modules and source-visible references.
 
