@@ -678,3 +678,37 @@ le fixture di architettura passano. Le metriche consultive di
 complessità identificano un limite del parser su quattro file validi
 che usano `cfg`. Il report registra 59 nodi di errore e omette la
 classifica per l’analisi incompleta.
+
+## CLI e revisione del trasporto nativo per file
+
+La revisione della CLI ha coperto gli argomenti e gli esiti in `main`,
+la risoluzione della configurazione, i limiti di input, la lettura delle
+specifiche, il client e la scoperta delle capacità. Sono stati esaminati
+anche build locale, test delle funzioni, aggiornamento e repliche,
+interrogazione delle esecuzioni e configurazione a caldo. L’ordine di
+sostituzione di una funzione conserva i controlli di identità e i casi
+di errore con esito della registrazione incerto.
+
+DeepSeek ha individuato il caso della CLI invocata senza `HOME`.
+Prima della correzione Rust terminava con codice 70 senza chiamare
+l’endpoint esplicito. La prova locale con un server loopback riceve
+ora `GET /v1/functions` e la CLI termina con codice 0. La libreria
+standard Rust ricava la home del conto locale come il
+`ConfigStore` Java originale, verificato con JDK 25 e `HOME` assente.
+La CLI passa 95 prove, con due ignorate, e Clippy stretto su tutti
+i target del crate.
+
+Il formato del file di configurazione a caldo usa la presenza di
+`expectedRevision` per distinguere l’involucro dalla mappa di valori.
+L’originale Java applica la stessa distinzione. Il polling con
+intervallo zero segue l’intervallo esplicito usato dal comando Java.
+
+Sono stati riesaminati i dodici sorgenti della libreria di trasporto,
+compreso il binario diagnostico. Il chiamante possiede identità,
+serializzazione e compensazione delle mutazioni. Il daemon possiede
+task, snapshot, lease e metadati. I file relativi a contenuto, immagine,
+utente, OCI e CNI traducono osservazioni o input confinati. La
+supervisione ha verificato che `stop_owned` tratti `NotFound` anche
+dopo il segnale di escalation. Il timeout della configurazione è
+un limite per RPC. Il probe diagnostico legge i task in sequenza
+senza moltiplicare le richieste concorrenti.
