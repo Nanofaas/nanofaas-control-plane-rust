@@ -120,10 +120,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled PeerClusterEnvelopeProbe classpath"]
     async fn exchanges_java_application_messages_over_tcp() {
-        use std::{process::Command, time::Duration};
+        use std::time::Duration;
 
-        use crate::p2p_application_envelope::{
-            ApplicationMessage, InboundApplication, decode, encode,
+        use crate::{
+            child_process::ChildProcess,
+            p2p_application_envelope::{ApplicationMessage, InboundApplication, decode, encode},
         };
 
         const CLASS: &str =
@@ -132,16 +133,13 @@ mod tests {
             .expect("set the probe classpath as described in the Java oracle README");
         let frames: std::collections::BTreeMap<_, _> = java_frames().collect();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut java = Command::new("java")
-            .arg("-cp")
-            .arg(classpath)
-            .args([
-                CLASS,
-                "--exchange",
-                &listener.local_addr().unwrap().port().to_string(),
-            ])
-            .spawn()
-            .unwrap();
+        let mut command = tokio::process::Command::new("java");
+        command.arg("-cp").arg(classpath).args([
+            CLASS,
+            "--exchange",
+            &listener.local_addr().unwrap().port().to_string(),
+        ]);
+        let mut java = ChildProcess::spawn(command).unwrap();
 
         let exchange = tokio::time::timeout(Duration::from_secs(8), async {
             let (mut socket, _) = listener.accept().await?;
@@ -181,15 +179,13 @@ mod tests {
             }
             write_frame(&mut socket, &reply).await?;
             socket.shutdown().await?;
-            Ok::<_, io::Error>(request)
+            Ok::<_, io::Error>((request, java.wait().await?))
         })
         .await;
-        if !matches!(&exchange, Ok(Ok(_))) {
-            let _ = java.kill();
-        }
-        let status = java.wait().unwrap();
-
-        assert_eq!(exchange.unwrap().unwrap(), frames["application"]);
+        let (request, status) = exchange
+            .expect("Java application exchange timed out")
+            .unwrap();
+        assert_eq!(request, frames["application"]);
         assert!(
             status.success(),
             "Java codec rejected the application reply"
