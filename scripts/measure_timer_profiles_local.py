@@ -7,9 +7,7 @@ import json
 from pathlib import Path
 import platform
 import statistics
-import sys
 import tempfile
-sys.path.insert(0,str(Path('scripts').resolve()))
 from check_async_queue_local import server, request, rss
 from check_application_counters_local import args_for
 

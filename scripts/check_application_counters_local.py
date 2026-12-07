@@ -3,11 +3,9 @@
 import argparse
 import json
 from pathlib import Path
-import sys
 import tempfile
-sys.path.insert(0, str(Path('scripts').resolve()))
 from check_async_queue_local import upstream, server, register, request, metrics, until, drained, terminal, enqueue
-from check_sync_queue_local import retry_upstream
+from check_sync_queue_local import invoke, retry_upstream
 
 NAMES = ('enqueue', 'queue_rejected', 'dispatch', 'retry', 'timeout')
 
@@ -25,10 +23,6 @@ def expect(management, enqueue=0, queue_rejected=0, dispatch=0, retry=0, timeout
     observed = counters(management)
     assert observed == expected, (observed, expected)
     return observed
-
-def invoke(api, key, timeout=20):
-    return request(api, 'POST', '/v1/functions/work:invoke', {'input': key},
-                   {'Idempotency-Key': key, 'X-Timeout-Ms': str(timeout)})
 
 def args_for(composition):
     if composition == 'core':

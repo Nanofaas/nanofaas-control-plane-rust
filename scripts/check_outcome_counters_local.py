@@ -5,12 +5,11 @@ import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import sys
 import tempfile
 import threading
-sys.path.insert(0,str(Path('scripts').resolve()))
 from check_async_queue_local import upstream, server, register, request, metrics, until, drained, terminal, enqueue
-from check_application_counters_local import args_for, invoke
+from check_application_counters_local import args_for
+from check_sync_queue_local import invoke
 
 NAMES=('success','error','cold_start','warm_start')
 def expect(management,success=0,error=0,cold=0,warm=0):

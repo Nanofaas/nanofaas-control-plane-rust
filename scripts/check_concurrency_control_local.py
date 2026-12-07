@@ -3,10 +3,8 @@
 import argparse
 import json
 from pathlib import Path
-import sys
 import tempfile
 import time
-sys.path.insert(0, str(Path('scripts').resolve()))
 from check_async_queue_local import request, server, upstream, until, drained, enqueue, terminal
 from check_application_counters_local import args_for
 from check_function_timers_local import scrape, series

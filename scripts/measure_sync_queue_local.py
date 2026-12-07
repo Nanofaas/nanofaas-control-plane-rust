@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-sys.path.insert(0, str(Path('scripts').resolve()))
 import check_async_queue_local as probe
 
 binary = Path(sys.argv[1]).resolve()
