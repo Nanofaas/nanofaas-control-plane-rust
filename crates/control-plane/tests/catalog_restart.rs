@@ -1835,6 +1835,47 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     let kube = Kube::start().await;
     let catalog = TempCatalog::new("kubernetes-wake-up");
     let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+    // Hand-edited catalogs accept nonnegative bounds independently. The bad
+    // record must not stop the autoscaler before the valid metrics test.
+    const INVALID_DEPLOYMENT: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-invalid-bounds";
+    if metrics {
+        let mut document: Value = serde_json::from_str(&managed_catalog()).unwrap();
+        let record = &mut document["functions"][0];
+        record["spec"]["name"] = json!("invalid-bounds");
+        record["spec"]["scalingConfig"] = json!({
+            "strategy": "INTERNAL", "minReplicas": 2, "maxReplicas": 1,
+            "metrics": [{"type": "in_flight", "target": "1"}]
+        });
+        record["deploymentMetadata"]["deploymentObjects"] = json!({
+            "namespace": "probe", "deployment": "fn-invalid-bounds", "service": "fn-invalid-bounds"
+        });
+        catalog.write(&document.to_string());
+        kube.set_method_reply("GET", INVALID_DEPLOYMENT, Reply::Json(200, json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "fn-invalid-bounds", "namespace": "probe", "generation": 1},
+            "spec": {"replicas": 1, "selector": {}, "template": {"spec": {
+                "containers": [{"name": "function", "image": "unused"}]
+            }}},
+            "status": {"readyReplicas": 1, "observedGeneration": 1}
+        })));
+        kube.set_method_reply(
+            "GET",
+            &format!("{SERVICES}/fn-invalid-bounds"),
+            Reply::Json(
+                200,
+                json!({
+                    "apiVersion": "v1", "kind": "Service",
+                    "metadata": {"name": "fn-invalid-bounds", "namespace": "probe"},
+                    "spec": {"clusterIP": "None"}
+                }),
+            ),
+        );
+        kube.set_method_reply(
+            "GET",
+            "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-invalid-bounds",
+            Reply::Status(404),
+        );
+    }
     let deployment = |generation, observed, desired, ready| {
         json!({
             "apiVersion":"apps/v1","kind":"Deployment",
@@ -1897,13 +1938,24 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         );
         kube.push("PUT", SCALE, Reply::Json(200, scale(1)));
     }
-    kube.set_contains("GET", "endpointslices?&labelSelector", Reply::Json(200, json!({
+    let mut slices = json!({
         "apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList","metadata":{"resourceVersion":"1"},
         "items":[{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice",
             "metadata":{"name":"echo","namespace":"probe","resourceVersion":"1","labels":{"kubernetes.io/service-name":"fn-echo"}},
             "addressType":"IPv4","ports":[],"endpoints":[{"addresses":[runtime.addr.ip().to_string()],"conditions":{"ready":true}}]
         }]
-    })));
+    });
+    if metrics {
+        let mut invalid = slices["items"][0].clone();
+        invalid["metadata"]["name"] = json!("invalid-bounds");
+        invalid["metadata"]["labels"]["kubernetes.io/service-name"] = json!("fn-invalid-bounds");
+        slices["items"].as_array_mut().unwrap().push(invalid);
+    }
+    kube.set_contains(
+        "GET",
+        "endpointslices?&labelSelector",
+        Reply::Json(200, slices),
+    );
     kube.set_contains(
         "GET",
         "watch=true",
@@ -1939,6 +1991,27 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         ],
     );
     wait_until_ready(management).await;
+    if metrics {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let reads = kube
+                    .requests()
+                    .iter()
+                    .filter(|request| {
+                        request.method == "GET" && request.path() == INVALID_DEPLOYMENT
+                    })
+                    .count();
+                // The first GET is startup reconcile. A later GET exercises
+                // this record in an actual autoscaler cycle.
+                if reads >= 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("autoscaler should observe the restored invalid record");
+    }
     let scaling = if metrics {
         json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":1,
             "metrics":[{"type":"in_flight","target":"0.0000004"}]})

@@ -222,7 +222,11 @@ async fn evaluate(
             history.idle_since = None;
             continue;
         };
-        let decision = calculate(&target.scaling, ready, observations);
+        let Some(decision) = calculate(&target.scaling, ready, observations) else {
+            // Restored catalogs can contain individually valid but inverted bounds.
+            history.idle_since = None;
+            continue;
+        };
         state.with_registry(|registry| {
             if registry
                 .replica_target(&generation.function)

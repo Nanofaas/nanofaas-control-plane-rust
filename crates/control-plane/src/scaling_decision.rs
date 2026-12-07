@@ -49,9 +49,12 @@ pub(crate) fn calculate(
     scaling: &ScalingConfig,
     current_replicas: i32,
     observations: ScalingMetrics,
-) -> ScalingDecision {
+) -> Option<ScalingDecision> {
     let min_replicas = scaling.min_replicas.unwrap_or(1);
     let max_replicas = scaling.max_replicas.unwrap_or(10);
+    if min_replicas > max_replicas {
+        return None;
+    }
     let normalized_current_replicas = if current_replicas <= 0 {
         min_replicas.max(1)
     } else {
@@ -77,14 +80,14 @@ pub(crate) fn calculate(
     let recommended_replicas = java_ceil_to_int(max_ratio * f64::from(normalized_current_replicas));
     let desired_replicas = recommended_replicas.clamp(min_replicas, max_replicas);
 
-    ScalingDecision {
+    Some(ScalingDecision {
         current_replicas: normalized_current_replicas,
         recommended_replicas,
         desired_replicas,
         effective_replicas: normalized_current_replicas,
         max_ratio,
         downscale_signal: desired_replicas < normalized_current_replicas,
-    }
+    })
 }
 
 /// Java `ScalingDecisionCalculator.parseTarget(String)`.
@@ -128,7 +131,12 @@ mod tests {
                 rps: 1_000.0,
                 ..Default::default()
             };
-            assert_eq!(calculate(&scaling, 1, observations).desired_replicas, 10);
+            assert_eq!(
+                calculate(&scaling, 1, observations)
+                    .unwrap()
+                    .desired_replicas,
+                10
+            );
         }
     }
 
@@ -185,7 +193,7 @@ mod tests {
     fn keeps_raw_recommendation_separate_from_clamped_answer() {
         let scaling = config(1, 5, vec![metric("queue_depth", "5")]);
 
-        let capped = calculate(&scaling, 2, queue_depth(15.0));
+        let capped = calculate(&scaling, 2, queue_depth(15.0)).unwrap();
         assert_eq!(capped.current_replicas, 2);
         assert_eq!(capped.recommended_replicas, 6);
         assert_eq!(capped.desired_replicas, 5);
@@ -194,7 +202,7 @@ mod tests {
         assert!(capped.limited());
         assert!(!capped.downscale_signal);
 
-        let unclamped = calculate(&scaling, 1, queue_depth(15.0));
+        let unclamped = calculate(&scaling, 1, queue_depth(15.0)).unwrap();
         assert_eq!(unclamped.recommended_replicas, 3);
         assert_eq!(unclamped.desired_replicas, 3);
         assert!(!unclamped.limited());
@@ -220,7 +228,8 @@ mod tests {
                 in_flight: 40.0,
                 rps: 50.0,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(decision.max_ratio, 4.0);
         assert_eq!(decision.recommended_replicas, 8);
         assert_eq!(decision.desired_replicas, 5);
@@ -243,7 +252,8 @@ mod tests {
                 in_flight: 40.0,
                 ..Default::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(decision.current_replicas, 2);
         assert_eq!(decision.desired_replicas, 5);
         assert_eq!(decision.max_ratio, 4.0);
@@ -256,7 +266,7 @@ mod tests {
         // InternalScalerBranchTest.scalingLoop_blankOrInvalidTarget_usesDefaultTarget
         for (target, observed) in [(Some(" "), 10.0), (Some("abc"), 25.0)] {
             let scaling = config(0, 10, vec![metric_with_target("queue_depth", target)]);
-            let decision = calculate(&scaling, 1, queue_depth(observed));
+            let decision = calculate(&scaling, 1, queue_depth(observed)).unwrap();
             assert_eq!(decision.max_ratio, observed / DEFAULT_TARGET, "{target:?}");
             assert_eq!(decision.recommended_replicas, 1, "{target:?}");
             assert_eq!(decision.desired_replicas, 1, "{target:?}");
@@ -279,7 +289,7 @@ mod tests {
             None,
         ] {
             let scaling = config(1, 10, vec![metric_with_target("queue_depth", target)]);
-            let decision = calculate(&scaling, 1, queue_depth(25.0));
+            let decision = calculate(&scaling, 1, queue_depth(25.0)).unwrap();
             assert_eq!(decision.max_ratio, 0.5, "{target:?}");
             assert_eq!(decision.recommended_replicas, 1, "{target:?}");
             assert_eq!(decision.desired_replicas, 1, "{target:?}");
@@ -305,7 +315,7 @@ mod tests {
             "0x.5p4",
         ] {
             let scaling = config(1, 10, vec![metric_with_target("queue_depth", Some(target))]);
-            let decision = calculate(&scaling, 1, queue_depth(15.0));
+            let decision = calculate(&scaling, 1, queue_depth(15.0)).unwrap();
             assert_eq!(decision.max_ratio, 3.0, "{target:?}");
         }
     }
@@ -314,19 +324,19 @@ mod tests {
     fn zero_or_negative_current_replicas_normalize_to_at_least_one() {
         let scaling = config(1, 5, vec![metric("queue_depth", "5")]);
 
-        let from_zero = calculate(&scaling, 0, queue_depth(15.0));
+        let from_zero = calculate(&scaling, 0, queue_depth(15.0)).unwrap();
         assert_eq!(from_zero.current_replicas, 1);
         assert_eq!(from_zero.effective_replicas, 1);
         assert_eq!(from_zero.recommended_replicas, 3);
         assert_eq!(from_zero.desired_replicas, 3);
 
-        let from_negative = calculate(&scaling, -4, queue_depth(15.0));
+        let from_negative = calculate(&scaling, -4, queue_depth(15.0)).unwrap();
         assert_eq!(from_negative.current_replicas, 1);
         assert_eq!(from_negative.recommended_replicas, 3);
         assert_eq!(from_negative.desired_replicas, 3);
 
         let raised_floor = config(2, 5, vec![metric("queue_depth", "5")]);
-        let floor = calculate(&raised_floor, 0, queue_depth(15.0));
+        let floor = calculate(&raised_floor, 0, queue_depth(15.0)).unwrap();
         assert_eq!(floor.current_replicas, 2);
         assert_eq!(floor.recommended_replicas, 6);
         assert_eq!(floor.desired_replicas, 5);
@@ -336,12 +346,12 @@ mod tests {
     fn zero_replicas_and_zero_load_can_reach_zero() {
         let scaling = config(0, 1, vec![metric("rps", "100")]);
 
-        let running = calculate(&scaling, 1, ScalingMetrics::default());
+        let running = calculate(&scaling, 1, ScalingMetrics::default()).unwrap();
         assert_eq!(running.recommended_replicas, 0);
         assert_eq!(running.desired_replicas, 0);
         assert!(running.downscale_signal);
 
-        let from_zero = calculate(&scaling, 0, ScalingMetrics::default());
+        let from_zero = calculate(&scaling, 0, ScalingMetrics::default()).unwrap();
         assert_eq!(from_zero.current_replicas, 1);
         assert_eq!(from_zero.recommended_replicas, 0);
         assert_eq!(from_zero.desired_replicas, 0);
@@ -368,7 +378,7 @@ mod tests {
                 },
                 _ => queue_depth(observed),
             };
-            let decision = calculate(&scaling, current, observations);
+            let decision = calculate(&scaling, current, observations).unwrap();
             assert_eq!(decision.recommended_replicas, expected, "{metric_type}");
             assert_eq!(decision.desired_replicas, expected, "{metric_type}");
         }
@@ -378,11 +388,11 @@ mod tests {
     fn java_ceil_boundaries_are_preserved() {
         let scaling = config(1, 10, vec![metric("queue_depth", "5")]);
 
-        let exact = calculate(&scaling, 2, queue_depth(10.0));
+        let exact = calculate(&scaling, 2, queue_depth(10.0)).unwrap();
         assert_eq!(exact.max_ratio, 2.0);
         assert_eq!(exact.recommended_replicas, 4);
 
-        let just_over = calculate(&scaling, 2, queue_depth(10.000_001));
+        let just_over = calculate(&scaling, 2, queue_depth(10.000_001)).unwrap();
         assert_eq!(just_over.recommended_replicas, 5);
     }
 
@@ -390,7 +400,7 @@ mod tests {
     fn nonpositive_targets_are_ignored() {
         for target in ["0", "-5", "-0.0"] {
             let scaling = config(1, 10, vec![metric("queue_depth", target)]);
-            let decision = calculate(&scaling, 3, queue_depth(100.0));
+            let decision = calculate(&scaling, 3, queue_depth(100.0)).unwrap();
             assert_eq!(decision.max_ratio, 0.0, "{target:?}");
             assert_eq!(decision.recommended_replicas, 0);
             assert_eq!(decision.desired_replicas, 1);
@@ -401,7 +411,7 @@ mod tests {
     fn nan_and_infinite_targets_follow_the_positive_target_check() {
         for target in ["NaN", "Infinity", "-Infinity", "1e999"] {
             let scaling = config(1, 10, vec![metric("queue_depth", target)]);
-            let decision = calculate(&scaling, 3, queue_depth(100.0));
+            let decision = calculate(&scaling, 3, queue_depth(100.0)).unwrap();
             assert_eq!(decision.max_ratio, 0.0, "{target:?}");
             assert_eq!(decision.recommended_replicas, 0);
             assert_eq!(decision.desired_replicas, 1);
@@ -411,7 +421,7 @@ mod tests {
     #[test]
     fn java_nan_ratio_saturates_to_zero_recommendation() {
         let scaling = config(1, 10, vec![metric("queue_depth", "5")]);
-        let decision = calculate(&scaling, 2, queue_depth(f64::NAN));
+        let decision = calculate(&scaling, 2, queue_depth(f64::NAN)).unwrap();
         assert!(decision.max_ratio.is_nan());
         assert_eq!(decision.recommended_replicas, 0);
         assert_eq!(decision.desired_replicas, 1);
@@ -432,7 +442,8 @@ mod tests {
                 in_flight: 40.0,
                 ..Default::default()
             },
-        );
+        )
+        .unwrap();
         assert!(decision.max_ratio.is_nan());
         assert_eq!(decision.recommended_replicas, 0);
     }
@@ -440,7 +451,7 @@ mod tests {
     #[test]
     fn positive_infinity_ratio_saturates_to_max_replicas() {
         let scaling = config(1, 10, vec![metric("queue_depth", "5")]);
-        let decision = calculate(&scaling, 2, queue_depth(f64::INFINITY));
+        let decision = calculate(&scaling, 2, queue_depth(f64::INFINITY)).unwrap();
         assert!(decision.max_ratio.is_infinite());
         assert_eq!(decision.recommended_replicas, i32::MAX);
         assert_eq!(decision.desired_replicas, 10);
@@ -461,7 +472,8 @@ mod tests {
                 in_flight: 20.0,
                 ..Default::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(decision.max_ratio, 2.0);
         assert_eq!(decision.recommended_replicas, 4);
     }
@@ -469,7 +481,7 @@ mod tests {
     #[test]
     fn negative_zero_ratio_keeps_java_positive_zero() {
         let scaling = config(1, 10, vec![metric("queue_depth", "5")]);
-        let decision = calculate(&scaling, 2, queue_depth(-0.0));
+        let decision = calculate(&scaling, 2, queue_depth(-0.0)).unwrap();
         assert_eq!(decision.max_ratio, 0.0);
         assert!(decision.max_ratio.is_sign_positive());
     }
@@ -478,7 +490,7 @@ mod tests {
     fn no_metrics_recommends_the_minimum_replicas() {
         let mut scaling = config(2, 5, vec![]);
         scaling.metrics = None;
-        let decision = calculate(&scaling, 4, ScalingMetrics::default());
+        let decision = calculate(&scaling, 4, ScalingMetrics::default()).unwrap();
         assert_eq!(decision.max_ratio, 0.0);
         assert_eq!(decision.recommended_replicas, 0);
         assert_eq!(decision.desired_replicas, 2);
@@ -490,7 +502,7 @@ mod tests {
         let mut scaling = config(1, 10, vec![metric("queue_depth", "5")]);
         scaling.min_replicas = None;
         scaling.max_replicas = None;
-        let decision = calculate(&scaling, 0, queue_depth(15.0));
+        let decision = calculate(&scaling, 0, queue_depth(15.0)).unwrap();
         assert_eq!(decision.current_replicas, 1);
         assert_eq!(decision.recommended_replicas, 3);
         assert_eq!(decision.desired_replicas, 3);
