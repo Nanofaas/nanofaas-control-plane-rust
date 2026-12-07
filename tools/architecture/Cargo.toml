@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false
+default-run = "architecture-checks"
 
 # Developer tool: separate resolution and lockfile, absent from product graphs.
 [workspace]
@@ -11,6 +12,8 @@ publish = false
 [dependencies]
 archunit = "=0.0.4"
 serde_json = "1"
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [lib]
 name = "architecture_checks"

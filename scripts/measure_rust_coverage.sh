@@ -11,6 +11,7 @@ export CARGO_NET_OFFLINE=true
 output=${1:-target/coverage}
 mkdir -p "$output"
 output=$(cd "$output" && pwd -P)
+tool_target=${CARGO_TARGET_DIR:-"$root/target"}
 export CARGO_TARGET_DIR="$output/cargo"
 # Clear only coverage data for this command's dedicated Cargo target.
 cargo llvm-cov clean --workspace
@@ -54,6 +55,8 @@ fi
 
 cargo llvm-cov report --workspace --locked --offline --include-build-script \
     --json --output-path "$output/workspace.json"
+cargo llvm-cov report --workspace --locked --offline --include-build-script \
+    --lcov --output-path "$output/workspace.lcov"
 
 (
     cd tools/containerd-transport-probe
@@ -66,4 +69,10 @@ cargo llvm-cov report --workspace --locked --offline --include-build-script \
     fi
     cargo llvm-cov report --locked --offline \
         --json --output-path "$output/containerd-transport.json"
+    cargo llvm-cov report --locked --offline \
+        --lcov --output-path "$output/containerd-transport.lcov"
 )
+
+CARGO_TARGET_DIR="$tool_target" cargo run --quiet --locked --offline \
+    --manifest-path tools/architecture/Cargo.toml --bin coverage-scope -- \
+    "$output/workspace.lcov" "$output/containerd-transport.lcov" > "$output/product-lines.json"

@@ -260,7 +260,9 @@ name = "nanofaas-architecture-checks"
 version = "0.1.0"
 dependencies = [
  "archunit",
+ "proc-macro2",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

@@ -170,13 +170,31 @@ NANOFAAS_COVERAGE_NATIVE_CONTAINERD=/path/to/containerd \
   sh scripts/measure_rust_coverage.sh target/coverage-review
 ```
 
-Lo script scrive `workspace.json` e `containerd-transport.json`.
-Il profilo opzionale viene raccolto nello stesso target LLVM delle
-altre composizioni. La misura riguarda righe strumentate e include
-il codice di test inline compilato nei sorgenti. I test terminati
-bruscamente possono perdere i contatori. SDK, NanoLab, piattaforme
-diverse dalla macchina di prova e feature private non selezionate
-restano fuori da questa misura. [Procedura LLVM di merge](https://github.com/taiki-e/cargo-llvm-cov#merge-coverages-generated-under-different-test-conditions).
+Lo script conserva i totali LLVM in `workspace.json` e
+`containerd-transport.json`, che includono i test inline. Esporta anche
+i due report LCOV e calcola `product-lines.json`. Questo secondo report
+conta ogni coppia file/riga una volta, anche quando Rust include lo stesso
+file tramite percorsi relativi diversi. Una riga conta come coperta se è
+stata eseguita in almeno una composizione. Le prove native contribuiscono
+al target LLVM del workspace cui appartengono.
+
+`product-lines.json` classifica come prodotto i sorgenti Rust sotto
+`crates/`, `xtask/` e `tools/containerd-transport-probe/`. Conta a parte
+`tests/`, `benches/` e gli item inline riconosciuti da `syn` come esclusivi
+del test harness. Distingue gli item condizionati da `test` da quelli che
+possono compilare con una feature anche fuori dal test harness. Il report
+segnala separatamente le righe fuori dai percorsi selezionati. Un file
+prodotto assente o che il parser non riconosce interrompe il conteggio.
+
+La classificazione opera sui sorgenti associati ai profili effettivamente
+raccolti. Assume che gli export si riferiscano allo stesso checkout usato
+per il conteggio. Le espansioni di macro, il `cfg` sulle singole
+espressioni e i file in `src/` importati solo da un altro modulo di test
+possono lasciare righe di test nella categoria prodotto. Il conteggio
+riguarda le righe presenti in LCOV, con i limiti di questa strumentazione
+sui processi terminati bruscamente. SDK, NanoLab, altre piattaforme e
+feature private assenti dalla matrice restano fuori.
+[Procedura LLVM di merge](https://github.com/taiki-e/cargo-llvm-cov#merge-coverages-generated-under-different-test-conditions).
 
 La nuova scansione informativa di rust-code-analysis 0.0.25 ha
 analizzato 149 file Rust del control plane e segnalato 59 nodi
@@ -356,3 +374,15 @@ Rivisti anche `body_buffer.rs`, `caffeine_expiry.rs`, `cpu_quantity.rs`,
 `scaling_observation.rs`. I limiti locali, la proprietà delle
 osservazioni e le conversioni già coperte dagli oracoli non hanno
 richiesto modifiche in questo lotto.
+
+## Adapter Docker CLI e ownership delle repliche
+
+Rivisti `cli_command.rs`, `cli_container.rs`, `container_cleanup.rs`,
+`container_ports.rs`, `container_names.rs`, `container_env.rs`,
+`deployment_result.rs` e `container_readiness.rs`. Gli adapter CLI e CNI
+usano argomenti, ambiente e stdin del comando esistente. Cleanup, risorse
+conservate e ammissione delle repliche hanno responsabilità distinte.
+Il lookup dell’inventario Docker/Podman decodifica l’indice di replica
+una volta e usa la stessa rappresentazione per il controllo e il
+recupero. Il parser delle porte gestisce il risultato vuoto in un solo
+punto. Passano 47 prove dell’adapter con runtime simulato.
