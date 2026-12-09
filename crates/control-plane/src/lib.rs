@@ -2,11 +2,13 @@ pub mod api;
 mod atomic_file;
 mod body_buffer;
 pub(crate) mod boot_duration;
+mod bounded_json;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
 pub(crate) mod catalog;
+mod catalog_codec;
 pub(crate) mod catalog_coordinator;
 #[cfg(any(
     test,

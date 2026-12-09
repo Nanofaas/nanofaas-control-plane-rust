@@ -15,3 +15,4 @@ mod offload_auction_memory;
 mod offload_bids;
 mod spring_number;
 mod invocation_input;
+mod catalog_codec;
