@@ -6,7 +6,7 @@
 //! capacity registry with a recording lifecycle seam. No blind sleeps: the only threads
 //! are bounded reentry checks with channel timeouts.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -101,8 +101,10 @@ struct TestDispatch {
     released: Arc<AtomicUsize>,
     held: Arc<Mutex<Vec<DispatchLease>>>,
     acquire_hook: Mutex<Option<AcquireHook>>,
+    after_acquire: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     submit_hook: Mutex<Option<SubmitHook>>,
     rejected_hook: Mutex<Option<RejectedHook>>,
+    after_removed: OnceLock<fn()>,
 }
 
 impl TestDispatch {
@@ -114,8 +116,10 @@ impl TestDispatch {
             released: Arc::new(AtomicUsize::new(0)),
             held: Arc::new(Mutex::new(Vec::new())),
             acquire_hook: Mutex::new(None),
+            after_acquire: Mutex::new(None),
             submit_hook: Mutex::new(None),
             rejected_hook: Mutex::new(None),
+            after_removed: OnceLock::new(),
         }
     }
 
@@ -182,6 +186,16 @@ impl EngineDispatch<Payload> for Arc<TestDispatch> {
                         engine.signal();
                     }
                 });
+                if lease.is_some() {
+                    let after_acquire = self
+                        .after_acquire
+                        .lock()
+                        .expect("after-acquire lock")
+                        .take();
+                    if let Some(after_acquire) = after_acquire {
+                        after_acquire();
+                    }
+                }
                 Ok(lease)
             }
             AcquireAction::Deny => Ok(None),
@@ -240,6 +254,9 @@ impl EngineDispatch<Payload> for Arc<TestDispatch> {
                 function: ticket.generation.function.clone(),
                 payload: task.id,
             });
+        if let Some(after_removed) = self.after_removed.get() {
+            after_removed();
+        }
     }
 
     fn rejected(&self, ticket: &SchedulingTicket, task: Arc<Payload>, error: &LifecycleError) {
@@ -376,6 +393,7 @@ impl Harness {
     ) -> Result<(), PendingEntry<Arc<Payload>>> {
         self.engine
             .enqueue(PendingEntry::new(ticket, self.payload(payload_id)), cap)
+            .map(drop)
     }
 
     fn pass(&self) -> Result<u64, LifecycleError> {
@@ -540,6 +558,63 @@ fn delayed_tickets_stay_out_of_the_ready_index_and_promote_when_due() {
         assert_eq!(harness.submitted_ids(), vec!["e1"]);
         assert_eq!(harness.engine.metadata_counts().delayed, 0);
     }
+}
+
+#[tokio::test]
+async fn repeated_worker_wakes_dispatch_one_eligible_delayed_ticket() {
+    async fn wait_for_pass_after(engine: &SchedulerEngine<Payload>, previous: u64) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while engine.pass_count() <= previous {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker must complete a pass after the signal");
+    }
+
+    let harness = Harness::new(StrategyKind::PerFunction, 2);
+    let generation = harness.register("echo", 1);
+    let delay = Duration::from_secs(1);
+    let due = harness.clock.now() + delay;
+    harness
+        .enqueue(harness.ticket("delayed", &generation, 0, due, None), 1)
+        .unwrap();
+    let mut worker =
+        crate::scheduler_worker::SchedulerWorker::start(Arc::clone(&harness.engine)).unwrap();
+    wait_for_pass_after(&harness.engine, 0).await;
+    assert!(harness.events().is_empty());
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
+
+    // Both signals arrive before the current-thread worker can run again.
+    let before_due = harness.engine.pass_count();
+    harness.clock.advance(delay);
+    harness.engine.signal();
+    harness.engine.signal();
+    wait_for_pass_after(&harness.engine, before_due).await;
+    assert_eq!(harness.submitted_ids(), ["delayed"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+
+    let leases = harness.dispatch.take_held_leases();
+    assert_eq!(leases.len(), 1);
+    drop(leases);
+
+    let after_submit = harness.engine.pass_count();
+    harness.engine.signal();
+    wait_for_pass_after(&harness.engine, after_submit).await;
+    worker.close().await.unwrap();
+    let events = harness.events();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Event::Acquire { .. },
+            Event::Submit { .. },
+            Event::LeaseReleased { .. }
+        ]
+    ));
+    assert_eq!(harness.dispatch.released_count(), 1);
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.engine.metadata_counts().delayed, 0);
 }
 
 #[test]
@@ -898,6 +973,20 @@ fn submit_failure_releases_the_lease_before_rejection_and_finishes_the_reservati
     assert_eq!(harness.engine.metadata_counts().tracked_executions, 0);
     assert_eq!(harness.dispatch.released_count(), 1);
     assert!(harness.submitted_ids().is_empty());
+
+    harness.engine.signal();
+    harness.pass().expect("pass after a second notification");
+    harness.clock.advance(Duration::from_secs(1));
+    harness.pass().expect("pass at the old deadline");
+    assert!(matches!(
+        harness.events().as_slice(),
+        [
+            Event::Acquire { .. },
+            Event::LeaseReleased { .. },
+            Event::Rejected { .. }
+        ]
+    ));
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1000,6 +1089,120 @@ fn terminal_removal_during_submit_finds_the_published_retry_and_leaves_submittin
     let event_count = harness.events().len();
     harness.engine.remove_execution("e1");
     assert_eq!(harness.events().len(), event_count);
+}
+
+#[test]
+fn terminal_removal_after_submit_still_finds_the_delayed_retry() {
+    let harness = Harness::new(StrategyKind::PerFunction, 3);
+    let generation = harness.register("echo", 2);
+    let now = harness.clock.now();
+    let delay = Duration::from_secs(1);
+    harness
+        .enqueue(harness.ticket("exec", &generation, 0, now, None), 1)
+        .unwrap();
+    let retry = SchedulingTicket::new(
+        TicketId::new("exec", 2).unwrap(),
+        generation,
+        1,
+        now,
+        now + delay,
+        None,
+    )
+    .unwrap();
+    let engine = Arc::downgrade(&harness.engine);
+    let drops = Arc::clone(&harness.drops);
+    harness.dispatch.set_submit_hook(Arc::new(move |_, _| {
+        let engine = engine.upgrade().unwrap();
+        engine
+            .enqueue(
+                PendingEntry::new(retry.clone(), Arc::new(Payload::new(2, Arc::clone(&drops)))),
+                3,
+            )
+            .unwrap();
+        assert!(
+            engine
+                .enqueue(
+                    PendingEntry::new(retry.clone(), Arc::new(Payload::new(3, Arc::clone(&drops)))),
+                    3,
+                )
+                .is_err()
+        );
+        SubmitAction::Accept
+    }));
+
+    harness.pass().expect("original submit completes");
+    assert_eq!(harness.engine.snapshot_queues().submitting, 0);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
+    harness.engine.remove_execution("exec");
+    harness.clock.advance(delay);
+    harness.pass().expect("the cancelled retry is now due");
+    assert_eq!(harness.submitted_ids(), ["exec"]);
+    assert!(harness.events().iter().any(|event| matches!(
+        event, Event::Removed { ticket, payload: 2, .. } if ticket.attempt == 2
+    )));
+    assert_eq!(harness.removed_ids(), ["exec"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    assert_eq!(harness.engine.metadata_counts().tracked_executions, 0);
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 3);
+    drop(harness.dispatch.take_held_leases());
+}
+
+#[test]
+fn removed_generation_keeps_submitting_reservation_until_its_callback_returns() {
+    for strategy in [StrategyKind::PerFunction, StrategyKind::SharedQueue] {
+        let harness = Harness::new(strategy, 8);
+        let old = harness.register("echo", 1);
+        let now = harness.clock.now();
+        harness
+            .enqueue_cap(harness.ticket("old", &old, 0, now, None), 1, 1)
+            .unwrap();
+        let engine = Arc::downgrade(&harness.engine);
+        let capacity = Arc::clone(&harness.capacity);
+        let drops = Arc::clone(&harness.drops);
+        harness.dispatch.set_submit_hook(Arc::new(move |ticket, _| {
+            let engine = engine.upgrade().unwrap();
+            capacity.retire_generation(&ticket.generation);
+            engine.remove_inactive_for("echo");
+            let replacement = capacity.register("echo", 1).unwrap();
+            assert_ne!(replacement, ticket.generation);
+            assert_eq!(engine.snapshot_queues().submitting, 1);
+            let candidate = SchedulingTicket::new(
+                TicketId::new("new", 1).unwrap(),
+                replacement,
+                1,
+                now,
+                now,
+                None,
+            )
+            .unwrap();
+            assert!(
+                engine
+                    .enqueue(
+                        PendingEntry::new(candidate, Arc::new(Payload::new(2, Arc::clone(&drops)))),
+                        1,
+                    )
+                    .is_err()
+            );
+            assert_eq!(engine.reserved_count_for("echo"), 1);
+            SubmitAction::Accept
+        }));
+
+        harness
+            .pass()
+            .expect("the old submit completes after retirement");
+        assert_eq!(harness.submitted_ids(), ["old"]);
+        assert!(harness.removed_ids().is_empty());
+        assert_eq!(harness.engine.reserved_count_for("echo"), 0);
+        let replacement = harness.capacity.active_generation("echo").unwrap();
+        assert_ne!(replacement, old);
+        harness
+            .enqueue_cap(harness.ticket("new", &replacement, 1, now, None), 2, 1)
+            .unwrap();
+        drop(harness.dispatch.take_held_leases());
+        harness.engine.dispose();
+        assert_eq!(harness.engine.reserved_count_total(), 0);
+    }
 }
 
 #[test]
@@ -1239,6 +1442,53 @@ fn dispose_refuses_future_admission_and_removes_pending_and_claimed() {
 }
 
 #[test]
+fn dispose_drains_all_delayed_work_when_removal_callbacks_panic() {
+    let harness = Harness::new(StrategyKind::PerFunction, 2);
+    let generation = harness.register("echo", 1);
+    let now = harness.clock.now();
+    let due = now + Duration::from_secs(1);
+    let deadline = now + Duration::from_secs(2);
+    for (sequence, id, payload) in [(0, "e1", 1), (1, "e2", 2)] {
+        let ticket = harness.ticket(id, &generation, sequence, due, Some(deadline));
+        harness.enqueue(ticket, payload).expect("delayed admission");
+    }
+    assert_eq!(harness.engine.reserved_count_total(), 2);
+    assert_eq!(harness.engine.metadata_counts().delayed, 2);
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 0);
+    harness
+        .dispatch
+        .after_removed
+        .set(|| panic!("removal callback failed"))
+        .unwrap();
+
+    let panic = catch_unwind(AssertUnwindSafe(|| harness.engine.dispose())).unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"removal callback failed")
+    );
+    assert!(harness.engine.is_disposed());
+    let mut removed = harness.removed_ids();
+    removed.sort();
+    assert_eq!(removed, ["e1", "e2"]);
+    assert!(harness.submitted_ids().is_empty());
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 2);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    let metadata = harness.engine.metadata_counts();
+    assert_eq!(metadata.delayed, 0);
+    assert_eq!(metadata.deadlines, 0);
+    assert_eq!(metadata.tracked_executions, 0);
+
+    harness.engine.dispose();
+    assert_eq!(harness.removed_ids().len(), 2);
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 2);
+    assert!(
+        harness
+            .enqueue(harness.ticket("late", &generation, 2, due, None), 3)
+            .is_err()
+    );
+}
+
+#[test]
 fn dispose_leaves_a_submitting_ticket_to_the_lifecycle() {
     let harness = Harness::new(StrategyKind::PerFunction, 16);
     let generation = harness.register("echo", 8);
@@ -1384,6 +1634,98 @@ fn reservation_survives_claim_and_submitting_for_the_global_cap() {
 }
 
 #[test]
+fn overlapping_submit_callbacks_keep_both_reservations_until_each_settles() {
+    let harness = Harness::new(StrategyKind::PerFunction, 2);
+    let generation = harness.register("echo", 2);
+    let now = harness.clock.now();
+    for (sequence, id, payload) in [(0, "outer", 1), (1, "inner", 2)] {
+        let ticket = harness.ticket(id, &generation, sequence, now, None);
+        harness.enqueue_cap(ticket, payload, 2).unwrap();
+    }
+    let engine = Arc::downgrade(&harness.engine);
+    let third = harness.ticket("next", &generation, 2, now, None);
+    let drops = Arc::clone(&harness.drops);
+    harness.dispatch.set_submit_hook(Arc::new(move |ticket, _| {
+        let engine = engine.upgrade().expect("engine lives through both submits");
+        if ticket.id.execution_id == "outer" {
+            assert_eq!(engine.snapshot_queues().submitting, 1);
+            assert_eq!(engine.reserved_count_total(), 2);
+            engine
+                .pass()
+                .expect("nested pass completes the other ticket");
+            assert_eq!(engine.snapshot_queues().submitting, 1);
+            assert_eq!(engine.reserved_count_total(), 1);
+        } else {
+            assert_eq!(ticket.id.execution_id, "inner");
+            assert_eq!(engine.snapshot_queues().submitting, 2);
+            assert_eq!(engine.reserved_count_for("echo"), 2);
+            let payload = Arc::new(Payload::new(3, Arc::clone(&drops)));
+            let refused = engine
+                .enqueue(PendingEntry::new(third.clone(), payload), 2)
+                .expect_err("neither in-progress submit may free a reservation");
+            assert_eq!(refused.ticket.id, third.id);
+        }
+        SubmitAction::Reject("injected submission refusal".into())
+    }));
+
+    harness.pass().expect("outer pass");
+    assert_eq!(harness.rejected_ids(), ["inner", "outer"]);
+    assert!(harness.submitted_ids().is_empty());
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    assert_eq!(harness.capacity.in_flight("echo"), 0);
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 3);
+    let next = harness.ticket("next", &generation, 2, now, None);
+    harness
+        .enqueue_cap(next, 3, 2)
+        .expect("a new admission has room");
+    harness.engine.dispose();
+    assert_eq!(harness.drops.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn lowering_capacity_after_acquire_keeps_the_lease_and_blocks_later_work() {
+    let harness = Harness::new(StrategyKind::PerFunction, 2);
+    let generation = harness.register("echo", 1);
+    let now = harness.clock.now();
+    harness
+        .enqueue(harness.ticket("first", &generation, 0, now, None), 1)
+        .unwrap();
+    let capacity = Arc::clone(&harness.capacity);
+    *harness.dispatch.after_acquire.lock().unwrap() = Some(Box::new(move || {
+        assert_eq!(capacity.in_flight("echo"), 1);
+        capacity.set_effective_concurrency("echo", 0);
+    }));
+
+    harness.pass().expect("the already acquired lease survives");
+    assert_eq!(harness.submitted_ids(), ["first"]);
+    assert_eq!(harness.capacity.effective_concurrency("echo"), 0);
+    assert_eq!(harness.capacity.in_flight("echo"), 1);
+    harness
+        .enqueue(harness.ticket("second", &generation, 1, now, None), 2)
+        .unwrap();
+    harness.pass().expect("a new lease is blocked");
+    assert_eq!(harness.submitted_ids(), ["first"]);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+
+    drop(harness.dispatch.take_held_leases());
+    assert_eq!(harness.capacity.in_flight("echo"), 0);
+    harness
+        .pass()
+        .expect("release alone does not reopen capacity");
+    assert_eq!(harness.submitted_ids(), ["first"]);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+
+    harness.capacity.set_effective_concurrency("echo", 1);
+    harness.engine.signal();
+    harness.pass().expect("raising capacity reopens the queue");
+    assert_eq!(harness.submitted_ids(), ["first", "second"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    drop(harness.dispatch.take_held_leases());
+    assert_eq!(harness.capacity.in_flight("echo"), 0);
+    assert_eq!(harness.dispatch.released_count(), 2);
+}
+
+#[test]
 fn successful_submit_retains_its_lease_beyond_reservation_release() {
     let harness = Harness::new(StrategyKind::PerFunction, 16);
     let generation = harness.register("echo", 2);
@@ -1417,10 +1759,13 @@ fn idle_budget_uses_safety_bounds_and_rounds_up_sub_millisecond_events() {
         .expect("ready ticket");
     assert_eq!(harness.engine.idle_budget_ms(), CAPACITY_BLOCKED_AWAIT_MS);
 
-    let far = now + Duration::from_secs(3600);
+    let ready = TicketId::new("ready", 1).unwrap();
+    harness.engine.remove(&ready);
+    let far = now + Duration::from_secs(365 * 24 * 3600);
     harness
         .enqueue(harness.ticket("far", &generation, 1, far, None), 2)
         .expect("far ticket");
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
     assert_eq!(harness.engine.idle_budget_ms(), CAPACITY_BLOCKED_AWAIT_MS);
 
     let deadline = now + Duration::from_millis(20);
@@ -1505,6 +1850,101 @@ fn removed_far_future_work_leaves_no_index_or_payload_retention() {
 }
 
 #[test]
+fn each_settlement_removes_the_terminal_lookup_and_cannot_release_twice() {
+    for path in [
+        "ticket",
+        "function",
+        "execution",
+        "expiry",
+        "submit",
+        "dispose",
+    ] {
+        let harness = Harness::new(StrategyKind::PerFunction, 1);
+        let generation = harness.register("echo", 1);
+        let now = harness.clock.now();
+        let due = now + Duration::from_secs(1);
+        let ticket = harness.ticket(
+            "finished",
+            &generation,
+            0,
+            if path == "submit" { now } else { due },
+            Some(due),
+        );
+        harness.enqueue(ticket.clone(), 1).expect("admitted");
+        assert_eq!(harness.engine.metadata_counts().tracked_executions, 1);
+        assert_eq!(harness.engine.reserved_count_total(), 1);
+
+        let settle = || match path {
+            "ticket" => {
+                harness.engine.remove(&ticket.id);
+            }
+            "function" => harness.engine.remove_all_for("echo"),
+            "execution" => harness.engine.remove_execution("finished"),
+            "expiry" => {
+                harness.clock.set_offset(Duration::from_secs(1));
+                harness.pass().expect("expiry pass");
+            }
+            "submit" => {
+                harness.pass().expect("submit pass");
+            }
+            "dispose" => harness.engine.dispose(),
+            _ => unreachable!(),
+        };
+        settle();
+        assert_eq!(harness.engine.reserved_count_total(), 0, "{path}");
+        assert_eq!(
+            harness.engine.metadata_counts(),
+            Default::default(),
+            "{path}"
+        );
+        assert_eq!(harness.drops.load(Ordering::SeqCst), 1, "{path}");
+        let events = harness.events();
+        settle();
+        harness.engine.remove_execution("finished");
+        assert_eq!(harness.events(), events, "{path}");
+        drop(harness.dispatch.take_held_leases());
+    }
+}
+
+#[test]
+fn settling_a_ticket_without_a_deadline_preserves_the_next_deadline() {
+    let harness = Harness::new(StrategyKind::PerFunction, 4);
+    let ready = harness.register("ready", 2);
+    let blocked = harness.register("blocked", 1);
+    harness.capacity.set_effective_concurrency("blocked", 0);
+    let now = harness.clock.now();
+    let wait = Duration::from_secs(1);
+    let deadline = now + wait;
+    for (id, generation, sequence, queue_deadline) in [
+        ("due", &blocked, 0, Some(deadline)),
+        ("submit", &ready, 1, None),
+        ("remove", &ready, 2, None),
+    ] {
+        harness
+            .enqueue(
+                harness.ticket(id, generation, sequence, now, queue_deadline),
+                sequence as u32,
+            )
+            .unwrap();
+    }
+
+    harness.pass().expect("submit without a deadline");
+    assert_eq!(harness.submitted_ids(), vec!["submit"]);
+    assert_eq!(harness.engine.metadata_counts().deadlines, 1);
+    harness.engine.remove(&TicketId::new("remove", 1).unwrap());
+    assert_eq!(harness.removed_ids(), vec!["remove"]);
+    assert_eq!(harness.engine.metadata_counts().deadlines, 1);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+
+    harness.clock.advance(wait);
+    harness.pass().expect("expiry remains registered");
+    assert_eq!(harness.expired_ids(), vec!["due"]);
+    assert_eq!(harness.engine.metadata_counts(), Default::default());
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    drop(harness.dispatch.take_held_leases());
+}
+
+#[test]
 fn pending_snapshot_preserves_stable_equal_sequence_order() {
     let harness = Harness::new(StrategyKind::PerFunction, 16);
     let generation = harness.register("echo", 8);
@@ -1528,12 +1968,19 @@ fn pending_snapshot_preserves_stable_equal_sequence_order() {
 #[test]
 fn conformance_no_loss_denied_then_granted_for_both_strategies() {
     for strategy in STRATEGIES {
-        let harness = Harness::new(strategy, 16);
-        let generation = harness.register("echo", 8);
+        const COUNT: usize = 70;
+        let harness = Harness::new(strategy, COUNT);
+        let generation = harness.register("echo", COUNT as i32);
         let now = harness.clock.now();
-        harness
-            .enqueue(harness.ticket("e1", &generation, 0, now, None), 1)
-            .expect("ticket admitted");
+        let admitted: Vec<_> = (0..COUNT).map(|index| format!("e{index}")).collect();
+        for (index, id) in admitted.iter().enumerate() {
+            harness
+                .enqueue(
+                    harness.ticket(id, &generation, index as i64, now, None),
+                    index as u32,
+                )
+                .expect("ticket admitted");
+        }
         let calls = Arc::new(AtomicUsize::new(0));
         let call_count = Arc::clone(&calls);
         harness.dispatch.set_acquire_hook(Arc::new(move |_| {
@@ -1546,13 +1993,205 @@ fn conformance_no_loss_denied_then_granted_for_both_strategies() {
 
         harness.pass().expect("denied pass");
         assert!(harness.submitted_ids().is_empty());
-        assert_eq!(harness.engine.snapshot_queues().pending, 1);
+        assert_eq!(harness.engine.snapshot_queues().pending, COUNT);
 
         harness.engine.signal();
-        harness.pass().expect("granted pass");
-        assert_eq!(harness.submitted_ids(), vec!["e1"]);
+        for _ in &admitted {
+            harness.pass().expect("granted pass");
+        }
+        assert_eq!(harness.submitted_ids(), admitted);
         assert_eq!(harness.engine.snapshot_queues().pending, 0);
+        assert_eq!(harness.engine.reserved_count_total(), 0);
+        drop(harness.dispatch.take_held_leases());
     }
+}
+
+#[test]
+fn concurrent_admissions_share_the_last_slot_under_both_policies() {
+    for strategy in STRATEGIES {
+        let harness = Harness::new(strategy, 16);
+        let generation = harness.register("echo", 2);
+        let now = harness.clock.now();
+        let start = std::sync::Barrier::new(2);
+        let accepted: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = ["first", "second"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| {
+                    let ticket = harness.ticket(id, &generation, index as i64, now, None);
+                    let harness = &harness;
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        harness
+                            .enqueue_cap(ticket, index as u32, 1)
+                            .ok()
+                            .map(|()| id)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().unwrap())
+                .collect()
+        });
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(harness.engine.reserved_count_for("echo"), 1);
+        harness.pass().expect("dispatch the admitted ticket");
+        assert_eq!(harness.submitted_ids(), accepted);
+        assert_eq!(harness.engine.reserved_count_total(), 0);
+        drop(harness.dispatch.take_held_leases());
+    }
+}
+
+#[test]
+fn seeded_scheduler_operations_preserve_work_and_release_each_ticket_once() {
+    const CAP: usize = 64;
+    let harness = Harness::new(StrategyKind::PerFunction, CAP);
+    let generations = [harness.register("echo", 1), harness.register("other", 1)];
+    let mut enabled = [true, true];
+    let mut active = StrategyKind::PerFunction;
+    let mut model = BTreeMap::<String, (SchedulingTicket, usize)>::new();
+    let mut seed = 208_u64;
+    let mut seen = 0;
+    let mut admitted = 0;
+    let mut totals = [0; 3];
+
+    for step in 0..10_000 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let now = harness.clock.now();
+        let index = ((seed >> 8) % 2) as usize;
+        let mut expected = [0; 3];
+        let mut removal = None;
+        match seed % 7 {
+            0 | 1 => {
+                let id = format!("model-{step}");
+                let not_before = now + Duration::from_secs((seed >> 12) % 4);
+                let deadline =
+                    ((seed >> 24) % 3 == 0).then(|| now + Duration::from_secs((seed >> 32) % 6));
+                let ticket = harness.ticket(&id, &generations[index], step, not_before, deadline);
+                let accepted = model.len() < CAP;
+                assert_eq!(
+                    harness.enqueue(ticket.clone(), step as u32).is_ok(),
+                    accepted,
+                    "admission at step {step}"
+                );
+                if accepted {
+                    model.insert(id, (ticket, index));
+                    admitted += 1;
+                }
+            }
+            2 => {
+                if index == 0 && !model.is_empty() {
+                    let chosen = (seed >> 16) as usize % model.len();
+                    let (id, (ticket, _)) = model.iter().nth(chosen).unwrap();
+                    removal = Some(id.clone());
+                    expected[2] = 1;
+                    harness.engine.remove(&ticket.id);
+                    harness.engine.remove(&ticket.id);
+                } else {
+                    harness.engine.remove(&TicketId::new("unknown", 1).unwrap());
+                }
+            }
+            3 => {
+                for (ticket, function) in model.values() {
+                    if ticket
+                        .queue_deadline
+                        .is_some_and(|deadline| deadline <= now)
+                    {
+                        expected[1] += 1;
+                    } else if enabled[*function] && ticket.not_before <= now {
+                        expected[0] = 1;
+                    }
+                }
+                harness.pass().expect("manual scheduler pass");
+            }
+            4 => harness
+                .clock
+                .advance(Duration::from_secs(1 + (seed >> 16) % 5)),
+            5 => {
+                let strategy = STRATEGIES[index];
+                harness.engine.switch_to(strategy).expect("bounded switch");
+                active = strategy;
+            }
+            6 => {
+                enabled[index] = !enabled[index];
+                harness.capacity.set_effective_concurrency(
+                    &generations[index].function,
+                    i32::from(enabled[index]),
+                );
+                harness.engine.signal();
+            }
+            _ => unreachable!(),
+        }
+
+        let mut observed = [0; 3];
+        {
+            let events = harness.dispatch.events.lock().unwrap();
+            for event in &events[seen..] {
+                let (ticket, kind) = match event {
+                    Event::Submit { ticket, .. } => (ticket, 0),
+                    Event::Expired { ticket, .. } => (ticket, 1),
+                    Event::Removed { ticket, .. } => (ticket, 2),
+                    Event::Acquire { .. } | Event::LeaseReleased { .. } => continue,
+                    Event::Rejected { .. } => panic!("unexpected rejection at step {step}"),
+                };
+                let (pending, function) = model
+                    .remove(&ticket.execution_id)
+                    .unwrap_or_else(|| panic!("unexpected or duplicate {ticket:?} at step {step}"));
+                assert_eq!(*ticket, pending.id);
+                let expired = pending
+                    .queue_deadline
+                    .is_some_and(|deadline| deadline <= now);
+                match kind {
+                    0 => assert!(enabled[function] && !expired && pending.not_before <= now),
+                    1 => assert!(expired),
+                    2 => assert_eq!(removal.as_ref(), Some(&ticket.execution_id)),
+                    _ => unreachable!(),
+                }
+                observed[kind] += 1;
+                totals[kind] += 1;
+            }
+            seen = events.len();
+        }
+        assert_eq!(observed, expected, "events at step {step}");
+        assert_eq!(harness.dispatch.held_lease_count(), expected[0]);
+        drop(harness.dispatch.take_held_leases());
+        assert_eq!(harness.engine.active_strategy(), active);
+        assert_eq!(
+            harness.engine.reserved_count_total(),
+            model.len(),
+            "step {step}"
+        );
+        for (index, generation) in generations.iter().enumerate() {
+            let reserved = model
+                .values()
+                .filter(|(_, function)| *function == index)
+                .count();
+            assert_eq!(
+                harness.engine.reserved_count_for(&generation.function),
+                reserved
+            );
+            assert_eq!(harness.capacity.in_flight(&generation.function), 0);
+        }
+        let snapshot = harness.engine.snapshot_queues();
+        assert_eq!(
+            (snapshot.pending, snapshot.claimed, snapshot.submitting),
+            (model.len(), 0, 0)
+        );
+        assert_eq!(
+            harness.engine.metadata_counts().tracked_executions,
+            model.len()
+        );
+        assert_eq!(admitted, model.len() + totals.iter().sum::<usize>());
+    }
+
+    assert!(totals.into_iter().all(|count| count > 0));
+    harness.engine.dispose();
+    assert_eq!(harness.engine.metadata_counts(), Default::default());
+    assert_eq!(harness.engine.reserved_count_total(), 0);
 }
 
 #[test]

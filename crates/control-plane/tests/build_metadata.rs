@@ -20,7 +20,7 @@ async fn metadata_endpoint_is_absent_from_the_core_build() {
     let server = TestServer::start(experimental_config()).await;
     let response = request(server.api_addr, "GET", "/modules/build-metadata", &[], &[]).await;
     assert_eq!(response.status, 404);
-    assert!(response.body.is_empty());
+    assert_eq!(response.json()["error"], "NOT_FOUND");
     server.shutdown().await;
 }
 
@@ -50,17 +50,32 @@ async fn metadata_endpoint_has_the_java_field_shape_and_nullable_values() {
             "version".to_string(),
         ])
     );
-    assert!(
-        metadata["version"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    );
+    assert_eq!(metadata["version"], env!("CARGO_PKG_VERSION"));
 
-    // These tests run under direct Cargo, without xtask's compile-time
-    // identity environment: the honest answer is null, never a guessed HEAD.
-    assert_eq!(metadata["revision"], Value::Null);
-    assert_eq!(metadata["dirty"], Value::Null);
-    assert_eq!(metadata["modules"], Value::Null);
+    // The test can also be compiled with explicit artifact identity inputs.
+    let revision = option_env!("NANOFAAS_BUILD_REVISION").filter(|value| !value.trim().is_empty());
+    let dirty = option_env!("NANOFAAS_BUILD_DIRTY").and_then(|value| {
+        if value.eq_ignore_ascii_case("true") {
+            Some(true)
+        } else if value.eq_ignore_ascii_case("false") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let mut modules: Vec<_> = option_env!("NANOFAAS_BUILD_MODULES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect();
+    modules.sort_unstable();
+    assert_eq!(metadata["revision"], serde_json::json!(revision));
+    assert_eq!(metadata["dirty"], serde_json::json!(dirty));
+    assert_eq!(
+        metadata["modules"],
+        serde_json::json!((!modules.is_empty()).then_some(modules))
+    );
 
     let build = &metadata["build"];
     assert_eq!(
@@ -82,8 +97,10 @@ async fn metadata_endpoint_has_the_java_field_shape_and_nullable_values() {
         matches!(optimization, "0" | "1" | "2" | "3" | "s" | "z"),
         "unexpected optimization level: {optimization}"
     );
-    assert_eq!(build["baseImages"]["builder"], Value::Null);
-    assert_eq!(build["baseImages"]["runtime"], Value::Null);
+    assert_eq!(
+        build["baseImages"],
+        serde_json::json!({"builder": null, "runtime": null})
+    );
 
     let runtime = &metadata["runtime"];
     assert_eq!(
@@ -101,12 +118,12 @@ async fn metadata_endpoint_has_the_java_field_shape_and_nullable_values() {
         None => assert_eq!(runtime["architecture"], Value::Null),
         other => panic!("unexpected architecture: {other:?}"),
     }
-    assert!(
-        runtime["kernelVersion"].is_null()
-            || runtime["kernelVersion"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty())
-    );
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+    let kernel = kernel
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    assert_eq!(runtime["kernelVersion"], serde_json::json!(kernel));
     assert_eq!(runtime["javaVersion"], Value::Null);
     assert_eq!(runtime["vm"], Value::Null);
     assert_eq!(runtime["garbageCollectors"], Value::Null);

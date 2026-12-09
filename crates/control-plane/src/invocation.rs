@@ -10,16 +10,19 @@
 pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
+use crate::config::LogLevel;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::ContainerdAdmission;
 use crate::generation::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
+use crate::log_event::LogEvent;
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
 use crate::spring_number::{java_is_whitespace, spring_integer};
 use crate::text_charset::{TextCharset, parse_content_type};
 use crate::timer::{ActiveTiming, AttemptTiming, TerminalTiming, TimerOutcome, TimerPath};
+use crate::utc_time::format_rfc3339;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::Engine as _;
@@ -78,6 +81,7 @@ const ALLOWED_RESPONSE_HEADERS: [&str; 8] = [
     "retry-after",
     "vary",
 ];
+pub(crate) const EXECUTION_NODE_HEADER: &str = "x-nanofaas-execution-node";
 
 /// Conservative per-outcome retention accounting.
 ///
@@ -329,6 +333,14 @@ impl TerminalState {
     }
 }
 
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+#[derive(Debug, Clone)]
+pub(crate) enum OffloadMetadata {
+    ExecutionNode(Arc<str>),
+    AdmissionRefusal(Arc<str>),
+    GatewayFailure,
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalAnswer {
     pub state: TerminalState,
@@ -341,6 +353,9 @@ pub struct TerminalAnswer {
     pub encoding: Option<String>,
     pub cold_start: bool,
     pub init_duration_ms: Option<i64>,
+    /// Control-plane metadata kept separate from function response headers.
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) offload_metadata: Option<OffloadMetadata>,
     /// An unmarked 429/503 `Retry-After`, translated once at receipt. Callback
     /// and administrative answers never carry a hint.
     pub retry_hint: Option<RetryHint>,
@@ -357,6 +372,8 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         }
     }
@@ -378,6 +395,8 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         }
     }
@@ -395,6 +414,8 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         }
     }
@@ -419,6 +440,28 @@ impl TerminalAnswer {
                 .is_some_and(|code| (200..=599).contains(&code))
     }
 
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    pub(crate) fn attribute_execution_node(&mut self, node: &str) {
+        if !crate::java_text::java_is_blank(node)
+            && node.encode_utf16().count() <= 256
+            && HeaderValue::from_str(node).is_ok()
+        {
+            self.offload_metadata = Some(OffloadMetadata::ExecutionNode(Arc::from(node)));
+        }
+    }
+
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) fn execution_node(&self) -> Option<&str> {
+        match self.offload_metadata.as_ref() {
+            Some(OffloadMetadata::ExecutionNode(node)) => Some(node),
+            _ => None,
+        }
+    }
+
     /// A keyless synchronous execution's archived status is compact.
     ///
     /// `ExecutionRecord.toOutcome` drops the body and encoding because the
@@ -441,6 +484,12 @@ impl TerminalAnswer {
             encoding: None,
             cold_start: self.cold_start,
             init_duration_ms: self.init_duration_ms,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: self
+                .offload_metadata
+                .as_ref()
+                .filter(|metadata| matches!(metadata, OffloadMetadata::ExecutionNode(_)))
+                .cloned(),
             retry_hint: None,
         }
     }
@@ -466,11 +515,21 @@ impl TerminalAnswer {
             )
         });
         let output_weight = self.output.as_ref().map_or(0, output_heap_weight);
-        let encoding_weight = self.encoding.as_ref().map_or(0, owned_string_bytes);
+        let metadata_weight = self.encoding.as_ref().map_or(0, owned_string_bytes);
+        #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+        let metadata_weight =
+            metadata_weight.saturating_add(self.offload_metadata.as_ref().map_or(0, |metadata| {
+                let text = match metadata {
+                    OffloadMetadata::ExecutionNode(node)
+                    | OffloadMetadata::AdmissionRefusal(node) => node,
+                    OffloadMetadata::GatewayFailure => return 0,
+                };
+                (2 * std::mem::size_of::<usize>()).saturating_add(string_bytes(text))
+            }));
         error_weight
             .saturating_add(header_weight)
             .saturating_add(output_weight)
-            .saturating_add(encoding_weight)
+            .saturating_add(metadata_weight)
     }
 }
 
@@ -620,7 +679,7 @@ pub(crate) fn application_request_headers(
     headers.keys().filter_map(move |name| {
         let key = name.as_str();
         if key.starts_with("x-nanofaas-offload-")
-            || key == "x-nanofaas-execution-node"
+            || key == EXECUTION_NODE_HEADER
             || EXCLUDED_REQUEST_HEADERS.contains(&key)
             || nominated.contains(key)
         {
@@ -889,6 +948,9 @@ struct LiveExecution {
     /// attempt that produced it so large error and header strings are not
     /// eagerly copied under the record lock.
     retry_answer: Option<Arc<TerminalAnswer>>,
+    /// Last confirmed attribution while the execution record still exists.
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    last_execution_node: Option<Arc<str>>,
     /// Wakes the execution coordinator after a callback prepares, replaces or
     /// terminates a retry.
     retry_wake: Arc<Notify>,
@@ -1175,7 +1237,14 @@ pub struct InvocationShared {
     /// ownership -> Shared cycles.
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     queue: OnceLock<Weak<crate::queue::QueueRuntime>>,
+    #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+    before_retry_enqueue: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+    pub(crate) before_admission_enqueue: Mutex<Option<AdmissionEnqueueHook>>,
 }
+
+#[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+type AdmissionEnqueueHook = Box<dyn FnOnce(&str) + Send>;
 
 impl std::fmt::Debug for InvocationShared {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1362,6 +1431,10 @@ impl InvocationShared {
             idempotency_wake: Arc::new(Notify::new()),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             queue: OnceLock::new(),
+            #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+            before_retry_enqueue: Mutex::new(None),
+            #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+            before_admission_enqueue: Mutex::new(None),
         }))
     }
 
@@ -1616,6 +1689,8 @@ impl InvocationShared {
                 self.config.max_input_references,
                 Arc::clone(&self.input_references_gauge),
             ),
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            queue_trace: None,
         })
     }
 
@@ -1713,6 +1788,8 @@ impl InvocationShared {
                 task: None,
                 retry_due: None,
                 retry_answer: None,
+                #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+                last_execution_node: None,
                 retry_wake,
                 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                 ownership: None,
@@ -1777,6 +1854,8 @@ impl InvocationShared {
                 task: None,
                 retry_due: None,
                 retry_answer: None,
+                #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+                last_execution_node: None,
                 retry_wake,
                 ownership: Some(ownership),
                 grant_tx: Some(grant_tx),
@@ -1968,6 +2047,10 @@ impl InvocationShared {
                 // A late/duplicate callback or the transport's own answer after
                 // a callback win. Never replace the selected outcome.
                 return AttemptConclusion::Ignored;
+            }
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            if let Some(OffloadMetadata::ExecutionNode(node)) = &answer.offload_metadata {
+                record.last_execution_node = Some(Arc::clone(node));
             }
 
             let retryable =
@@ -2545,6 +2628,13 @@ impl InvocationShared {
         };
         let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
         let cap = prepared.queue_size.max(1) as usize;
+        #[cfg(test)]
+        {
+            let before_enqueue = self.before_retry_enqueue.lock().unwrap().take();
+            if let Some(before_enqueue) = before_enqueue {
+                before_enqueue();
+            }
+        }
         // SYNC_QUEUE retries delegate to the sync gateway, which applies the
         // fresh deadline, depth/estimate gate and delayed-retry TIMEOUT refusal.
         // The immutable profile is the gate; the mutable enabled flag is not
@@ -2752,20 +2842,25 @@ impl InvocationShared {
         }
     }
 
-    /// Revalidates a granted attempt before any I/O. The physical reader was
-    /// already acquired in `prepare_queued_attempt`; this path never takes a
-    /// second one.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-    pub(crate) fn begin_queued_attempt(&self, execution_id: &str, attempt: i32) -> bool {
+    /// Revalidates an attempt after a scheduler grant or a provider wait.
+    /// This does not acquire another reader or start another attempt.
+    #[cfg(any(
+        feature = "async-queue",
+        feature = "sync-queue",
+        all(test, unix),
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
+    ))]
+    fn live_attempt_admitted_at(&self, execution_id: &str, attempt: i32) -> Option<Instant> {
         if self.closed.load(Ordering::SeqCst) {
-            return false;
+            return None;
         }
         let inner = self.lock_inner();
-        inner.live.get(execution_id).is_some_and(|record| {
-            !record.completed
-                && record.attempt == attempt
-                && !lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime)
-        })
+        let record = inner.live.get(execution_id)?;
+        (!record.completed
+            && record.attempt == attempt
+            && !lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime))
+        .then_some(record.admitted_at)
     }
 
     /// Concludes a queued attempt that failed before transport dispatch
@@ -3038,20 +3133,12 @@ impl InvocationShared {
                 if let Some(task) = record.task.take() {
                     task.abort();
                 }
-                let answer = Arc::new(TerminalAnswer {
-                    state: TerminalState::Timeout,
-                    output: None,
-                    error: Some(ErrorInfo {
-                        code: Some("EXECUTION_EXPIRED".to_string()),
-                        message: Some("Execution exceeded its maximum lifetime".to_string()),
-                    }),
-                    status_code: None,
-                    headers: None,
-                    encoding: None,
-                    cold_start: false,
-                    init_duration_ms: None,
-                    retry_hint: None,
-                });
+                let answer = Arc::new(TerminalAnswer::error(
+                    "EXECUTION_EXPIRED",
+                    "Execution exceeded its maximum lifetime before a dispatch outcome arrived"
+                        .into(),
+                    None,
+                ));
                 let waiters = std::mem::take(&mut record.waiters);
                 let generation = record.generation;
                 let admitted_at = record.admitted_at;
@@ -3129,6 +3216,31 @@ impl InvocationShared {
             for waiter in waiters {
                 let _ = waiter.send(Arc::clone(&answer));
             }
+        }
+    }
+
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) fn waiter_execution_node(&self, execution_id: &str) -> Option<Arc<str>> {
+        let inner = self.lock_inner();
+        if let Some(node) = inner
+            .live
+            .get(execution_id)
+            .and_then(|record| record.last_execution_node.as_ref())
+        {
+            return Some(Arc::clone(node));
+        }
+        // A terminal attempt can finish and drain while the waiter is expiring.
+        // Use the existing outcome without extending its retention.
+        let outcome = inner.outcomes.get(execution_id)?;
+        if outcome
+            .expires_at
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            return None;
+        }
+        match &outcome.answer.offload_metadata {
+            Some(OffloadMetadata::ExecutionNode(node)) => Some(Arc::clone(node)),
+            _ => None,
         }
     }
 
@@ -3251,10 +3363,16 @@ impl InvocationShared {
         } else {
             match self.try_concurrency_direct(&name, concurrency) {
                 Ok(slot) => {
-                    context.input.resolve_local_first(false);
+                    context.input.resolve_local_first(None);
                     Some(slot)
                 }
-                Err(AdmissionError::Saturated) if context.input.resolve_local_first(true) => None,
+                Err(AdmissionError::Saturated)
+                    if context
+                        .input
+                        .resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth)) =>
+                {
+                    None
+                }
                 Err(error) => return Err(error),
             }
         };
@@ -3498,6 +3616,18 @@ pub enum DispatchInput {
     External(Bytes),
     #[cfg(any(
         offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    TerminalCloudHttp(Bytes),
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    TerminalCloudEcho(Arc<RawValue>),
+    #[cfg(any(
+        offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
@@ -3538,20 +3668,25 @@ impl DispatchInput {
     }
 
     /// Resolve a local-first route at admission, before it reaches any transport.
-    pub(crate) fn resolve_local_first(&mut self, cloud: bool) -> bool {
+    pub(crate) fn resolve_local_first(
+        &mut self,
+        offload: Option<crate::capacity::OffloadTrigger>,
+    ) -> bool {
         #[cfg(any(
             offload_one_shot,
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         if let Self::PlannedLocalThenCloud(body, forward) = self {
-            *self = if cloud {
-                Self::PlannedRemote(body.clone(), forward.clone())
+            *self = if let Some(trigger) = offload {
+                let mut forward = forward.clone();
+                forward.trigger = trigger;
+                Self::PlannedRemote(body.clone(), forward)
             } else {
                 Self::PlannedLocal(body.clone(), forward.fence.clone())
             };
             return true;
         }
-        let _ = cloud;
+        let _ = offload;
         false
     }
 
@@ -3565,7 +3700,10 @@ impl DispatchInput {
 
     /// Resolve an ordinary candidate only at the sync gateway's pressure decision.
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-    pub(crate) fn resolve_ordinary_pressure(&mut self, cloud: bool) -> bool {
+    pub(crate) fn resolve_ordinary_pressure(
+        &mut self,
+        offload: Option<crate::capacity::OffloadTrigger>,
+    ) -> bool {
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
         if matches!(self, Self::PlannedOrdinaryPressure(..)) {
             let Self::PlannedOrdinaryPressure(candidate) =
@@ -3573,28 +3711,33 @@ impl DispatchInput {
             else {
                 unreachable!("ordinary pressure candidate checked above");
             };
-            let OrdinaryPressure { input, forward } = *candidate;
-            *self = match input {
-                OrdinaryPressureInput::Forwarded(body) if cloud => {
-                    Self::PlannedOrdinaryCloud(body, Box::new(forward))
+            let OrdinaryPressure { input, mut forward } = *candidate;
+            *self = if let Some(trigger) = offload {
+                let body = match input {
+                    OrdinaryPressureInput::Forwarded(body) => body,
+                    OrdinaryPressureInput::Local {
+                        input,
+                        metadata,
+                        headers,
+                    } => {
+                        let Ok(body) = upstream_body(input.as_ref(), metadata, headers) else {
+                            *self = Self::Local(input);
+                            return false;
+                        };
+                        body.into()
+                    }
+                };
+                forward.trigger = trigger;
+                Self::PlannedOrdinaryCloud(body, Box::new(forward))
+            } else {
+                match input {
+                    OrdinaryPressureInput::Forwarded(body) => Self::External(body),
+                    OrdinaryPressureInput::Local { input, .. } => Self::Local(input),
                 }
-                OrdinaryPressureInput::Forwarded(body) => Self::External(body),
-                OrdinaryPressureInput::Local {
-                    input,
-                    metadata,
-                    headers,
-                } if cloud => {
-                    let Ok(body) = upstream_body(input.as_ref(), metadata, headers) else {
-                        *self = Self::Local(input);
-                        return false;
-                    };
-                    Self::PlannedOrdinaryCloud(body.into(), Box::new(forward))
-                }
-                OrdinaryPressureInput::Local { input, .. } => Self::Local(input),
             };
             return true;
         }
-        let _ = cloud;
+        let _ = offload;
         false
     }
 }
@@ -3768,6 +3911,8 @@ pub struct ExecutionOwnership {
     input_bytes: usize,
     logical_released: Arc<AtomicBool>,
     references: Arc<InputReferences>,
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    pub(crate) queue_trace: Option<Arc<str>>,
 }
 
 impl ExecutionOwnership {
@@ -4064,7 +4209,11 @@ fn spawn_queued_attempt(
         spec: context.dispatch.clone(),
         input: context.input.clone(),
         idempotency_header: context.idempotency_header.clone(),
-        trace_id: context.trace_id.clone(),
+        trace_id: grant
+            .ownership
+            .queue_trace
+            .clone()
+            .or_else(|| context.trace_id.as_deref().map(Arc::from)),
     };
     let shared = Arc::clone(shared);
     in_flight.spawn(async move {
@@ -4080,7 +4229,10 @@ fn spawn_queued_attempt(
         // Revalidate stale/terminal state after the grant was buffered, before
         // any I/O. The physical reader is released if the attempt no longer
         // owns the record.
-        if !shared.begin_queued_attempt(&attempt_context.execution_id, attempt) {
+        if shared
+            .live_attempt_admitted_at(&attempt_context.execution_id, attempt)
+            .is_none()
+        {
             drop(physical_input);
             drop(lease);
             drop(grant_ownership);
@@ -4114,13 +4266,16 @@ fn spawn_attempt(
     slot: Option<DispatchLease>,
     ownership: Arc<ExecutionOwnership>,
 ) {
+    let trace_id = context.trace_id.as_deref().map(Arc::from);
+    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    let trace_id = trace_id.or_else(|| ownership.queue_trace.clone());
     let attempt_context = AttemptContext {
         execution_id: context.execution_id.clone(),
         attempt,
         spec: context.dispatch.clone(),
         input: context.input.clone(),
         idempotency_header: context.idempotency_header.clone(),
-        trace_id: context.trace_id.clone(),
+        trace_id,
     };
     let shared = Arc::clone(shared);
     #[cfg(any(
@@ -4392,7 +4547,7 @@ struct AttemptContext {
     spec: DispatchSpec,
     input: DispatchInput,
     idempotency_header: Option<HeaderValue>,
-    trace_id: Option<String>,
+    trace_id: Option<Arc<str>>,
 }
 
 /// Java `LocalDispatcher`: `DispatchResult.warm(InvocationResult.success(
@@ -4409,6 +4564,8 @@ fn local_answer(input: Arc<RawValue>) -> TerminalAnswer {
         encoding: None,
         cold_start: false,
         init_duration_ms: None,
+        #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+        offload_metadata: None,
         retry_hint: None,
     }
 }
@@ -4420,14 +4577,37 @@ async fn dispatch(
 ) -> TerminalAnswer {
     match context.spec.execution_mode {
         ExecutionMode::Local => match context.input {
-            DispatchInput::Local(input) => local_answer(input),
+            DispatchInput::Local(input) => {
+                let mut event = LogEvent::new(
+                    LogLevel::Debug,
+                    "it.unimib.datai.nanofaas.controlplane.dispatch.LocalDispatcher",
+                    "dispatch-local",
+                );
+                event.event = Some("dispatch-local");
+                event.execution_id = Some(&context.execution_id);
+                event.trace_id = context.trace_id.as_deref();
+                event.function_name = Some(&_generation.function);
+                event.attempt = Some(context.attempt);
+                event.emit(&shared.config.logging);
+                local_answer(input)
+            }
+            #[cfg(any(
+                offload_one_shot,
+                feature = "ordinary-offload-preview",
+                all(test, unix, feature = "forecasting", offload_profiles)
+            ))]
+            DispatchInput::TerminalCloudEcho(input) => {
+                let mut answer = local_answer(input);
+                answer.attribute_execution_node("cloud");
+                answer
+            }
             _ => TerminalAnswer::error(
                 "LOCAL_INPUT_MISSING",
                 "LOCAL dispatch requires the canonical input value".to_string(),
                 Some(500),
             ),
         },
-        ExecutionMode::External => dispatch_http(shared, context, || Ok(())).await,
+        ExecutionMode::External => dispatch_http(shared, context, None, || Ok(())).await,
         ExecutionMode::Deployment => {
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             if let Some(provider) = &shared.managed_provider {
@@ -4447,7 +4627,7 @@ async fn dispatch(
                 };
                 let mut context = context;
                 context.spec.endpoint_url = Some(replica.endpoint_url());
-                return dispatch_http(shared, context, || {
+                return dispatch_http(shared, context, None, || {
                     if active() && replica.mark_dispatched() {
                         Ok(())
                     } else {
@@ -4464,12 +4644,29 @@ async fn dispatch(
                         .capacity
                         .is_active_id(&generation.function, generation.id)
                 };
-                let mut replica = match reserve_managed(shared, generation, || {
-                    provider.acquire(&generation.function, &context.execution_id, context.attempt)
-                })
+                let (mut replica, deadline) = match reserve_managed_with_release_wait(
+                    shared,
+                    generation,
+                    &context,
+                    || {
+                        provider.acquire(
+                            &generation.function,
+                            &context.execution_id,
+                            context.attempt,
+                        )
+                    },
+                    |deadline| {
+                        provider.acquire_releasing_one_shot(
+                            &generation.function,
+                            &context.execution_id,
+                            context.attempt,
+                            deadline,
+                        )
+                    },
+                )
                 .await
                 {
-                    Ok(replica) => replica,
+                    Ok(reserved) => reserved,
                     Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
@@ -4490,14 +4687,36 @@ async fn dispatch(
                 } else {
                     endpoint
                 };
+                #[cfg(any(
+                    offload_one_shot,
+                    feature = "ordinary-offload-preview",
+                    all(test, unix, feature = "forecasting", offload_profiles)
+                ))]
+                let execution_node = match &context.input {
+                    DispatchInput::TerminalCloudHttp(_) => Some("cloud"),
+                    #[cfg(any(
+                        offload_one_shot,
+                        all(test, unix, feature = "forecasting", offload_profiles)
+                    ))]
+                    DispatchInput::PlannedLocal(..) => {
+                        local_fence.as_ref().map(|fence| fence.local_node())
+                    }
+                    _ => None,
+                };
+                #[cfg(any(
+                    offload_one_shot,
+                    feature = "ordinary-offload-preview",
+                    all(test, unix, feature = "forecasting", offload_profiles)
+                ))]
+                let proof_budget = Duration::from_millis(context.spec.timeout_ms.max(1) as u64);
                 context.spec.endpoint_url = Some(endpoint);
-                return dispatch_http(shared, context, || {
+                let outcome = dispatch_http_outcome(shared, context, deadline, || {
                     let mut mark = || active() && replica.mark_dispatched();
                     #[cfg(any(
                         offload_one_shot,
                         all(test, unix, feature = "forecasting", offload_profiles)
                     ))]
-                    if let Some(fence) = local_fence {
+                    if let Some(fence) = &local_fence {
                         return fence
                             .admit(generation, mark)
                             .then_some(())
@@ -4506,6 +4725,24 @@ async fn dispatch(
                     mark().then_some(()).ok_or(PoolError::AdmissionRefused)
                 })
                 .await;
+                #[cfg(any(
+                    offload_one_shot,
+                    feature = "ordinary-offload-preview",
+                    all(test, unix, feature = "forecasting", offload_profiles)
+                ))]
+                if let HttpDispatch::ReceivedError(mut answer) = outcome {
+                    // The exchange has finished. A failed or slow receipt
+                    // probe must leave the already decoded answer intact.
+                    if let Some(node) = execution_node
+                        && tokio::time::timeout(proof_budget, provider.execution_evidence(&replica))
+                            .await
+                            .unwrap_or(false)
+                    {
+                        answer.attribute_execution_node(node);
+                    }
+                    return answer;
+                }
+                return outcome.into_answer();
             }
             // Every containerd dispatch reserves the exact verified attempt.
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -4518,17 +4755,34 @@ async fn dispatch(
                         .capacity
                         .is_active_id(&generation.function, generation.id)
                 };
-                let mut replica = match reserve_managed(shared, generation, || {
-                    admission.acquire(&generation.function, &context.execution_id, context.attempt)
-                })
+                let (mut replica, deadline) = match reserve_managed_with_release_wait(
+                    shared,
+                    generation,
+                    &context,
+                    || {
+                        admission.acquire(
+                            &generation.function,
+                            &context.execution_id,
+                            context.attempt,
+                        )
+                    },
+                    |deadline| {
+                        admission.acquire_releasing_one_shot(
+                            &generation.function,
+                            &context.execution_id,
+                            context.attempt,
+                            deadline,
+                        )
+                    },
+                )
                 .await
                 {
-                    Ok(replica) => replica,
+                    Ok(reserved) => reserved,
                     Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
                 context.spec.endpoint_url = Some(replica.endpoint_url());
-                return dispatch_http(shared, context, || {
+                return dispatch_http(shared, context, deadline, || {
                     if active() && replica.mark_dispatched() {
                         Ok(())
                     } else {
@@ -4630,23 +4884,48 @@ async fn reserve_managed<T>(
         let deadline = tokio::time::Instant::now()
             .checked_add(shared.config.deployment_wake_up_timeout)
             .ok_or(ManagedReplicaError::WakeUpTimeout)?;
-        let mut wake_up_waiter = shared.capacity.track_wake_up(generation);
-        return tokio::time::timeout_at(deadline, async {
-            // Read before claiming a cold scale. A concurrent caller may have
-            // advanced the target during I/O; the catalog still owns that write.
+        if shared.is_closed() {
+            return Err(ManagedReplicaError::WakeUpUnavailable);
+        }
+        let mut wake_up_waiter = shared
+            .capacity
+            .track_wake_up(generation)
+            .ok_or(ManagedReplicaError::WakeUpUnavailable)?;
+        let ready = tokio::time::timeout_at(deadline, async {
+            // An observed Kubernetes target is enough to wait for this
+            // dispatch, but does not replace the catalog's desired target.
             #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
-            if catalog.wake_up_target(generation) == Some((0, None))
+            let observe_remote = if catalog.wake_up_target(generation) == Some((0, None))
                 && let Some(provider) = &shared.managed_provider
-                && provider.replica_status(&generation.function).await.is_err()
-                && catalog.wake_up_target(generation) == Some((0, None))
             {
-                return Err(ManagedReplicaError::WakeUpStatusUnavailable);
-            }
+                let observation = provider.replica_status(&generation.function).await;
+                if catalog.wake_up_target(generation) == Some((0, None)) {
+                    observation
+                        .map_err(|_| ManagedReplicaError::WakeUpStatusUnavailable)?
+                        .desired_replicas
+                        > 0
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            #[cfg(all(
+                feature = "autoscaler",
+                not(any(test, feature = "k8s-deployment-provider"))
+            ))]
+            let observe_remote = false;
+
             #[cfg(feature = "autoscaler")]
-            catalog
-                .wake_up(generation, deadline)
-                .await
-                .map_err(|_| ManagedReplicaError::WakeUpUnavailable)?;
+            if !observe_remote {
+                catalog.wake_up(generation, deadline).await.map_err(|_| {
+                    if tokio::time::Instant::now() >= deadline {
+                        ManagedReplicaError::WakeUpTimeout
+                    } else {
+                        ManagedReplicaError::WakeUpUnavailable
+                    }
+                })?;
+            }
             loop {
                 if shared.is_closed() || !active() {
                     return Err(ManagedReplicaError::WakeUpUnavailable);
@@ -4660,15 +4939,34 @@ async fn reserve_managed<T>(
                 {
                     confirm_managed_wake_up(shared, &catalog, generation, wake).await?;
                 }
+                #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+                if observe_remote
+                    && (desired, pending) == (0, None)
+                    && let Some(provider) = &shared.managed_provider
+                    && let Some(ready) = provider
+                        .wake_up_ready(
+                            &generation.function,
+                            generation.id,
+                            managed_observation_max_age(shared),
+                            false,
+                        )
+                        .await
+                        .map_err(|_| ManagedReplicaError::WakeUpStatusUnavailable)?
+                    && !shared.is_closed()
+                    && active()
+                    && catalog.wake_up_target(generation) == Some((0, None))
+                    && ready()
+                    && let Some(replica) = acquire()
+                {
+                    return Ok(replica);
+                }
                 if active()
                     && catalog
                         .wake_up_target(generation)
                         .is_some_and(|(desired, pending)| desired > 0 && pending.is_none())
+                    && let Some(replica) = acquire()
                 {
-                    drop(wake_up_waiter.take());
-                    if let Some(replica) = acquire() {
-                        return Ok(replica);
-                    }
+                    return Ok(replica);
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 tokio::time::sleep(
@@ -4679,14 +4977,25 @@ async fn reserve_managed<T>(
                 )
                 .await;
             }
-        })
-        .await
-        .unwrap_or(Err(ManagedReplicaError::WakeUpTimeout));
+        });
+        return tokio::select! {
+            biased;
+            _ = wake_up_waiter.retired() => Err(ManagedReplicaError::WakeUpUnavailable),
+            result = ready => result.unwrap_or(Err(ManagedReplicaError::WakeUpTimeout)),
+        };
     }
     active()
         .then(&mut acquire)
         .flatten()
         .ok_or(ManagedReplicaError::Saturated)
+}
+
+#[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+fn managed_observation_max_age(shared: &InvocationShared) -> Duration {
+    shared
+        .config
+        .deployment_ready_observation_max_age
+        .min(crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE)
 }
 
 #[cfg(any(
@@ -4706,15 +5015,11 @@ pub(crate) async fn confirm_managed_wake_up(
     if let Some(provider) = &shared.managed_provider {
         // A registration's ID marks its initial readiness. A scale already
         // acknowledged by the provider uses a distinct transition ID.
-        let max_age = shared
-            .config
-            .deployment_ready_observation_max_age
-            .min(crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE);
         if let Some(ready) = provider
             .wake_up_ready(
                 &generation.function,
                 wake.id(),
-                max_age,
+                managed_observation_max_age(shared),
                 wake.id() == generation.id,
             )
             .await
@@ -4730,21 +5035,107 @@ pub(crate) async fn confirm_managed_wake_up(
     Ok(())
 }
 
+#[cfg(any(
+    all(test, unix),
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+async fn reserve_managed_with_release_wait<T, F: std::future::Future<Output = Option<T>>>(
+    shared: &InvocationShared,
+    generation: &FunctionGeneration,
+    context: &AttemptContext,
+    acquire: impl FnMut() -> Option<T>,
+    wait_for_release: impl FnOnce(tokio::time::Instant) -> F,
+) -> Result<(T, Option<tokio::time::Instant>), ManagedReplicaError> {
+    match reserve_managed(shared, generation, acquire).await {
+        Ok(lease) => Ok((lease, None)),
+        Err(ManagedReplicaError::Saturated)
+            if shared
+                .capacity
+                .is_active_id(&generation.function, generation.id) =>
+        {
+            let admitted_at = shared
+                .live_attempt_admitted_at(&context.execution_id, context.attempt)
+                .ok_or(ManagedReplicaError::Saturated)?;
+            let dispatch_end = tokio::time::Instant::now()
+                + Duration::from_millis(context.spec.timeout_ms.max(1) as u64);
+            let deadline = admitted_at
+                .checked_add(shared.config.max_lifetime)
+                .map_or(dispatch_end, |end| {
+                    dispatch_end.min(tokio::time::Instant::from_std(end))
+                });
+            let lease = wait_for_release(deadline)
+                .await
+                .ok_or(ManagedReplicaError::Saturated)?;
+            Ok((lease, Some(deadline)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn dispatch_http(
     shared: &Arc<InvocationShared>,
     context: AttemptContext,
+    deadline: Option<tokio::time::Instant>,
     before_send: impl FnOnce() -> Result<(), PoolError>,
 ) -> TerminalAnswer {
+    dispatch_http_outcome(shared, context, deadline, before_send)
+        .await
+        .into_answer()
+}
+
+/// Only a complete, unmarked HTTP error is eligible for a physical receipt.
+/// Pool refusals and timeouts can otherwise map to the same public status.
+enum HttpDispatch {
+    Outcome(TerminalAnswer),
+    ReceivedError(TerminalAnswer),
+}
+
+impl HttpDispatch {
+    fn into_answer(self) -> TerminalAnswer {
+        match self {
+            Self::Outcome(answer) | Self::ReceivedError(answer) => answer,
+        }
+    }
+}
+
+async fn dispatch_http_outcome(
+    shared: &Arc<InvocationShared>,
+    context: AttemptContext,
+    deadline: Option<tokio::time::Instant>,
+    before_send: impl FnOnce() -> Result<(), PoolError>,
+) -> HttpDispatch {
+    #[cfg(any(
+        all(test, unix),
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
+    ))]
+    let before_send = {
+        let waited_execution = deadline.map(|_| (context.execution_id.clone(), context.attempt));
+        move || {
+            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
+                || waited_execution.as_ref().is_some_and(|(id, attempt)| {
+                    shared.live_attempt_admitted_at(id, *attempt).is_none()
+                })
+            {
+                return Err(PoolError::AdmissionRefused);
+            }
+            before_send()
+        }
+    };
     let timeout_ms = context.spec.timeout_ms.max(1);
-    let timeout = Duration::from_millis(timeout_ms as u64);
-    match tokio::time::timeout(timeout, dispatch_attempt(shared, context, before_send)).await {
-        Err(_) => TerminalAnswer::error(
+    let deadline = deadline
+        .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_millis(timeout_ms as u64));
+    match tokio::time::timeout_at(deadline, dispatch_attempt(shared, context, before_send)).await {
+        Err(_) => HttpDispatch::Outcome(TerminalAnswer::error(
             "EXTERNAL_TIMEOUT",
             format!("External request timed out after {timeout_ms}ms"),
             Some(504),
-        ),
+        )),
         Ok(Ok(answer)) => answer,
-        Ok(Err(message)) => TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)),
+        Ok(Err(message)) => {
+            HttpDispatch::Outcome(TerminalAnswer::error("EXTERNAL_ERROR", message, Some(502)))
+        }
     }
 }
 
@@ -4758,16 +5149,17 @@ async fn dispatch_cloud(
     mut context: AttemptContext,
     target: &FunctionGeneration,
 ) -> TerminalAnswer {
-    context.spec.endpoint_url = Some(match &context.input {
+    let (endpoint, trigger) = match &context.input {
         #[cfg(any(
             offload_one_shot,
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
-        DispatchInput::PlannedRemote(_, forward) => forward.endpoint.clone(),
+        DispatchInput::PlannedRemote(_, forward) => (forward.endpoint.clone(), forward.trigger),
         #[cfg(feature = "ordinary-offload-preview")]
-        DispatchInput::PlannedOrdinaryCloud(_, cloud) => cloud.endpoint.clone(),
+        DispatchInput::PlannedOrdinaryCloud(_, cloud) => (cloud.endpoint.clone(), cloud.trigger),
         _ => unreachable!("only a terminal forward bypasses the local lease"),
-    });
+    };
+    context.spec.endpoint_url = Some(endpoint);
     #[cfg(any(
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
@@ -4795,21 +5187,39 @@ async fn dispatch_cloud(
             .then_some(())
             .ok_or(PoolError::AdmissionRefused)
     });
-    match tokio::time::timeout(Duration::from_millis(timeout_ms as u64), exchange).await {
-        Err(_) => TerminalAnswer::error(
-            "OFFLOAD_TIMEOUT",
-            "Cloud invocation timed out".into(),
-            Some(504),
-        ),
-        Ok(Err(message)) => TerminalAnswer::error("OFFLOAD_FAILED", message, Some(502)),
-        Ok(Ok(answer)) => answer,
+    shared.capacity().record_offload_attempt(target, trigger);
+    let (answer, failed) =
+        match tokio::time::timeout(Duration::from_millis(timeout_ms as u64), exchange).await {
+            Err(_) => (
+                TerminalAnswer::error(
+                    "OFFLOAD_TIMEOUT",
+                    "Cloud invocation timed out".into(),
+                    Some(504),
+                ),
+                true,
+            ),
+            Ok(Err(message)) => (
+                TerminalAnswer::error("OFFLOAD_FAILED", message, Some(502)),
+                true,
+            ),
+            Ok(Ok(answer)) => {
+                let answer = answer.into_answer();
+                let failed = matches!(
+                    &answer.offload_metadata,
+                    Some(OffloadMetadata::AdmissionRefusal(_) | OffloadMetadata::GatewayFailure)
+                );
+                (answer, failed)
+            }
+        };
+    if failed {
+        shared.capacity().record_offload_failure(target);
     }
+    answer
 }
 
-struct WireResponse {
+struct WireResponseHead {
     status: u16,
     headers: HeaderMap,
-    body: Vec<u8>,
     received_wall: SystemTime,
     received_mono: Instant,
 }
@@ -4818,7 +5228,7 @@ async fn dispatch_attempt(
     shared: &Arc<InvocationShared>,
     context: AttemptContext,
     before_send: impl FnOnce() -> Result<(), PoolError>,
-) -> Result<TerminalAnswer, String> {
+) -> Result<HttpDispatch, String> {
     let AttemptContext {
         execution_id,
         attempt,
@@ -4832,25 +5242,46 @@ async fn dispatch_attempt(
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    let mut cloud_headers = None;
+    let mut cloud_forward = None;
+    #[cfg(any(
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    let mut route_fence = None;
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    let terminal_cloud = matches!(&input, DispatchInput::TerminalCloudHttp(_));
     let body = match input {
         DispatchInput::External(body) => body,
         #[cfg(any(
             offload_one_shot,
+            feature = "ordinary-offload-preview",
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
-        DispatchInput::PlannedLocal(body, _) => body,
+        DispatchInput::TerminalCloudHttp(body) => body,
+        #[cfg(any(
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
+        ))]
+        DispatchInput::PlannedLocal(body, fence) => {
+            route_fence = Some(fence);
+            body
+        }
         #[cfg(any(
             offload_one_shot,
             all(test, unix, feature = "forecasting", offload_profiles)
         ))]
         DispatchInput::PlannedRemote(body, forward) => {
-            cloud_headers = Some(forward.headers);
+            route_fence = Some(forward.fence);
+            cloud_forward = Some((forward.target, forward.headers));
             body
         }
         #[cfg(feature = "ordinary-offload-preview")]
         DispatchInput::PlannedOrdinaryCloud(body, cloud) => {
-            cloud_headers = Some(cloud.headers);
+            cloud_forward = Some((cloud.target, cloud.headers));
             body
         }
 
@@ -4861,12 +5292,18 @@ async fn dispatch_attempt(
         DispatchInput::PlannedLocalThenCloud(..) => unreachable!("resolved at admission"),
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
         DispatchInput::PlannedOrdinaryPressure(..) => unreachable!("resolved at admission"),
+        #[cfg(any(
+            offload_one_shot,
+            feature = "ordinary-offload-preview",
+            all(test, unix, feature = "forecasting", offload_profiles)
+        ))]
+        DispatchInput::TerminalCloudEcho(_) => unreachable!("terminal cloud echo stays local"),
         DispatchInput::Local(_) => {
-            return Ok(TerminalAnswer::error(
+            return Ok(HttpDispatch::Outcome(TerminalAnswer::error(
                 "EXTERNAL_INPUT_MISSING",
                 "EXTERNAL dispatch requires a serialized upstream body".to_string(),
                 Some(500),
-            ));
+            )));
         }
     };
     let Some(endpoint) = spec
@@ -4874,11 +5311,11 @@ async fn dispatch_attempt(
         .as_deref()
         .filter(|endpoint| !endpoint.trim().is_empty())
     else {
-        return Ok(TerminalAnswer::error(
+        return Ok(HttpDispatch::Outcome(TerminalAnswer::error(
             "EXTERNAL_ENDPOINT_MISSING",
             "endpointUrl is required for EXTERNAL mode".to_string(),
             None,
-        ));
+        )));
     };
     let timeout_ms = spec.timeout_ms.max(1);
 
@@ -4890,10 +5327,10 @@ async fn dispatch_attempt(
                 feature = "ordinary-offload-preview",
                 all(test, unix, feature = "forecasting", offload_profiles)
             ))]
-            if cloud_headers.is_some() {
+            if cloud_forward.is_some() {
                 return Err(error.to_string());
             }
-            return pool_failure(error, shared, timeout_ms);
+            return pool_failure(error, shared, timeout_ms).map(HttpDispatch::Outcome);
         }
     };
     let mut builder = Request::builder()
@@ -4908,7 +5345,7 @@ async fn dispatch_attempt(
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    let cloud = cloud_headers.is_some();
+    let cloud = cloud_forward.is_some();
     // The local execution owns idempotency. Cloud receives a single invocation,
     // with an independent remote execution ID.
     #[cfg(any(
@@ -4922,12 +5359,13 @@ async fn dispatch_attempt(
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    if let Some(headers) = cloud_headers {
+    let cloud_target = cloud_forward.map(|(target, headers)| {
         builder
             .headers_mut()
             .expect("valid outbound headers")
             .extend(headers);
-    }
+        target
+    });
     // Java clears the client key when constructing an internal retry task.
     if attempt == 1
         && let Some(key) = idempotency_header
@@ -4944,32 +5382,33 @@ async fn dispatch_attempt(
     }
     let request = builder.body(body).map_err(|error| error.to_string())?;
 
+    let mut response_head = None;
     let exchange = lease
-        .exchange_if(request, before_send, |response| async move {
+        .exchange_if(request, before_send, |response| {
             // A Retry-After HTTP date is a wire wall time. Anchor it to the
             // monotonic clock at header receipt, before collecting the body: a
             // slow body must not shorten the upstream hint.
-            let received_wall = SystemTime::now();
-            let received_mono = Instant::now();
-            let status = response.status().as_u16();
-            let headers = response.headers().clone();
-            let body =
-                read_response_body(response.into_body(), shared.config.max_response_body_bytes)
+            let (parts, body) = response.into_parts();
+            response_head = Some(WireResponseHead {
+                status: parts.status.as_u16(),
+                headers: parts.headers,
+                received_wall: SystemTime::now(),
+                received_mono: Instant::now(),
+            });
+            async move {
+                read_response_body(body, shared.config.max_response_body_bytes)
                     .await
-                    .map_err(PoolError::Response)?;
-            Ok(WireResponse {
-                status,
-                headers,
-                body,
-                received_wall,
-                received_mono,
-            })
+                    .map_err(PoolError::Response)
+            }
         })
         .await;
-    let response = match exchange {
-        Ok(response) => response,
+    // A body error still crosses the pool as an error so unread bytes never
+    // make this lease reusable. The response head can outlive the connection.
+    let _ = lease.release();
+    let body = match exchange {
+        Ok(body) => Ok(body),
+        Err(PoolError::Response(message)) => Err(message),
         Err(error) => {
-            let _ = lease.release();
             #[cfg(any(
                 offload_one_shot,
                 feature = "ordinary-offload-preview",
@@ -4978,29 +5417,46 @@ async fn dispatch_attempt(
             if cloud {
                 return Err(error.to_string());
             }
-            return pool_failure(error, shared, timeout_ms);
+            return pool_failure(error, shared, timeout_ms).map(HttpDispatch::Outcome);
         }
     };
-    // Closing the lease before returning drops any unfinished upload and the
-    // physical driver before the input-reference and concurrency guards are
-    // released by the caller. An expected UploadUnfinished result must not
-    // replace a valid function answer.
-    let _ = lease.release();
-
-    let WireResponse {
+    let WireResponseHead {
         status,
         headers,
-        body,
         received_wall,
         received_mono,
-    } = response;
+    } = response_head.expect("a body result has a response head");
     #[cfg(any(
         offload_one_shot,
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    if cloud {
-        return Ok(crate::offload_http::cloud_response(status, &headers, &body));
+    if let Some(target) = cloud_target {
+        let expected_node = {
+            #[cfg(any(
+                offload_one_shot,
+                all(test, unix, feature = "forecasting", offload_profiles)
+            ))]
+            {
+                route_fence
+                    .as_ref()
+                    .map(crate::offload_invocation::RouteFence::remote_node)
+            }
+            #[cfg(not(any(
+                offload_one_shot,
+                all(test, unix, feature = "forecasting", offload_profiles)
+            )))]
+            {
+                None
+            }
+        };
+        let body = body?;
+        let answer =
+            crate::offload_http::native_admission_refusal(status, &headers, &body, &target)
+                .unwrap_or_else(|| {
+                    crate::offload_http::cloud_response(status, &headers, &body, expected_node)
+                });
+        return Ok(HttpDispatch::Outcome(answer));
     }
     let cold_start = header_first(&headers, "x-cold-start")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
@@ -5010,34 +5466,47 @@ async fn dispatch_attempt(
     let marked = header_first(&headers, "x-nanofaas-function-status")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
 
-    if marked {
-        if (200..=599).contains(&status) {
-            return marked_answer(status, &body, &headers, cold_start, init_duration_ms);
-        }
-        // A marker-bearing response outside [200,599] is a platform error, not a
-        // passthrough; fall through to the external-failure path.
-        return Ok(external_failure(
+    let answer = if marked && (200..=599).contains(&status) {
+        marked_answer(status, &body?, &headers, cold_start, init_duration_ms)?
+    } else if (200..=299).contains(&status) {
+        unmarked_success(&body?, &headers, cold_start, init_duration_ms)?
+    } else {
+        let received_error = (400..=599).contains(&status) && body.is_ok();
+        let answer = external_failure(
             status,
-            &body,
+            body,
             &headers,
             cold_start,
             init_duration_ms,
             received_wall,
             received_mono,
-        ));
-    }
-    if (200..=299).contains(&status) {
-        return unmarked_success(&body, &headers, cold_start, init_duration_ms);
-    }
-    Ok(external_failure(
-        status,
-        &body,
-        &headers,
-        cold_start,
-        init_duration_ms,
-        received_wall,
-        received_mono,
-    ))
+        );
+        return Ok(if received_error {
+            HttpDispatch::ReceivedError(answer)
+        } else {
+            HttpDispatch::Outcome(answer)
+        });
+    };
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    let answer = {
+        let mut answer = answer;
+        if terminal_cloud {
+            answer.attribute_execution_node("cloud");
+        }
+        #[cfg(any(
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
+        ))]
+        if let Some(fence) = route_fence {
+            answer.attribute_execution_node(fence.local_node());
+        }
+        answer
+    };
+    Ok(HttpDispatch::Outcome(answer))
 }
 
 /// Warm pool refusals and transport failures. Pending saturation is the exact
@@ -5075,7 +5544,6 @@ fn pool_failure(
             format!("External request timed out after {timeout_ms}ms"),
             Some(504),
         )),
-        PoolError::Response(message) => Err(message),
         other => Err(other.to_string()),
     }
 }
@@ -5132,6 +5600,8 @@ fn marked_answer(
         encoding,
         cold_start,
         init_duration_ms,
+        #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+        offload_metadata: None,
         retry_hint: None,
     })
 }
@@ -5190,7 +5660,7 @@ fn unmarked_success(
 
 fn external_failure(
     upstream_status: u16,
-    body: &[u8],
+    body: Result<Vec<u8>, String>,
     headers: &HeaderMap,
     cold_start: bool,
     init_duration_ms: Option<i64>,
@@ -5207,25 +5677,19 @@ fn external_failure(
     // A charset outside D12 is reported explicitly instead of being decoded
     // with the wrong table; that explicit error is HTTP 502, not the upstream
     // status, because the control plane cannot honour the declaration.
-    let mut message = match error_body_text(body, headers, upstream_status) {
-        Ok(message) => message,
-        Err(message) => {
-            let (cold_start, init_duration_ms) = cold_start_metadata(cold_start, init_duration_ms);
-            return TerminalAnswer {
-                state: TerminalState::Error,
-                output: None,
-                error: Some(ErrorInfo {
-                    code: Some(code),
-                    message: Some(message),
-                }),
-                status_code: Some(502),
-                headers: None,
-                encoding: None,
-                cold_start,
-                init_duration_ms,
-                retry_hint: None,
-            };
-        }
+    let mut message = match body {
+        Err(message) => message,
+        Ok(body) => match error_body_text(&body, headers, upstream_status) {
+            Ok(message) => message,
+            Err(message) => {
+                let (cold_start, init_duration_ms) =
+                    cold_start_metadata(cold_start, init_duration_ms);
+                let mut answer = TerminalAnswer::error(&code, message, Some(502));
+                answer.cold_start = cold_start;
+                answer.init_duration_ms = init_duration_ms;
+                return answer;
+            }
+        },
     };
     if let Ok(value) = serde_json::from_str::<Value>(&message)
         && let Some(error) = value.get("error")
@@ -5267,6 +5731,8 @@ fn external_failure(
         encoding: None,
         cold_start,
         init_duration_ms,
+        #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+        offload_metadata: None,
         retry_hint,
     }
 }
@@ -5482,42 +5948,6 @@ fn base64_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-pub(crate) fn format_rfc3339(time: SystemTime) -> String {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = duration.as_secs() as i64;
-    let nanos = duration.subsec_nanos();
-    let days = seconds.div_euclid(86_400);
-    let seconds_of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3_600;
-    let minute = (seconds_of_day % 3_600) / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{nanos:09}Z")
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    } as u32;
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month, day)
-}
-
 /// Builds the 408 waiter-timeout envelope: status `timeout`, every payload
 /// field null, no `waiterTimedOut` field.
 pub fn waiter_timeout_response(execution_id: &str) -> InvocationResponse {
@@ -5555,8 +5985,75 @@ pub fn header_value(value: &str) -> Option<HeaderValue> {
 }
 
 #[cfg(test)]
+pub(crate) async fn dispatch_managed_attempt_for_test(
+    state: &crate::AppState,
+    function: &str,
+    execution_id: &str,
+) -> TerminalAnswer {
+    let crate::registry::DispatchLookup::Available(spec, generation) =
+        state.dispatch_lookup(function)
+    else {
+        panic!("managed test function must be registered");
+    };
+    dispatch(
+        state.invocation(),
+        AttemptContext {
+            execution_id: execution_id.to_owned(),
+            attempt: 1,
+            spec,
+            input: DispatchInput::External(Bytes::from_static(br#"{"input":1}"#)),
+            idempotency_header: None,
+            trace_id: None,
+        },
+        &FunctionGeneration::new(function, generation).unwrap(),
+    )
+    .await
+}
+
+#[cfg(test)]
+#[path = "../tests/support/dispatch_retry_hint_matrix.rs"]
+mod dispatch_retry_hint_matrix;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn function_status_accepts_only_the_inclusive_200_to_599_range() {
+        for (code, expected_http, valid) in [
+            (199, 200, false),
+            (200, 200, true),
+            (503, 503, true),
+            (599, 599, true),
+            (600, 200, false),
+            (999, 200, false),
+        ] {
+            let mut answer = TerminalAnswer::success();
+            answer.status_code = Some(code);
+            assert_eq!(answer.http_status(), expected_http, "{code}");
+            assert_eq!(answer.function_decided(), valid, "{code}");
+        }
+    }
+
+    #[test]
+    fn upstream_body_preserves_raw_json_in_small_and_large_envelopes() {
+        let short = r#"{"a": 1.50, "città":[ ]}"#.to_owned();
+        let large = format!(r#"["{}"]"#, "città-".repeat(20_000));
+        for lexeme in [short, large] {
+            let raw = RawValue::from_string(lexeme.clone()).unwrap();
+            let body = upstream_body(
+                &raw,
+                Some(BTreeMap::from([("k".into(), "v".into())])),
+                BTreeMap::new(),
+            )
+            .unwrap();
+            let expected = format!(
+                r#"{{"input":{},"metadata":{{"k":"v"}},"headers":{{}}}}"#,
+                lexeme
+            );
+            assert_eq!(body, expected.into_bytes());
+        }
+    }
 
     #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
     #[test]
@@ -5586,13 +6083,13 @@ mod tests {
         }));
 
         let mut queued = candidate.clone();
-        assert!(queued.resolve_ordinary_pressure(false));
+        assert!(queued.resolve_ordinary_pressure(None));
         let DispatchInput::Local(queued_input) = queued else {
             panic!("a locally accepted input must remain local");
         };
         assert!(Arc::ptr_eq(&input, &queued_input));
 
-        assert!(candidate.resolve_ordinary_pressure(true));
+        assert!(candidate.resolve_ordinary_pressure(Some(crate::capacity::OffloadTrigger::Depth)));
         let DispatchInput::PlannedOrdinaryCloud(body, _) = candidate else {
             panic!("a pressure refusal must select the configured target");
         };
@@ -5709,11 +6206,21 @@ mod tests {
             ..Config::default()
         };
         let shared = InvocationShared::new(config).expect("client");
-        let id = shared.next_execution_id();
-        assert_eq!(id.len(), 36);
-        assert_eq!(id.as_bytes()[14], b'4');
-        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
-        assert_ne!(id, shared.next_execution_id());
+        let mut ids = std::collections::HashSet::with_capacity(10_000);
+        for _ in 0..10_000 {
+            let id = shared.next_execution_id();
+            assert_eq!(id.len(), 36);
+            assert_eq!(id.as_bytes()[14], b'4');
+            assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+            for (index, byte) in id.bytes().enumerate() {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    assert_eq!(byte, b'-', "{id}");
+                } else {
+                    assert!(matches!(byte, b'0'..=b'9' | b'a'..=b'f'), "{id}");
+                }
+            }
+            assert!(ids.insert(id), "execution IDs must be unique");
+        }
     }
 
     #[test]
@@ -5756,6 +6263,8 @@ mod tests {
             encoding: Some("base64".to_string()),
             cold_start: true,
             init_duration_ms: Some(-1),
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         });
         {
@@ -5865,6 +6374,55 @@ mod tests {
         let terminal: Value = serde_json::to_value(terminal.view()).unwrap();
         assert_eq!(terminal["status"], "success");
         assert!(terminal["finishedAt"].is_string());
+    }
+
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(unix, feature = "forecasting", offload_profiles)
+    ))]
+    #[tokio::test]
+    async fn waiter_timeout_reads_the_confirmed_node_after_terminal_settlement() {
+        for outcome_bytes in [1, Config::default().outcome_bytes] {
+            let shared = InvocationShared::new(Config {
+                experimental_in_memory: true,
+                outcome_bytes,
+                ..Config::default()
+            })
+            .unwrap();
+            let (waiter, _receiver) = oneshot::channel();
+            assert!(shared.publish_live(
+                "settling",
+                "fn",
+                1,
+                0,
+                SystemTime::now(),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Notify::new()),
+                waiter,
+            ));
+            let mut answer = TerminalAnswer::success();
+            answer.attribute_execution_node("worker-a");
+            assert!(shared.complete_task("settling", Some(2), &answer).is_none());
+            assert!(shared.waiter_execution_node("settling").is_none());
+            assert!(shared.complete_task("settling", Some(1), &answer).is_some());
+            assert_eq!(
+                shared.waiter_execution_node("settling").as_deref(),
+                Some("worker-a")
+            );
+
+            shared.remove_completed("settling");
+            assert_eq!(shared.snapshot().live, 0);
+            let expected = (outcome_bytes > 1).then_some("worker-a");
+            assert_eq!(
+                shared.waiter_execution_node("settling").as_deref(),
+                expected
+            );
+            if let Some(outcome) = shared.lock_inner().outcomes.get_mut("settling") {
+                outcome.expires_at = Some(Instant::now());
+            }
+            assert!(shared.waiter_execution_node("settling").is_none());
+        }
     }
 
     /// A settled record whose outcome was evicted or declined is not revived
@@ -6033,23 +6591,14 @@ mod tests {
     #[tokio::test]
     async fn administrative_expiration_uses_the_bounded_retention_path() {
         let success_answer = TerminalAnswer::success();
-        let timeout_answer = TerminalAnswer {
-            state: TerminalState::Timeout,
-            output: None,
-            error: Some(ErrorInfo {
-                code: Some("EXECUTION_EXPIRED".to_string()),
-                message: Some("Execution exceeded its maximum lifetime".to_string()),
-            }),
-            status_code: None,
-            headers: None,
-            encoding: None,
-            cold_start: false,
-            init_duration_ms: None,
-            retry_hint: None,
-        };
+        let expiry_answer = TerminalAnswer::error(
+            "EXECUTION_EXPIRED",
+            "Execution exceeded its maximum lifetime before a dispatch outcome arrived".into(),
+            None,
+        );
         let success_weight = outcome_weight("success-id", &success_answer);
-        let timeout_weight = outcome_weight("expired-id", &timeout_answer);
-        let cap = success_weight + timeout_weight - 1;
+        let expiry_weight = outcome_weight("expired-id", &expiry_answer);
+        let cap = success_weight + expiry_weight - 1;
         let capacity = Arc::new(CapacityRegistry::with_profile(
             crate::config::MetricsProfile::Advanced,
         ));
@@ -6115,6 +6664,8 @@ mod tests {
                     task: None,
                     retry_due: None,
                     retry_answer: None,
+                    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+                    last_execution_node: None,
                     retry_wake: Arc::new(Notify::new()),
                     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
                     ownership: None,
@@ -6126,6 +6677,7 @@ mod tests {
             );
         }
 
+        shared.sweep();
         shared.sweep();
 
         let counters = shared.capacity().application_metric_snapshot()["fn"];
@@ -6166,11 +6718,11 @@ mod tests {
         assert_eq!(inner.outcomes.len(), 1);
         assert!(inner.outcomes.contains_key("expired-id"));
         assert!(!inner.outcomes.contains_key("success-id"));
-        assert_eq!(inner.outcome_bytes, timeout_weight);
+        assert_eq!(inner.outcome_bytes, expiry_weight);
         assert!(inner.outcome_bytes <= cap);
         assert_eq!(
             inner.outcomes["expired-id"].answer.state,
-            TerminalState::Timeout
+            TerminalState::Error
         );
         assert!(
             inner.outcome_order.len() <= inner.outcomes.len().saturating_mul(2) + 64,
@@ -6198,6 +6750,52 @@ mod tests {
         assert_eq!(
             parse_dispatch_attempt(Some("2147483647")),
             Some(2_147_483_647)
+        );
+    }
+
+    #[test]
+    fn retry_after_accepts_http_dates_and_rejects_ambiguous_values() {
+        let wall = httpdate::parse_http_date("Thu, 24 Sep 2026 12:00:00 GMT").unwrap();
+        let now = Instant::now();
+        let after_one_second = Some(RetryHint::At(now + Duration::from_secs(1)));
+        let parse = |values: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append("retry-after", HeaderValue::from_static(value));
+            }
+            parse_retry_after(&headers, wall, now)
+        };
+        for values in [
+            &["1"][..],
+            &[" 1 ", "1"],
+            &["Thu, 24 Sep 2026 12:00:01 GMT"],
+            &["Thursday, 24-Sep-26 12:00:01 GMT"],
+            &["Thu Sep 24 12:00:01 2026"],
+        ] {
+            assert_eq!(parse(values), after_one_second, "{values:?}");
+        }
+        for values in [
+            &[][..],
+            &["1", "2"],
+            &["1", "Thu, 24 Sep 2026 12:00:01 GMT"],
+            &["1, 2"],
+            &["-1"],
+            &[""],
+            &["  "],
+            &["+1"],
+            &["1.5"],
+            &["not-a-date"],
+        ] {
+            assert_eq!(parse(values), None, "{values:?}");
+        }
+        assert_eq!(parse(&["0"]), Some(RetryHint::At(now)));
+        assert_eq!(
+            parse(&["Thu, 24 Sep 2026 11:59:59 GMT"]),
+            Some(RetryHint::At(now))
+        );
+        assert_eq!(
+            parse(&["999999999999999999999999999999"]),
+            Some(RetryHint::Never)
         );
     }
 
@@ -6261,6 +6859,34 @@ mod tests {
             Some("alpha,beta")
         );
         assert_eq!(trace_id(&headers).as_deref(), Some("alpha,beta"));
+    }
+
+    #[test]
+    fn response_header_policy_filters_and_keeps_first_case_insensitive_value() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("CONTENT-DISPOSITION", "attachment"),
+            ("Content-Type", "application/pdf"),
+            ("content-type", "text/plain"),
+            ("Location", "/somewhere"),
+            ("X-Execution-Id", "other-execution"),
+            ("X-Cold-Start", "true"),
+            ("X-Random-Custom", "ignored"),
+        ] {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static(value),
+            );
+        }
+        assert_eq!(
+            filter_allowed_response_headers(&headers),
+            BTreeMap::from([
+                ("content-disposition".into(), "attachment".into()),
+                ("content-type".into(), "application/pdf".into()),
+                ("location".into(), "/somewhere".into()),
+            ])
+        );
+        assert!(filter_allowed_response_headers(&HeaderMap::new()).is_empty());
     }
 
     #[test]
@@ -6397,6 +7023,8 @@ mod tests {
             encoding: Some("base64".to_string()),
             cold_start: false,
             init_duration_ms: None,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         };
         let callback = Arc::new(callback);
@@ -6782,7 +7410,7 @@ mod tests {
             );
         }
         let answer = receiver.await.expect("expiry must notify the caller");
-        assert_eq!(answer.state, TerminalState::Timeout);
+        assert_eq!(answer.state, TerminalState::Error);
     }
 
     /// D17: the initial attempt acquires by name from the current physical
@@ -6864,6 +7492,14 @@ mod tests {
             Arc::new(Notify::new()),
             waiter,
         ));
+        let AttemptStart::Started(physical_reader) = shared.begin_attempt("retry", 1) else {
+            panic!("the initial attempt must start");
+        };
+        assert!(
+            shared.lock_inner().live["retry"]
+                .attempt_started_at
+                .is_some()
+        );
         let answer = Arc::new(TerminalAnswer::error(
             "BOOM",
             "failure".to_string(),
@@ -6875,6 +7511,13 @@ mod tests {
                 .is_empty(),
             "a prepared retry does not settle the caller"
         );
+        {
+            let inner = shared.lock_inner();
+            let retry = &inner.live["retry"];
+            assert_eq!(retry.attempt, 2);
+            assert_eq!(retry.status, "queued");
+            assert!(retry.attempt_started_at.is_none());
+        }
         let counters = capacity.application_metric_snapshot()["fn"];
         assert_eq!(
             counters.enqueue, 1,
@@ -6889,6 +7532,7 @@ mod tests {
         let counters = capacity.application_metric_snapshot()["fn"];
         assert_eq!(counters.retry, 1);
         assert_eq!(counters.enqueue, 1);
+        drop(physical_reader);
         drop(ownership);
     }
 

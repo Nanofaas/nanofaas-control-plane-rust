@@ -1,4 +1,4 @@
-//! Bounded request admission and correlation owned by the membership task.
+//! Bounded application admission and request correlation owned by membership.
 
 use std::{collections::BTreeMap, future::pending, io, sync::Arc, time::Duration};
 
@@ -16,16 +16,23 @@ use crate::{
 
 const REQUEST_LIMIT: usize = 4;
 type Answer = oneshot::Sender<io::Result<Vec<u8>>>;
+pub(crate) type PeerSelection = Arc<dyn Fn(&Arc<Member>) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct ApplicationClient {
     commands: mpsc::Sender<Command>,
     slots: Arc<Semaphore>,
     canceled: Arc<Notify>,
+    selection: Option<PeerSelection>,
 }
 
 impl ApplicationClient {
-    // The local peer-information poller will consume this private entry point.
+    #[cfg(any(test, offload_one_shot, feature = "p2p-discovery"))]
+    pub(crate) fn with_selection(mut self, selection: PeerSelection) -> Self {
+        self.selection = Some(selection);
+        self
+    }
+
     pub(crate) async fn request(
         &self,
         peer: &str,
@@ -49,19 +56,15 @@ impl ApplicationClient {
             .try_acquire_owned()
             .map_err(|_| busy())?;
         let (answer, response) = oneshot::channel();
-        self.commands
-            .try_send(Command {
-                peer: peer.into(),
-                topic: topic.into(),
-                payload,
-                deadline,
-                answer,
-                permit: Arc::new(permit),
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Closed(_) => closed(),
-                mpsc::error::TrySendError::Full(_) => busy(),
-            })?;
+        self.enqueue(Command::Request(RequestCommand {
+            peer: peer.into(),
+            topic: topic.into(),
+            payload,
+            deadline,
+            answer,
+            permit: Arc::new(permit),
+            selection: self.selection.clone(),
+        }))?;
         let mut reply = WaitingReply {
             response,
             canceled: Arc::clone(&self.canceled),
@@ -70,6 +73,53 @@ impl ApplicationClient {
             .await
             .map_err(|_| timed_out())?
             .map_err(|_| closed())?
+    }
+
+    pub(crate) async fn send(&self, peer: &str, topic: &str, payload: Vec<u8>) -> io::Result<()> {
+        self.one_way(Some(peer), topic, payload).await.map(|_| ())
+    }
+
+    pub(crate) async fn broadcast(&self, topic: &str, payload: Vec<u8>) -> io::Result<usize> {
+        self.one_way(None, topic, payload).await
+    }
+
+    async fn one_way(
+        &self,
+        peer: Option<&str>,
+        topic: &str,
+        payload: Vec<u8>,
+    ) -> io::Result<usize> {
+        if payload.len() > MAX_PAYLOAD_BYTES as usize
+            || topic.len() > usize::from(u16::MAX)
+            || peer.is_some_and(|id| id.len() > usize::from(u16::MAX))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "P2P message too large",
+            ));
+        }
+        let permit = Arc::clone(&self.slots)
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        let (answer, response) = oneshot::channel();
+        self.enqueue(Command::Send(SendCommand {
+            peer: peer.map(str::to_owned),
+            topic: topic.into(),
+            payload,
+            answer,
+            permit,
+            selection: self.selection.clone(),
+        }))?;
+        response.await.map_err(|_| closed())?
+    }
+
+    fn enqueue(&self, command: Command) -> io::Result<()> {
+        self.commands
+            .try_send(command)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Closed(_) => closed(),
+                mpsc::error::TrySendError::Full(_) => busy(),
+            })
     }
 }
 
@@ -85,25 +135,99 @@ impl Drop for WaitingReply {
     }
 }
 
-pub(crate) struct Command {
+pub(crate) enum Command {
+    Request(RequestCommand),
+    Send(SendCommand),
+}
+
+impl Command {
+    pub(crate) fn unavailable(self) {
+        match self {
+            Self::Request(command) => {
+                let _ = command.answer.send(Err(participation_isolated()));
+            }
+            Self::Send(command) => {
+                let _ = command.answer.send(Err(participation_isolated()));
+            }
+        }
+    }
+}
+
+pub(crate) struct RequestCommand {
     pub(crate) peer: String,
     topic: String,
     payload: Vec<u8>,
     deadline: Instant,
     answer: Answer,
     permit: Arc<OwnedSemaphorePermit>,
+    selection: Option<PeerSelection>,
 }
 
-impl Command {
+impl RequestCommand {
     pub(crate) fn unknown_peer(self) {
         let _ = self.answer.send(Err(io::Error::new(
             io::ErrorKind::NotFound,
             "P2P member is unavailable",
         )));
     }
+}
 
-    pub(crate) fn unavailable(self) {
-        let _ = self.answer.send(Err(participation_isolated()));
+pub(crate) struct SendCommand {
+    peer: Option<String>,
+    topic: String,
+    payload: Vec<u8>,
+    answer: oneshot::Sender<io::Result<usize>>,
+    permit: OwnedSemaphorePermit,
+    selection: Option<PeerSelection>,
+}
+
+pub(crate) struct OutboundSend {
+    pub(crate) members: Vec<Arc<Member>>,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) answer: oneshot::Sender<io::Result<usize>>,
+    pub(crate) broadcast: bool,
+    pub(crate) permit: OwnedSemaphorePermit,
+}
+
+impl SendCommand {
+    pub(crate) fn prepare<'a>(
+        self,
+        members: impl Iterator<Item = &'a Arc<Member>>,
+        sender: &str,
+    ) -> Option<OutboundSend> {
+        if self.answer.is_closed() {
+            return None;
+        }
+        let targets: Vec<_> = members
+            .filter(|member| self.peer.as_ref().is_none_or(|peer| &member.id == peer))
+            .filter(|member| self.selection.as_ref().is_none_or(|select| select(member)))
+            .cloned()
+            .collect();
+        let broadcast = self.peer.is_none();
+        if targets.is_empty() && !broadcast {
+            let _ = self.answer.send(Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "P2P member is unavailable",
+            )));
+            return None;
+        }
+        match p2p_application_envelope::encode(
+            sender,
+            ApplicationMessage::Send { topic: &self.topic },
+            &self.payload,
+        ) {
+            Ok(bytes) => Some(OutboundSend {
+                members: targets,
+                bytes,
+                answer: self.answer,
+                permit: self.permit,
+                broadcast,
+            }),
+            Err(error) => {
+                let _ = self.answer.send(Err(error));
+                None
+            }
+        }
     }
 }
 
@@ -136,6 +260,7 @@ impl ApplicationRequests {
                 commands: requests,
                 slots: Arc::new(Semaphore::new(REQUEST_LIMIT)),
                 canceled: Arc::clone(&canceled),
+                selection: None,
             },
             Self {
                 commands,
@@ -147,7 +272,7 @@ impl ApplicationRequests {
 
     pub(crate) fn begin(
         &mut self,
-        command: Command,
+        command: RequestCommand,
         member: Arc<Member>,
         sender: &str,
     ) -> Option<OutboundRequest> {
@@ -156,6 +281,15 @@ impl ApplicationRequests {
         }
         if command.deadline <= Instant::now() {
             let _ = command.answer.send(Err(timed_out()));
+            return None;
+        }
+        // The policy may have changed while the command was in the local queue.
+        if command
+            .selection
+            .as_ref()
+            .is_some_and(|selected| !selected(&member))
+        {
+            command.unknown_peer();
             return None;
         }
         let correlation = format_uuid_v4(rand::random());
@@ -300,11 +434,41 @@ mod tests {
                 .request("peer", "fixture", Vec::new(), Duration::from_secs(30))
                 .await
         });
-        let command = requests.commands.recv().await.unwrap();
+        let Command::Request(command) = requests.commands.recv().await.unwrap() else {
+            panic!("expected application request");
+        };
         (
             caller,
             requests.begin(command, peer, "127.0.0.1:7202").unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn p2p_queued_request_releases_its_permit_if_selection_changes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (client, mut requests) = ApplicationRequests::new();
+        let active = Arc::new(AtomicBool::new(true));
+        let guarded = client.clone().with_selection({
+            let active = Arc::clone(&active);
+            Arc::new(move |_| active.load(Ordering::Relaxed))
+        });
+        let caller = tokio::spawn(async move {
+            guarded
+                .request("peer", "fixture", Vec::new(), Duration::from_secs(30))
+                .await
+        });
+        let Command::Request(command) = requests.commands.recv().await.unwrap() else {
+            panic!("expected application request");
+        };
+        active.store(false, Ordering::Relaxed);
+        assert!(requests.begin(command, peer(), "127.0.0.1:7202").is_none());
+        assert_eq!(
+            caller.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(requests.pending.is_empty());
+        assert_eq!(client.slots.available_permits(), REQUEST_LIMIT);
     }
 
     #[tokio::test]
@@ -332,14 +496,15 @@ mod tests {
         let (answer, queued_response) = oneshot::channel();
         client
             .commands
-            .try_send(Command {
+            .try_send(Command::Request(RequestCommand {
                 peer: "peer".into(),
                 topic: "fixture".into(),
                 payload: Vec::new(),
                 deadline: Instant::now() + Duration::from_secs(30),
                 answer,
                 permit: Arc::new(permit),
-            })
+                selection: None,
+            }))
             .unwrap();
 
         requests.suspend();

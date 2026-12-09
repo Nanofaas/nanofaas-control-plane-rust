@@ -23,20 +23,14 @@ use crate::config::{
     DEFAULT_HTTP_POOL_INACTIVE_SCAN_INTERVAL_MS, DEFAULT_HTTP_POOL_INACTIVITY_MS,
     DEFAULT_HTTP_POOL_MAX_CONNECTIONS, DEFAULT_HTTP_POOL_PENDING_ACQUIRE_TIMEOUT_MS,
     DEFAULT_MAX_KEYS, DEFAULT_MAX_LIFETIME, DEFAULT_RETRY_INITIAL_BACKOFF,
-    DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, MetricsProfile,
+    DEFAULT_RETRY_MAX_BACKOFF, DEFAULT_SYNC_OUTCOME_TTL, DEFAULT_TTL, LogFormat, LogLevel,
+    MetricsProfile,
 };
 #[cfg(feature = "concurrency-control")]
 use crate::config::{
     DEFAULT_CONCURRENCY_CONTROL_DEFAULT_TARGET, DEFAULT_CONCURRENCY_CONTROL_POLL_INTERVAL_MS,
     default_concurrency_control_total_budget,
 };
-#[cfg(any(
-    feature = "p2p-membership-preview",
-    feature = "async-queue",
-    feature = "sync-queue",
-    feature = "container-deployment-provider",
-    feature = "ordinary-offload-preview"
-))]
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
 use std::collections::BTreeSet;
@@ -70,6 +64,9 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
     ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
+    ("nanofaas.log.format", "NANOFAAS_LOG_FORMAT"),
+    ("nanofaas.log.level", "NANOFAAS_LOG_LEVEL"),
+    ("nanofaas.log.service", "NANOFAAS_LOG_SERVICE"),
     ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
     #[cfg(feature = "runtime-config")]
     (
@@ -1197,6 +1194,30 @@ fn apply_canonical_value(
         }
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
+        }
+        "nanofaas.log.format" => {
+            state.config.logging.format = match value {
+                "text" => LogFormat::Text,
+                "json" => LogFormat::Json,
+                _ => return Err(format!("{source} must be text or json")),
+            };
+        }
+        "nanofaas.log.level" => {
+            state.config.logging.level = match value.to_ascii_uppercase().as_str() {
+                "ALL" | "TRACE" => LogLevel::Trace,
+                "DEBUG" => LogLevel::Debug,
+                "INFO" => LogLevel::Info,
+                "WARN" => LogLevel::Warn,
+                "ERROR" => LogLevel::Error,
+                "FATAL" => LogLevel::Fatal,
+                "OFF" => LogLevel::Off,
+                _ => return Err(format!("{source} must be a recognized log level")),
+            };
+        }
+        "nanofaas.log.service" => {
+            if !java_is_blank(value) {
+                state.config.logging.service = value.to_string();
+            }
         }
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.enabled" => {
@@ -2414,6 +2435,79 @@ mod tests {
         ))
     ))]
     #[test]
+    fn containerd_binds_canonical_environment_names() {
+        use std::path::Path;
+
+        let config = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_DEPLOYMENT_DEFAULTBACKEND", "containerd"),
+                (
+                    "NANOFAAS_CONTAINERD_SOCKETPATH",
+                    "/run/user/4242/containerd.sock",
+                ),
+                ("NANOFAAS_CONTAINERD_NAMESPACE", "canonical-test"),
+                ("NANOFAAS_CONTAINERD_NETWORKNAME", "canonical-net"),
+                ("NANOFAAS_CONTAINERD_RUNTIMEBINARY", "test-crun"),
+                ("NANOFAAS_CONTAINERD_CNIPLUGINDIRECTORY", "/test/cni/bin"),
+                ("NANOFAAS_CONTAINERD_CNICONFIGDIRECTORY", "/test/cni/conf"),
+                ("NANOFAAS_CONTAINERD_CNICACHEDIRECTORY", "/test/cni/cache"),
+                ("NANOFAAS_CONTAINERD_STATEDIRECTORY", "/test/state"),
+                (
+                    "NANOFAAS_CONTAINERD_REGISTRYHOSTSDIRECTORY",
+                    "/daemon/certs.d",
+                ),
+                ("NANOFAAS_CONTAINERD_CNIPLUGINTIMEOUT", "19s"),
+                ("NANOFAAS_CONTAINERD_STOPTIMEOUT", "12s"),
+                ("NANOFAAS_CONTAINERD_AVAILABILITYTIMEOUT", "5s"),
+                ("NANOFAAS_CONTAINERD_SYSTEMDCGROUP", "false"),
+                ("NANOFAAS_CONTAINERD_CGROUPSPATH", "canonical.slice"),
+                ("NANOFAAS_CONTAINERD_CPUSET", "2-3"),
+                ("NANOFAAS_CONTAINERD_CALLBACKURL", "http://10.90.0.1:8080"),
+                ("NANOFAAS_CONTAINERD_READINESSTIMEOUT", "22s"),
+                ("NANOFAAS_CONTAINERD_READINESSPOLLINTERVAL", "350ms"),
+            ],
+        )
+        .containerd
+        .unwrap();
+        assert_eq!(
+            config.socket_path,
+            Path::new("/run/user/4242/containerd.sock")
+        );
+        assert_eq!(config.namespace, "canonical-test");
+        assert_eq!(config.network_name, "canonical-net");
+        assert_eq!(config.runtime_binary, "test-crun");
+        assert_eq!(config.cni_plugin_directory, Path::new("/test/cni/bin"));
+        assert_eq!(config.cni_config_directory, Path::new("/test/cni/conf"));
+        assert_eq!(config.cni_cache_directory, Path::new("/test/cni/cache"));
+        assert_eq!(config.state_directory, Path::new("/test/state"));
+        assert_eq!(
+            config.registry_hosts_directory.as_deref(),
+            Some(Path::new("/daemon/certs.d"))
+        );
+        assert_eq!(config.cni_plugin_timeout, Duration::from_secs(19));
+        assert_eq!(config.stop_timeout, Duration::from_secs(12));
+        assert_eq!(config.availability_timeout, Duration::from_secs(5));
+        assert!(!config.systemd_cgroup);
+        assert_eq!(config.cgroups_path, "canonical.slice");
+        assert_eq!(config.cpuset.as_deref(), Some("2-3"));
+        assert_eq!(
+            config.callback_url.as_deref(),
+            Some("http://10.90.0.1:8080")
+        );
+        assert_eq!(config.readiness_timeout, Duration::from_secs(22));
+        assert_eq!(config.readiness_poll_interval, Duration::from_millis(350));
+    }
+
+    #[cfg(all(
+        feature = "containerd-backend",
+        target_os = "linux",
+        not(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        ))
+    ))]
+    #[test]
     fn containerd_settings_require_selection_and_a_durable_catalog() {
         assert!(
             parse_err(
@@ -2689,6 +2783,11 @@ mod tests {
             Duration::from_millis(500)
         );
         let defaults = parse_ok(&[], &[]).p2p_membership;
+        assert!(!defaults.enabled);
+        assert!(!defaults.admin_enabled);
+        assert_eq!(defaults.port, 0);
+        assert!(defaults.seeds.is_empty());
+        assert!(defaults.state_file.is_none());
         assert_eq!(defaults.ping_interval, Duration::from_secs(1));
         assert_eq!(defaults.ping_timeout, Duration::from_secs(2));
         assert_eq!(config.p2p_membership.max_neighbors, Some(0));
@@ -2698,6 +2797,39 @@ mod tests {
 
         assert!(parse_err(&["--nanofaas.p2p.enabled=true"], &[]).contains("external-host"));
         assert!(parse_err(&["--nanofaas.p2p.ping-timeout=0s"], &[]).contains("positive duration"));
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    #[test]
+    fn p2p_sharing_properties_and_environment_bind_without_enabling_membership() {
+        let cli = parse_ok(
+            &[
+                "--nanofaas.p2p.share-functions=true",
+                "--nanofaas.p2p.share-images=true",
+                "--nanofaas.p2p.share-resources=false",
+            ],
+            &[],
+        )
+        .p2p_membership;
+        assert_eq!(
+            (cli.share_functions, cli.share_images, cli.share_resources),
+            (true, true, false)
+        );
+        let env = parse_ok(
+            &[],
+            &[
+                ("NANOFAAS_P2P_SHAREFUNCTIONS", "false"),
+                ("NANOFAAS_P2P_SHAREIMAGES", "true"),
+                ("NANOFAAS_P2P_SHARERESOURCES", "true"),
+            ],
+        )
+        .p2p_membership;
+        assert_eq!(
+            (env.share_functions, env.share_images, env.share_resources),
+            (false, true, true)
+        );
+        assert!(!cli.enabled);
+        assert!(!env.enabled);
     }
 
     #[cfg(feature = "p2p-membership-preview")]
@@ -3406,6 +3538,11 @@ mod tests {
             assert_eq!(callback.k8s_callback_url, "http://example");
         }
 
+        #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+        {
+            let selected = parse_ok(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "shared-queue")]);
+            assert_eq!(selected.initial_strategy, "shared-queue");
+        }
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
         #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
         {
@@ -3444,6 +3581,38 @@ mod tests {
 
         let java_root = parse_ok(&[], &[("NANOFAAS_JAVA_ROOT", "/home/example/nanofaas")]);
         assert_eq!(java_root.api_listen, "127.0.0.1:8080".parse().unwrap());
+    }
+
+    #[cfg(feature = "autoscaler")]
+    #[test]
+    fn autoscaler_binds_poll_interval_and_rejects_global_replica_bounds() {
+        let default = Duration::from_millis(crate::config::DEFAULT_AUTOSCALER_POLL_INTERVAL_MS);
+        assert_eq!(parse_ok(&[], &[]).autoscaler_poll_interval, default);
+        let zero = parse_ok(&["--nanofaas.scaling.poll-interval-ms=0"], &[]);
+        assert_eq!(zero.autoscaler_poll_interval, default);
+        let configured = parse_ok(&["--nanofaas.scaling.poll-interval-ms=250"], &[]);
+        assert_eq!(
+            configured.autoscaler_poll_interval,
+            Duration::from_millis(250)
+        );
+
+        for (property, env) in [
+            (
+                "nanofaas.scaling.default-min-replicas",
+                "NANOFAAS_SCALING_DEFAULTMINREPLICAS",
+            ),
+            (
+                "nanofaas.scaling.default-max-replicas",
+                "NANOFAAS_SCALING_DEFAULTMAXREPLICAS",
+            ),
+        ] {
+            for value in ["0", "20"] {
+                let error = parse_err(&[&format!("--{property}={value}")], &[]);
+                assert!(error.contains(property), "{error}");
+                let error = parse_err(&[], &[(env, value)]);
+                assert!(error.contains(env) && error.contains(property), "{error}");
+            }
+        }
     }
 
     #[test]
@@ -4194,7 +4363,7 @@ mod tests {
                 "--sync-queue.max-queue-wait=0",
                 "--sync-queue.throughput-window=PT0S",
                 "--sync-queue.max-depth=+0x10",
-                "--sync-queue.retry-after-seconds=1",
+                "--sync-queue.retry-after-seconds=2147483647",
                 "--sync-queue.per-function-min-samples=1",
             ],
             &[],
@@ -4203,10 +4372,13 @@ mod tests {
         assert_eq!(config.sync_queue.max_queue_wait_nanos, 0);
         assert_eq!(config.sync_queue.throughput_window_nanos, 0);
         assert_eq!(config.sync_queue.max_depth, 16);
+        assert_eq!(config.sync_queue.retry_after_seconds, i32::MAX);
         for (property, value) in [
             ("sync-queue.max-depth", "0"),
             ("sync-queue.max-depth", "-1"),
             ("sync-queue.retry-after-seconds", "0"),
+            ("sync-queue.retry-after-seconds", "1.5"),
+            ("sync-queue.retry-after-seconds", "2147483648"),
             ("sync-queue.per-function-min-samples", "-1"),
         ] {
             let error = parse_err(&[&format!("--{property}={value}")], &[]);

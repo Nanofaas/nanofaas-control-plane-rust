@@ -28,6 +28,8 @@ cleanup() {
 }
 trap cleanup EXIT
 ip link set lo up
+# iptables runs in the private network namespace and needs its own writable lock.
+export XTABLES_LOCKFILE="$state/xtables.lock"
 export NANOFAAS_NATIVE_CNI_STATE="$state/namespaces"
 cd "$repo"
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \

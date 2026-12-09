@@ -2409,6 +2409,7 @@ mod tests {
         assert_eq!(pool.pending(&held_key), 1);
 
         pool.close();
+        pool.close();
         assert!(matches!(
             pool.acquire(&idle_fixture.url("/new")).await,
             Err(PoolError::Closed)
@@ -3508,6 +3509,7 @@ mod tests {
                 .expect("valid maintenance policy"),
         );
         yield_pool_tasks().await;
+        first_pool.close();
         first_pool.close();
         tokio::time::timeout(Duration::from_secs(1), handle)
             .await

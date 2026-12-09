@@ -158,7 +158,10 @@ mod tests {
         let dir = Directory::new();
         let path = dir.0.join("p2p.yaml");
         let store = P2pStateFile::new(path.clone());
-        assert!(store.load().unwrap().state.node_id.is_none());
+        let missing = store.load().unwrap();
+        assert!(missing.config.seeds.is_empty());
+        assert!(missing.state.peers.is_empty());
+        assert!(missing.state.node_id.is_none());
         let operator_tmp = dir.0.join("p2p.yaml.operator.tmp");
         let other_tmp = dir.0.join("p2p.yaml-peer5678.tmp");
         fs::write(&operator_tmp, "operator").unwrap();
@@ -179,6 +182,18 @@ mod tests {
         assert_eq!(fs::read_to_string(operator_tmp).unwrap(), "operator");
         assert_eq!(fs::read_to_string(other_tmp).unwrap(), "other owner");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn p2p_state_creates_the_missing_parent_without_leaving_a_temporary_file() {
+        let dir = Directory::new();
+        let parent = dir.0.join("first").join("second");
+        let store = P2pStateFile::new(parent.join("p2p.yaml"));
+        assert!(!parent.exists());
+        store.save(FileState::default()).unwrap();
+        assert!(parent.join("p2p.yaml").is_file());
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+        assert!(store.load().unwrap().state.node_id.is_none());
     }
 
     #[test]

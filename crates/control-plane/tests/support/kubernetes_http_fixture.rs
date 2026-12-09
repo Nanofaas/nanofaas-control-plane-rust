@@ -30,6 +30,7 @@ pub(crate) struct RecordedRequest {
     /// vector has exactly one entry so a native extra-header append is visible.
     pub(crate) authorization_values: Vec<String>,
     pub(crate) authorization: Option<String>,
+    pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
     pub(crate) received_at: tokio::time::Instant,
 }
@@ -52,6 +53,7 @@ pub(crate) enum Reply {
     StatusWithHeaders(u16, Vec<(String, String)>),
     /// Respond with this JSON body.
     Json(u16, Value),
+    JsonWithHeaders(u16, Value, Vec<(String, String)>),
     /// Write response headers immediately, then wait before writing the body.
     /// Used to prove that the management send deadline ends at headers.
     DelayedJson {
@@ -133,9 +135,13 @@ impl Gate {
     pub(crate) async fn arrive_and_wait(&self) {
         self.arrived.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_waiters();
+        self.wait_for_arrivals(self.expected).await;
+    }
+
+    pub(crate) async fn wait_for_arrivals(&self, count: usize) {
         loop {
             let notified = self.notify.notified();
-            if self.arrived.load(Ordering::SeqCst) >= self.expected {
+            if self.arrived.load(Ordering::SeqCst) >= count {
                 return;
             }
             notified.await;
@@ -168,7 +174,11 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
+        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0))).await
+    }
+
+    pub(crate) async fn start_at(address: SocketAddr) -> Self {
+        let listener = TcpListener::bind(address)
             .await
             .expect("bind Kubernetes fixture");
         let addr = listener.local_addr().expect("fixture address");
@@ -335,6 +345,7 @@ async fn handle_connection(
                 content_type: head.content_type.clone(),
                 authorization_values: head.authorization_values.clone(),
                 authorization: head.authorization.clone(),
+                headers: head.headers,
                 body,
                 received_at: tokio::time::Instant::now(),
             });
@@ -378,6 +389,10 @@ async fn respond(
             }
             Reply::Json(code, value) => {
                 write_json(reader, code, &value.to_string(), &[]).await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::JsonWithHeaders(code, value, headers) => {
+                write_json(reader, code, &value.to_string(), &headers).await?;
                 return Ok(ConnectionAction::Continue);
             }
             Reply::DelayedJson { code, value, delay } => {
@@ -582,6 +597,7 @@ struct RequestHead {
     content_type: Option<String>,
     authorization_values: Vec<String>,
     authorization: Option<String>,
+    headers: Vec<(String, String)>,
 }
 
 async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<RequestHead>> {
@@ -597,6 +613,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
     let mut content_type = None;
     let mut authorization_values = Vec::new();
     let mut authorization = None;
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).await? == 0 {
@@ -608,16 +625,19 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         let Some((name, value)) = line.trim_end().split_once(':') else {
             continue;
         };
-        match name.to_ascii_lowercase().as_str() {
-            "content-length" => content_length = value.trim().parse().unwrap_or(0),
-            "content-type" => content_type = Some(value.trim().to_string()),
+        let name = name.to_ascii_lowercase();
+        let value = value.trim();
+        match name.as_str() {
+            "content-length" => content_length = value.parse().unwrap_or(0),
+            "content-type" => content_type = Some(value.to_owned()),
             "authorization" => {
-                let value = value.trim().to_string();
+                let value = value.to_owned();
                 authorization_values.push(value.clone());
                 authorization = Some(value);
             }
             _ => {}
         }
+        headers.push((name, value.to_owned()));
     }
     Ok(Some(RequestHead {
         method,
@@ -626,6 +646,7 @@ async fn read_request_head(reader: &mut BufReader<TcpStream>) -> io::Result<Opti
         content_type,
         authorization_values,
         authorization,
+        headers,
     }))
 }
 

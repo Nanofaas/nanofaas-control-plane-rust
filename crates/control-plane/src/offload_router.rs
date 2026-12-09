@@ -89,8 +89,10 @@ pub(crate) enum RouteError {
     InvalidDraw,
     FunctionGeneration,
     InactiveNeighbor,
+    NeighborEpoch,
     NoActivePlan,
     AssignmentAbsent,
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
@@ -211,20 +213,21 @@ impl PlanRouter {
                 return Err(RouteError::InactiveNeighbor);
             }
             if epoch < 0 {
-                return Err(RouteError::AssignmentAbsent);
+                return Err(RouteError::NeighborEpoch);
             }
             if epoch < self.plan.local.epoch {
                 // Older queued neighbor work uses current local admission.
                 return Ok(Route::Local);
             }
-            if epoch == self.plan.local.epoch
-                && row.inbound.iter().any(|grant| {
-                    grant.id == assignment
-                        && grant.buyer == node
-                        && grant.buyer_incarnation == incarnation
-                        && grant.ready
-                })
-            {
+            if epoch != self.plan.local.epoch {
+                return Err(RouteError::NeighborEpoch);
+            }
+            if row.inbound.iter().any(|grant| {
+                grant.id == assignment
+                    && grant.buyer == node
+                    && grant.buyer_incarnation == incarnation
+                    && grant.ready
+            }) {
                 return Ok(Route::Local);
             }
             return Err(RouteError::AssignmentAbsent);
@@ -281,15 +284,15 @@ mod tests {
             assert_eq!(selected, expected, "{line}");
         }
         let picker = Picker::new(vec![(Destination::Local, 1.0)]).unwrap();
-        assert!(matches!(picker.select(1.0), Err(RouteError::InvalidDraw)));
-        assert!(matches!(
-            picker.select(f64::NAN),
-            Err(RouteError::InvalidDraw)
-        ));
-        assert!(matches!(
-            Picker::new(vec![(Destination::Local, 0.0)]),
-            Err(RouteError::InvalidWeights)
-        ));
+        for draw in [-1.0, 1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(picker.select(draw), Err(RouteError::InvalidDraw)));
+        }
+        for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                Picker::new(vec![(Destination::Local, weight)]),
+                Err(RouteError::InvalidWeights)
+            ));
+        }
     }
 
     fn grant(buyer: &str, seller: &str, id: &str) -> Assignment {
@@ -416,7 +419,7 @@ mod tests {
         );
         assert_eq!(
             router.route("f", 1, 15, inbound(3, "in"), 0.75, active),
-            Err(RouteError::AssignmentAbsent)
+            Err(RouteError::NeighborEpoch)
         );
         assert_eq!(
             router.route("f", 1, 15, inbound(2, "in"), 0.75, |_, _| false),

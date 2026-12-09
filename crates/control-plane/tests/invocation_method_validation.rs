@@ -119,6 +119,84 @@ async fn raw(addr: SocketAddr, bytes: &[u8]) -> HttpResponse {
 }
 
 #[tokio::test]
+async fn method_not_allowed_lists_supported_methods_for_plain_function_paths() {
+    let server = TestServer::start(experimental()).await;
+    for (method, path, expected) in [
+        (
+            "POST",
+            "/v1/functions/missing",
+            &["DELETE", "GET", "HEAD", "PATCH"][..],
+        ),
+        ("PUT", "/v1/functions", &["GET", "HEAD", "POST"][..]),
+    ] {
+        let response = request(server.api_addr, method, path, &[], b"").await;
+        assert_eq!(response.status, 405, "{method} {path}");
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(
+            response.json(),
+            json!({
+                "error": "METHOD_NOT_ALLOWED",
+                "message": format!("Request method '{method}' is not supported.")
+            })
+        );
+        let allow = response.header("allow").expect("405 must include Allow");
+        let methods: BTreeSet<_> = allow.split(',').map(str::trim).collect();
+        assert_eq!(
+            methods,
+            expected.iter().copied().collect(),
+            "{method} {path}"
+        );
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn routing_errors_match_the_java_json_contract() {
+    let server = TestServer::start(experimental()).await;
+    let path = "/route-audit-absent;foo=1/a%20b";
+    for (target, resource) in [
+        (path, &path[1..]),
+        ("/", ""),
+        ("/absent//part?x=1", "absent/part"),
+    ] {
+        let response = request(server.api_addr, "GET", target, &[], b"").await;
+        assert_eq!(response.status, 404);
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(
+            response.json(),
+            json!({
+                "error": "NOT_FOUND",
+                "message": format!(
+                    "No static resource {resource} for request 'http://{}{target}'.",
+                    server.api_addr
+                )
+            })
+        );
+    }
+
+    let head = request(server.api_addr, "HEAD", path, &[], b"").await;
+    assert_eq!(head.status, 404);
+    assert_eq!(head.header("content-type"), Some("application/json"));
+    assert!(head.body.is_empty());
+    let missing_function = request(server.api_addr, "GET", "/v1/functions/missing", &[], b"").await;
+    assert_eq!(missing_function.json()["error"], "FUNCTION_NOT_FOUND");
+    let html = [("Accept".into(), "text/html".into())];
+    assert_eq!(
+        request(server.api_addr, "GET", path, &html, b"")
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        request(server.api_addr, "OPTIONS", "/v1/functions", &[], b"")
+            .await
+            .status,
+        405
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn blank_and_nonblank_unicode_names_follow_hibernate_not_blank() {
     let server = TestServer::start(experimental()).await;
     let body = br#"{"input":1}"#;
@@ -202,7 +280,7 @@ async fn get_execution_status_validates_execution_id() {
     // An empty path segment is unmatched by the route, not a blank variable.
     let response = request(server.api_addr, "GET", "/v1/executions/", &[], &[]).await;
     assert_eq!(response.status, 404, "{}", response.text());
-    assert!(response.body.is_empty());
+    assert_eq!(response.json()["error"], "NOT_FOUND");
 
     for execution_id in [
         " ", "\t", "\u{001C}", "\u{1680}", "\u{2003}", "\u{2028}", "\u{3000}",
@@ -375,19 +453,32 @@ async fn method_validation_precedes_manual_json_parse_and_input_checks() {
     }
 
     // Nonblank names keep the existing manual-parse and input checks.
-    let response = post(&server, &invoke_path("missing"), &json_headers(), br#"{"#).await;
-    assert_eq!(response.status, 400, "{}", response.text());
-    assert_eq!(
-        response.json(),
-        json!({"error":"BAD_REQUEST","message":"Invalid request"})
-    );
+    for malformed in [
+        br#"{"input": {"a": "#.as_slice(),
+        br#"{"input": "unterminated}"#,
+        b"not json",
+        br#"{"input": [1,,2]}"#,
+    ] {
+        let response = post(&server, &invoke_path("missing"), &json_headers(), malformed).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        assert_eq!(
+            response.json(),
+            json!({"error":"BAD_REQUEST","message":"Invalid request"})
+        );
+    }
 
-    let response = post(&server, &invoke_path("missing"), &json_headers(), br#"{}"#).await;
-    assert_eq!(response.status, 400, "{}", response.text());
-    assert_eq!(
-        response.json(),
-        validation_body("input: Input payload is required")
-    );
+    for missing in [
+        br#"{"input":null}"#.as_slice(),
+        br#"{"metadata":{}}"#,
+        br#"{}"#,
+    ] {
+        let response = post(&server, &invoke_path("missing"), &json_headers(), missing).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        assert_eq!(
+            response.json(),
+            validation_body("input: Input payload is required")
+        );
+    }
 
     let response = post(
         &server,

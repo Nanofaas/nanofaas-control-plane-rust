@@ -2,7 +2,7 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
-async fn maintenance_waits_initial_500ms_before_reaping() {
+async fn maintenance_reaps_after_500ms_and_stops_after_join() {
     let mut config = Config::default();
     config.sync_queue.throughput_window_nanos = 0;
     let module = SyncQueueModule::new(&config, AdmissionProfile::SyncQueue).unwrap();
@@ -22,4 +22,22 @@ async fn maintenance_waits_initial_500ms_before_reaping() {
     tokio::task::yield_now().await;
     assert_eq!(module.estimator.retention_snapshot().function_states, 0);
     module.close().await.unwrap();
+    assert!(module.maintenance.lock().await.is_none());
+
+    let now = epoch_now();
+    module.record_dispatched("after-close", now);
+    let expired = EpochTime::new(now.seconds + 2, now.nanos);
+    // Keep Tokio's scheduler clock separate from the estimator's epoch clock.
+    // Advancing the estimator's clock through an observation does not prune.
+    module
+        .estimator
+        .estimate_wait_seconds("after-close", 0, expired);
+    let retained = module.estimator.retention_snapshot();
+    assert_eq!(retained.function_states, 1);
+    assert_eq!(retained.per_function_samples, 0);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(module.estimator.retention_snapshot().function_states, 1);
+    module.estimator.maintain(expired);
+    assert_eq!(module.estimator.retention_snapshot().function_states, 0);
 }

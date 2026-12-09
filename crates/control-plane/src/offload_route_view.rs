@@ -11,6 +11,7 @@ use crate::offload_settings::Snapshot;
 pub(super) enum RoutePublication {
     Idle,
     Draining,
+    Closing,
     Transition {
         epoch: i64,
         revision: i64,
@@ -73,6 +74,19 @@ pub(crate) enum InvocationRoute {
 }
 
 impl RouteView {
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(super) fn is_closing(&self) -> bool {
+        matches!(*self.0.borrow(), RoutePublication::Closing)
+    }
+
+    #[cfg(all(feature = "forecasting", offload_profiles))]
+    pub(super) async fn wait_until_closing(&mut self) {
+        let _ = self
+            .0
+            .wait_for(|publication| matches!(publication, RoutePublication::Closing))
+            .await;
+    }
+
     // The caller supplies already authenticated origin and a detached peer view.
     // The watch read guard covers selection only, never dispatch or catalog I/O.
     pub(crate) fn select(
@@ -90,7 +104,7 @@ impl RouteView {
         if owner_open && let Some(plan) = published.routable(local) {
             let router = plan.router;
             if scope.is_some_and(|(revision, _)| router.plan().local.revision != revision) {
-                return Err(RouteError::NoActivePlan);
+                return Err(RouteError::Unavailable);
             }
             let epoch = router.plan().local.epoch;
             let choice = match router.route(
@@ -121,7 +135,7 @@ impl RouteView {
                 && Instant::now() < *deadline =>
             {
                 if scope.is_some_and(|(revision, _)| *transition_revision != revision) {
-                    return Err(RouteError::NoActivePlan);
+                    return Err(RouteError::Unavailable);
                 }
                 if generations.get(function).copied() != Some(generation) {
                     return Err(RouteError::FunctionGeneration);
@@ -136,13 +150,18 @@ impl RouteView {
                     if !peer_is_active(node, incarnation) {
                         return Err(RouteError::InactiveNeighbor);
                     }
-                    if incoming < 0 || incoming >= *epoch {
-                        return Err(RouteError::AssignmentAbsent);
+                    if incoming < 0 {
+                        return Err(RouteError::NeighborEpoch);
+                    }
+                    if incoming >= *epoch {
+                        return Err(RouteError::NoActivePlan);
                     }
                 }
                 Ok(Some(InvocationRoute::Local(*epoch)))
             }
             _ if matches!(origin, Origin::Original) => Ok(None),
+            RoutePublication::Draining | RoutePublication::Closing => Err(RouteError::Unavailable),
+            _ if !owner_open => Err(RouteError::Unavailable),
             _ => Err(RouteError::NoActivePlan),
         }
     }
@@ -189,7 +208,7 @@ impl RouteView {
                 local: (node, incarnation),
                 ..
             } => !belongs_to((node, incarnation), local),
-            RoutePublication::Draining => false,
+            RoutePublication::Draining | RoutePublication::Closing => false,
         };
         idle.then(access)
     }
@@ -232,9 +251,104 @@ fn offload_route_view_stops_selecting_when_the_owner_disappears() {
     let view = RouteView(current);
     assert!(view.configuration(None).is_none());
     let select = || view.select("f", 1, Origin::Original, 0.0, |_, _| false, None);
+    let select_neighbor = || {
+        view.select(
+            "f",
+            1,
+            Origin::Neighbor {
+                node: "buyer",
+                incarnation: "buyer-run",
+                epoch: 0,
+                assignment: "old-grant",
+            },
+            0.0,
+            |_, _| true,
+            None,
+        )
+    };
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
+    assert_eq!(select_neighbor(), Ok(Some(InvocationRoute::Local(1))));
     drop(owner);
     assert_eq!(select(), Ok(None));
+    assert_eq!(select_neighbor(), Err(RouteError::Unavailable));
+}
+
+#[test]
+fn offload_local_admission_survives_publication_of_an_outbound_grant() {
+    use crate::offload_auction_state::RoundEnvelope;
+    use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
+
+    let active = |outbound, cloud_rate| {
+        let plan = RoutingPlan {
+            local: RoundEnvelope {
+                epoch: 1,
+                revision: 1,
+                start: 0,
+                end: 100,
+                round: 1,
+                sender: "edge".into(),
+                incarnation: "edge-run".into(),
+                message: "route".into(),
+                target: String::new(),
+            },
+            quantum: 1.0,
+            functions: BTreeMap::from([(
+                "f".into(),
+                FunctionPlan {
+                    version: "v1".into(),
+                    generation: 3,
+                    ready_replicas: 1,
+                    local_rate: 1.0,
+                    cloud_rate,
+                    forecast_rate: 2.0,
+                    memory_mib: 1,
+                    demand_seconds: 1.0,
+                    utilization: 1.0,
+                    inbound: Vec::new(),
+                    outbound,
+                },
+            )]),
+        };
+        let expiry = Instant::now() + std::time::Duration::from_secs(30);
+        RoutePublication::Active(
+            Arc::new(PlanRouter::new(plan, false, Some(expiry)).unwrap()),
+            None,
+        )
+    };
+    let (owner, receiver) = watch::channel(active(Vec::new(), 1.0));
+    let view = RouteView(receiver);
+    let select = |draw| {
+        view.select(
+            "f",
+            3,
+            Origin::Original,
+            draw,
+            |node, incarnation| (node, incarnation) == ("seller", "seller-run"),
+            Some((1, ("edge", "edge-run"))),
+        )
+    };
+    assert_eq!(select(0.0), Ok(Some(InvocationRoute::Local(1))));
+    assert_eq!(select(0.75), Ok(Some(InvocationRoute::Cloud(1))));
+
+    owner.send_replace(active(
+        vec![Assignment {
+            id: "grant".into(),
+            buyer: "edge".into(),
+            buyer_incarnation: "edge-run".into(),
+            seller: "seller".into(),
+            seller_incarnation: "seller-run".into(),
+            function: "f".into(),
+            version: "v1".into(),
+            seller_generation: 7,
+            buyer_generation: 3,
+            epoch: 1,
+            quantity: 1,
+            ready: true,
+        }],
+        0.0,
+    ));
+    assert_eq!(select(0.0), Ok(Some(InvocationRoute::Local(1))));
+    assert!(matches!(select(0.75), Ok(Some(InvocationRoute::Peer(grant))) if grant.id == "grant"));
 }
 
 #[cfg(all(test, feature = "forecasting", offload_profiles))]
@@ -273,7 +387,7 @@ async fn exercise_cloud_fallback(
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
     profile: crate::config::AdmissionProfile,
 ) {
-    use crate::kubernetes_http_fixture::{Fixture, Reply};
+    use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
     use crate::offload_auction_state::RoundEnvelope;
     use crate::offload_invocation::{IngressRoute, OffloadIngress, RouteRefusal};
     use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
@@ -431,6 +545,47 @@ async fn exercise_cloud_fallback(
     let (session_owner, session) = watch::channel(Some(Arc::clone(&initial)));
     let buyer =
         Arc::new(crate::p2p_endpoint::Endpoint::new("buyer", "buyer-run", "http://buyer").unwrap());
+    // The configuration lookup sees an idle publication. Membership lookup
+    // publishes readiness before this same inbound request selects its route.
+    let (raced_owner, raced_current) = watch::channel(RoutePublication::Idle);
+    let publish_once = std::sync::Once::new();
+    let ready = Arc::new(router(false, Instant::now() + Duration::from_secs(30)));
+    let ready_configuration = Arc::clone(&snapshot);
+    let active = Arc::clone(&initial);
+    let incoming_buyer = Arc::clone(&buyer);
+    let raced_ingress =
+        OffloadIngress::new(Arc::clone(store), RouteView(raced_current), move || {
+            Some(Arc::clone(&active))
+        })
+        .with_peer_endpoints(move || {
+            publish_once.call_once(|| {
+                raced_owner.send_replace(RoutePublication::Active(
+                    Arc::clone(&ready),
+                    Some(Arc::clone(&ready_configuration)),
+                ));
+            });
+            vec![Arc::clone(&incoming_buyer)]
+        });
+    let mut delayed = axum::http::HeaderMap::new();
+    for (header, value) in [
+        ("x-nanofaas-offload-hop", "1"),
+        ("x-nanofaas-offload-version", "1"),
+        ("x-nanofaas-offload-origin", "buyer@buyer-run"),
+        ("x-nanofaas-offload-epoch", "6"),
+        ("x-nanofaas-offload-assignment", "obsolete-grant"),
+    ] {
+        delayed.insert(header, axum::http::HeaderValue::from_static(value));
+    }
+    let raced = raced_ingress
+        .select(
+            "f",
+            generation,
+            serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap(),
+            &delayed,
+        )
+        .unwrap();
+    assert!(matches!(raced, Some(IngressRoute::Local(fence)) if fence.local_node() == "edge"));
+
     let (peer_owner, peers) = watch::channel(vec![buyer]);
     let ingress = OffloadIngress::new(Arc::clone(store), RouteView(current), move || {
         session.borrow().clone()
@@ -562,11 +717,17 @@ async fn exercise_cloud_fallback(
             .fence
             .admit(&target, || panic!("idle route survived activation"))
     );
+    let capacity = state.invocation().capacity();
+    let retries_before_error = capacity.application_metric_snapshot()["f"].retry;
     let unavailable = invoke("other-key").await.unwrap();
     assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
     let unavailable: Value =
         serde_json::from_slice(&to_bytes(unavailable.into_body(), 8192).await.unwrap()).unwrap();
     assert_eq!(unavailable["error"]["code"], "OVERLOADED");
+    assert_eq!(
+        capacity.application_metric_snapshot()["f"].retry,
+        retries_before_error
+    );
     let requests = cloud.requests();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request.path() == path));
@@ -702,21 +863,128 @@ async fn exercise_cloud_fallback(
     let requests = cloud.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(requests[4].path(), local_path);
-    for (origin, epoch, assignment) in [
-        ("buyer@old-run", "7", "buyer-grant"),
-        ("buyer@buyer-run", "8", "buyer-grant"),
-        ("buyer@buyer-run", "7", "another-grant"),
+    let assert_refusal = |response: axum::response::Response, reason: &str| {
+        let expected = json!({"error":"ONE_SHOT_ADMISSION_REJECTED", "message":reason});
+        async move {
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert!(!response.headers().contains_key("x-execution-id"));
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(body, expected);
+        }
+    };
+    for (origin, epoch, assignment, reason) in [
+        (
+            "buyer@old-run",
+            "7",
+            "buyer-grant",
+            "native ready assignment required",
+        ),
+        (
+            "buyer@buyer-run",
+            "8",
+            "buyer-grant",
+            "native ready assignment required",
+        ),
+        (
+            "buyer@buyer-run",
+            "7",
+            "another-grant",
+            "inbound assignment absent",
+        ),
     ] {
         let refusal = receive_peer(origin, epoch, assignment).await.unwrap();
-        assert_eq!(refusal.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_refusal(refusal, reason).await;
     }
+    let active = owner.send_replace(RoutePublication::Idle);
+    let no_plan = receive_peer("buyer@buyer-run", "7", "buyer-grant")
+        .await
+        .unwrap();
+    assert_refusal(no_plan, "seller has no active ready plan").await;
+    owner.send_replace(RoutePublication::Draining);
+    let draining = receive_peer("buyer@buyer-run", "7", "buyer-grant")
+        .await
+        .unwrap();
+    assert_eq!(draining.status(), StatusCode::SERVICE_UNAVAILABLE);
+    owner.send_replace(active);
+    let mut legacy = peer_request("buyer@buyer-run", "7", "buyer-grant");
+    for header in [
+        "x-nanofaas-offload-version",
+        "x-nanofaas-offload-origin",
+        "x-nanofaas-offload-epoch",
+        "x-nanofaas-offload-assignment",
+    ] {
+        legacy.headers_mut().remove(header);
+    }
+    let legacy = app.clone().oneshot(legacy).await.unwrap();
+    assert_refusal(legacy, "native ready assignment required").await;
+    assert_eq!(cloud.requests().len(), 5);
     let mut duplicate = peer_request("buyer@buyer-run", "7", "buyer-grant");
     duplicate.headers_mut().append(
         "x-nanofaas-offload-assignment",
         axum::http::HeaderValue::from_static("buyer-grant"),
     );
     let duplicate = app.clone().oneshot(duplicate).await.unwrap();
-    assert_eq!(duplicate.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+    let response: Value =
+        serde_json::from_slice(&to_bytes(duplicate.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(response, json!({"error":"INVALID_ONE_SHOT_METADATA"}));
+
+    let expected_requests = 5;
+    #[cfg(any(feature = "sync-queue", feature = "async-queue"))]
+    let expected_requests = if profile == crate::config::AdmissionProfile::FunctionQueue {
+        let slot = state
+            .invocation()
+            .capacity()
+            .try_acquire_direct("f", 1)
+            .unwrap();
+        let snapshot = store.snapshot().unwrap();
+        let active = owner.send_replace(RoutePublication::Transition {
+            epoch: 7,
+            revision: snapshot.revision,
+            local: ("edge".into(), "edge-run".into()),
+            deadline: expiry,
+            generations: BTreeMap::from([("f".into(), generation as i64)]),
+            configuration: Some(snapshot),
+        });
+        let current_epoch = receive_peer("buyer@buyer-run", "7", "buyer-grant")
+            .await
+            .unwrap();
+        assert_refusal(current_epoch, "seller has no active ready plan").await;
+        cloud.push(
+            "POST",
+            local_path,
+            Reply::Json(200, json!({"served":"successor"})),
+        );
+        let queued = tokio::spawn(receive_peer("buyer@buyer-run", "6", "obsolete-grant"));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !state.queue().is_queue_full("f") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("an old request from a live peer must reserve the transition ticket");
+        assert!(!queued.is_finished());
+        assert_eq!(cloud.requests().len(), expected_requests);
+        let overflow = receive_peer("buyer@buyer-run", "6", "obsolete-grant")
+            .await
+            .unwrap();
+        assert_eq!(overflow.status(), StatusCode::TOO_MANY_REQUESTS);
+        owner.send_replace(active);
+        drop(slot);
+        let response = queued.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(response["output"]["served"], "successor");
+        let requests = cloud.requests();
+        assert_eq!(requests.len(), expected_requests + 1);
+        assert_eq!(requests[expected_requests].path(), local_path);
+        expected_requests + 1
+    } else {
+        expected_requests
+    };
 
     let pending = peer_request("buyer@buyer-run", "7", "buyer-grant");
     let Some(IngressRoute::Local(peer_fence)) = state
@@ -737,8 +1005,107 @@ async fn exercise_cloud_fallback(
     let refused = receive_peer("buyer@buyer-run", "7", "buyer-grant")
         .await
         .unwrap();
-    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(cloud.requests().len(), 5);
+    assert_refusal(refused, "native ready assignment required").await;
+    assert_eq!(cloud.requests().len(), expected_requests);
+
+    let disconnected_path = "/new-cloud/v1/functions/f:invoke";
+    cloud.push("POST", disconnected_path, Reply::Close);
+    let active_snapshot = store.snapshot().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut disconnected_plan = router(false, deadline).plan().as_ref().clone();
+    disconnected_plan.local.revision = active_snapshot.revision;
+    owner.send_replace(RoutePublication::Active(
+        Arc::new(PlanRouter::new(disconnected_plan, false, Some(deadline)).unwrap()),
+        Some(active_snapshot),
+    ));
+    let e2e = || {
+        state
+            .invocation()
+            .capacity()
+            .function_timer_snapshot("f")
+            .unwrap()
+            .e2e
+    };
+    let available = capacity
+        .try_acquire_direct("f", 1)
+        .expect("local capacity is available before the selected cloud fails");
+    drop(available);
+    let retries_before_disconnect = capacity.application_metric_snapshot()["f"].retry;
+    let before_failure = e2e();
+    let mut origin_id = None;
+    for _ in 0..2 {
+        let failed = invoke("disconnected-key").await.unwrap();
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+        let response: Value =
+            serde_json::from_slice(&to_bytes(failed.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(response["error"]["code"], "OFFLOAD_FAILED");
+        let id = response["executionId"].as_str().unwrap();
+        assert_eq!(id, origin_id.get_or_insert_with(|| id.to_owned()));
+    }
+    let requests = cloud.requests();
+    assert_eq!(requests.len(), expected_requests + 1);
+    assert_eq!(requests[expected_requests].path(), disconnected_path);
+    assert_eq!(
+        capacity.application_metric_snapshot()["f"].retry,
+        retries_before_disconnect
+    );
+    let after_replay = e2e();
+    assert_eq!(after_replay.count, before_failure.count + 1);
+    assert!(after_replay.sum_nanos >= before_failure.sum_nanos);
+
+    let target = format!("http://{}/new-cloud", cloud.addr);
+    let refusal = json!({
+        "error": "ONE_SHOT_ADMISSION_REJECTED", "message": "assignment unavailable",
+    });
+    let message = format!("remote {target} returned 429: {refusal}");
+    let gate = Arc::new(Gate::new(2));
+    cloud.push(
+        "POST",
+        disconnected_path,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::JsonWithHeaders(
+                429,
+                refusal,
+                vec![("Retry-After".into(), "2".into())],
+            )),
+        },
+    );
+    let first = tokio::spawn(invoke("native-refusal"));
+    let second = tokio::spawn(invoke("native-refusal"));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.invocation_snapshot().waiters_global != 2 {
+            tokio::task::yield_now().await;
+        }
+        gate.arrive_and_wait().await;
+    })
+    .await
+    .expect("both waiters attach before the remote refusal");
+    let first = first.await.unwrap().unwrap();
+    let second = second.await.unwrap().unwrap();
+    let replay = invoke("native-refusal").await.unwrap();
+    for response in [first, second] {
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "2");
+        assert_eq!(response.headers()["x-nanofaas-offloaded"], target);
+        assert!(!response.headers().contains_key("x-execution-id"));
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body, json!({"error":"OFFLOAD_FAILED", "message":message}));
+    }
+    assert_eq!(replay.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(replay.headers()["retry-after"], "2");
+    assert!(!replay.headers().contains_key("x-nanofaas-offloaded"));
+    let id = replay.headers()["x-execution-id"].clone();
+    let replay: Value =
+        serde_json::from_slice(&to_bytes(replay.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(replay["executionId"], id.to_str().unwrap());
+    assert_eq!(
+        replay["error"],
+        json!({"code":"OFFLOAD_FAILED", "message":message})
+    );
+    assert_eq!(cloud.requests().len(), expected_requests + 2);
+
     drop(owner);
     state.begin_shutdown();
     state.join_shutdown().await.unwrap();

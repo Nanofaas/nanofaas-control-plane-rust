@@ -266,6 +266,13 @@ pub(crate) struct SchedulerEngine<T> {
     switch_metrics: Mutex<SwitchMetrics>,
     #[cfg(test)]
     passes: AtomicU64,
+    #[cfg(all(
+        test,
+        feature = "runtime-config",
+        feature = "async-queue",
+        feature = "sync-queue"
+    ))]
+    pub(crate) before_switch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct EngineState<T> {
@@ -503,6 +510,13 @@ where
             }),
             #[cfg(test)]
             passes: AtomicU64::new(0),
+            #[cfg(all(
+                test,
+                feature = "runtime-config",
+                feature = "async-queue",
+                feature = "sync-queue"
+            ))]
+            before_switch: Mutex::new(None),
         }
     }
 
@@ -516,10 +530,10 @@ where
         &self,
         entry: PendingEntry<Arc<T>>,
         per_function_cap: usize,
-    ) -> Result<(), PendingEntry<Arc<T>>> {
+    ) -> Result<SchedulingTicket, PendingEntry<Arc<T>>> {
         assert!(per_function_cap > 0, "perFunctionCap must be positive");
         let now = (self.now)();
-        {
+        let accepted = {
             let mut state = self.lock();
             let generation = entry.ticket.generation.clone();
             let function = generation.function.clone();
@@ -550,9 +564,10 @@ where
             }
             state.track(&ticket);
             state.blocked.clear();
-        }
+            ticket
+        };
         self.worker.wake();
-        Ok(())
+        Ok(accepted)
     }
 
     /// One synchronous bounded pass. Returns the idle park budget in milliseconds:
@@ -618,6 +633,18 @@ where
     /// and wakes the loop after the gate is released. Refusals leave the active pair and
     /// every reservation untouched. The observer runs outside the gate and is best-effort.
     pub(crate) fn switch_to(&self, target: StrategyKind) -> Result<SwitchOutcome, SwitchError> {
+        #[cfg(all(
+            test,
+            feature = "runtime-config",
+            feature = "async-queue",
+            feature = "sync-queue"
+        ))]
+        {
+            let before_switch = self.before_switch.lock().unwrap().take();
+            if let Some(before_switch) = before_switch {
+                before_switch();
+            }
+        }
         let started = (self.now)();
         let outcome;
         let mut refusal = None;
@@ -1030,6 +1057,26 @@ where
 
     pub(crate) fn reserved_count_total(&self) -> usize {
         self.lock().store.reserved_count()
+    }
+
+    #[cfg(all(test, unix, feature = "sync-queue"))]
+    pub(crate) fn pending_ticket_deadlines(&self) -> Vec<(TicketId, Option<Instant>)> {
+        self.lock()
+            .store
+            .snapshot_pending()
+            .into_iter()
+            .map(|entry| (entry.ticket.id.clone(), entry.ticket.queue_deadline))
+            .collect()
+    }
+
+    #[cfg(all(test, feature = "sync-queue"))]
+    pub(crate) fn pending_scheduling_tickets(&self) -> Vec<SchedulingTicket> {
+        self.lock()
+            .store
+            .snapshot_pending()
+            .iter()
+            .map(|entry| entry.ticket.clone())
+            .collect()
     }
 
     pub(crate) fn pending_ticket_ids(&self) -> Vec<TicketId> {

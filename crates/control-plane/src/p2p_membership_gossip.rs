@@ -190,6 +190,47 @@ mod tests {
     }
 
     #[test]
+    fn rejects_extra_headers_inside_a_membership_gossip_entry() {
+        let message = decode(&capture()).unwrap();
+        let [entry] = message.entries.as_slice() else {
+            panic!("expected one gossip");
+        };
+        let mut headers = vec![("q", MEMBERSHIP)];
+        for extra in [false, true] {
+            if extra {
+                headers.push(("sender", &message.sender));
+            }
+            let mut frame = Encoder::new();
+            frame
+                .headers(&[("q", REQUEST), ("sender", &message.sender)])
+                .unwrap();
+            frame.object(OBJECT, Class::GossipRequest).unwrap();
+            write_block(&mut frame.bytes, &1u32.to_be_bytes()).unwrap();
+            frame.object(OBJECT, Class::Gossip).unwrap();
+            write_utf_block(&mut frame.bytes, &entry.gossiper_id).unwrap();
+            frame.object(OBJECT, Class::GossipMessage).unwrap();
+            frame.headers(&headers).unwrap();
+            frame.record(&entry.record).unwrap();
+            frame.bytes.push(END_BLOCK_DATA);
+            write_block(&mut frame.bytes, &entry.sequence.to_be_bytes()).unwrap();
+            frame.bytes.push(END_BLOCK_DATA);
+            write_utf_block(&mut frame.bytes, &message.from).unwrap();
+            frame.bytes.push(END_BLOCK_DATA);
+            if extra {
+                let error = decode(&frame.bytes).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(
+                    error.to_string(),
+                    "unexpected ScalaCube control header count"
+                );
+            } else {
+                assert_eq!(frame.bytes, capture());
+                assert_eq!(decode(&frame.bytes).unwrap(), message);
+            }
+        }
+    }
+
+    #[test]
     fn gossip_requires_a_complete_envelope() {
         let mut wire = capture();
         for end in 0..wire.len() {

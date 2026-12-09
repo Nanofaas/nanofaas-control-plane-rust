@@ -14,6 +14,8 @@ pub(crate) use service::ClockHealth;
 pub(crate) use service::LogicalEpochService;
 #[cfg(offload_one_shot)]
 pub(crate) use service::ScheduleInbox;
+#[cfg(all(test, feature = "forecasting", offload_profiles))]
+pub(crate) use service::legacy_timing_test_service;
 #[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) use service::{PeerContact, ScheduleTransport};
 #[path = "offload_route_view.rs"]
@@ -81,7 +83,7 @@ pub(crate) struct LogicalEpochs {
     previous: Option<EpochActuation>,
     draining: bool,
     grid: Option<(jiff::Timestamp, jiff::SignedDuration)>,
-    routes: watch::Sender<RoutePublication>,
+    routes: Arc<watch::Sender<RoutePublication>>,
 }
 
 impl LogicalEpochs {
@@ -127,7 +129,7 @@ impl LogicalEpochs {
             previous: None,
             draining: false,
             grid: None,
-            routes: watch::Sender::new(RoutePublication::Idle),
+            routes: Arc::new(watch::Sender::new(RoutePublication::Idle)),
         }
     }
 
@@ -279,6 +281,7 @@ impl LogicalEpochs {
 
     fn can_stage(&self, session: &str, epoch: i64) -> bool {
         !self.draining
+            && !self.is_closing()
             && self.accepts_session(session)
             && self.latest.is_none_or(|latest| epoch > latest)
             && self
@@ -292,6 +295,7 @@ impl LogicalEpochs {
 
     fn can_stage_v1(&self, epoch: i64, starts_at: i128, now: i128) -> bool {
         !self.draining
+            && !self.is_closing()
             && self.session.is_none()
             && now < starts_at
             && self.latest.is_none_or(|latest| epoch > latest)
@@ -337,6 +341,20 @@ impl LogicalEpochs {
         RouteView(self.routes.subscribe())
     }
 
+    fn is_closing(&self) -> bool {
+        matches!(*self.routes.borrow(), RoutePublication::Closing)
+    }
+
+    fn publish(&self, publication: RoutePublication) -> bool {
+        self.routes.send_if_modified(|current| {
+            if matches!(current, RoutePublication::Closing) {
+                return false;
+            }
+            *current = publication;
+            true
+        })
+    }
+
     fn preparation_limits(&self, configuration: Option<&Snapshot>) -> (Duration, Duration) {
         configuration.map_or(
             (self.preparation_budget, self.peer_timeout),
@@ -352,7 +370,7 @@ impl LogicalEpochs {
         )
     }
 
-    fn publish_active(&self) {
+    fn publish_active(&self) -> bool {
         let published = self
             .active
             .as_ref()
@@ -363,7 +381,7 @@ impl LogicalEpochs {
                 ))
             })
             .unwrap_or(RoutePublication::Idle);
-        self.routes.send_replace(published);
+        self.publish(published)
     }
 
     /// Transfer the old route out of service before changing any allocation.
@@ -374,7 +392,11 @@ impl LogicalEpochs {
         session: &str,
         epoch: i64,
     ) -> Result<(), ActuationError> {
-        if self.draining || self.session.as_deref() != Some(session) || self.latest != Some(epoch) {
+        if self.draining
+            || self.is_closing()
+            || self.session.as_deref() != Some(session)
+            || self.latest != Some(epoch)
+        {
             return Err(ActuationError::Phase);
         }
         if self
@@ -399,7 +421,7 @@ impl LogicalEpochs {
         }
         pending.start_preparation(preparation_budget);
         let envelope = pending.auction.envelope("", "");
-        self.routes.send_replace(RoutePublication::Transition {
+        let transition = RoutePublication::Transition {
             epoch,
             revision: envelope.revision,
             local: (envelope.sender, envelope.incarnation),
@@ -410,13 +432,17 @@ impl LogicalEpochs {
                 .map(|row| (row.function.to_owned(), row.identity.generation))
                 .collect(),
             configuration: pending.configuration.clone(),
-        });
+        };
+        if !self.publish(transition) {
+            return Err(ActuationError::Phase);
+        }
         if let Some(mut old) = self.active.take() {
             old.actuation.withdraw();
             self.previous = Some(old.actuation);
         }
+        let pending = self.pending.as_mut().expect("validated pending epoch");
         if let Err(error) = pending.prepare_local(state).await {
-            self.routes.send_replace(RoutePublication::Idle);
+            self.publish(RoutePublication::Idle);
             return Err(error);
         }
         let pending = self.pending.take().expect("activated pending epoch");
@@ -425,8 +451,9 @@ impl LogicalEpochs {
             actuation: pending.actuation,
             configuration: pending.configuration,
         });
-        self.publish_active();
-        Ok(())
+        self.publish_active()
+            .then_some(())
+            .ok_or(ActuationError::Phase)
     }
 
     /// Prepare the staged V1 auction without publishing its route. The legacy
@@ -527,12 +554,11 @@ impl LogicalEpochs {
             actuation: pending.actuation,
             configuration: pending.configuration,
         });
-        self.routes.send_replace(RoutePublication::Legacy(
+        self.publish(RoutePublication::Legacy(
             router,
             configuration,
             Arc::clone(clock),
-        ));
-        true
+        ))
     }
 
     pub(crate) fn readiness(&mut self, session: &str, epoch: i64) -> Option<&mut Readiness> {
@@ -548,8 +574,9 @@ impl LogicalEpochs {
         self.active_for(session, epoch)
             .ok_or(ActuationError::Phase)?
             .finish(state, true)?;
-        self.publish_active();
-        Ok(())
+        self.publish_active()
+            .then_some(())
+            .ok_or(ActuationError::Phase)
     }
 
     fn active_for(&mut self, session: &str, epoch: i64) -> Option<&mut EpochActuation> {
@@ -579,7 +606,7 @@ impl LogicalEpochs {
 
     pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
         self.draining = true;
-        self.routes.send_replace(RoutePublication::Draining);
+        self.publish(RoutePublication::Draining);
         self.last_closed = None;
         if let Some(active) = &mut self.active {
             active.actuation.withdraw();
@@ -615,6 +642,6 @@ impl LogicalEpochs {
     #[cfg(all(feature = "forecasting", offload_profiles))]
     fn reopen_after_release(&self) {
         debug_assert!(!self.draining && self.active.is_none() && self.pending.is_none());
-        self.routes.send_replace(RoutePublication::Idle);
+        self.publish(RoutePublication::Idle);
     }
 }

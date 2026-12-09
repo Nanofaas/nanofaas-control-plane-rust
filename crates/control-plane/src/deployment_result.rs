@@ -57,17 +57,21 @@ pub(crate) enum ImageValidationError {
     RegistryUnavailable(String),
 }
 
-/// Kubernetes only reports the node cache and does not provide its freshness.
+/// A provider observation detached from the runtime client.
 #[cfg(any(
     test,
     all(
         feature = "p2p-membership-preview",
-        feature = "k8s-deployment-provider"
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
     )
 ))]
 #[derive(Debug)]
-pub(crate) struct PartialImageInventory {
+pub(crate) struct ImageInventorySnapshot {
     pub(crate) collected_at: std::time::SystemTime,
+    pub(crate) kind: ImageInventoryKind,
     pub(crate) entries: Vec<NodeImage>,
 }
 
@@ -75,20 +79,93 @@ pub(crate) struct PartialImageInventory {
     test,
     all(
         feature = "p2p-membership-preview",
-        feature = "k8s-deployment-provider"
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+#[derive(Debug)]
+pub(crate) enum ImageInventoryKind {
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    KubernetesNodeStatus,
+    #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+    LocalEngine,
+}
+
+#[cfg(all(
+    unix,
+    any(
+        test,
+        all(
+            feature = "p2p-membership-preview",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+pub(crate) const DOCKER_IMAGE_INVENTORY_BYTES: usize = 300 * 1024;
+
+#[cfg(any(
+    test,
+    all(
+        feature = "p2p-membership-preview",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
     )
 ))]
 #[derive(Debug)]
 pub(crate) struct NodeImage {
     pub(crate) node_id: Option<String>,
     pub(crate) references: Vec<String>,
+    pub(crate) digest: Option<String>,
+    pub(crate) image_id: Option<String>,
+}
+
+#[cfg(all(
+    unix,
+    any(
+        test,
+        all(
+            feature = "p2p-membership-preview",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+impl NodeImage {
+    pub(crate) fn local(
+        references: Vec<String>,
+        digest: Option<String>,
+        image_id: Option<String>,
+    ) -> Result<Self, ImageInventoryError> {
+        if references.is_empty()
+            && digest
+                .as_deref()
+                .is_none_or(crate::java_text::java_is_blank)
+            && image_id
+                .as_deref()
+                .is_none_or(crate::java_text::java_is_blank)
+        {
+            return Err(ImageInventoryError::Backend);
+        }
+        Ok(Self {
+            node_id: None,
+            references,
+            digest,
+            image_id,
+        })
+    }
 }
 
 #[cfg(any(
     test,
     all(
         feature = "p2p-membership-preview",
-        feature = "k8s-deployment-provider"
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
     )
 ))]
 #[derive(Debug)]

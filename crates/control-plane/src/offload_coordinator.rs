@@ -479,127 +479,136 @@ mod tests {
         solver: &LocalReplicaSolver<impl Fn() -> i64>,
         limits: &SolveLimits,
     ) -> EpochCoordinator {
-        let problem = LocalProblem {
-            model: Model::Lsp,
-            memory_capacity_mib: 2,
-            functions: vec![Function {
-                id: "f".into(),
-                load: load.unwrap_or(0.0),
-                demand_seconds: 1.0,
-                utilization: 1.0,
-                memory_mib: 1,
-                alpha: 1.0,
-                delta: 0.9,
-                gamma: 0.1,
-                price: 0.0,
-                fixed_local: 0.0,
-                fixed_offload: 0.0,
-                inbound: 0.0,
-            }],
-        };
-        let epoch = AuctionEpoch {
-            node: name.into(),
-            incarnation: format!("{name}-run"),
-            epoch: 1,
-            start: 0,
-            end: 100,
-            revision: generation,
-        };
-        let peers = NODES
-            .into_iter()
-            .filter(|peer| *peer != name)
-            .map(|peer| (peer.into(), format!("{peer}-run")))
-            .collect::<BTreeMap<_, _>>();
-        let identities = vec![FunctionVersion {
-            version: "v1".into(),
-            generation,
-        }];
-        let auction = if load.is_some() {
-            let initial = solver.solve(&problem, limits);
-            AuctionState::open(epoch, peers.into(), problem, identities, &initial)
-        } else {
-            AuctionState::open_local_fallback(epoch, peers.into(), problem, identities)
-        }
-        .unwrap();
-        let origin = Instant::now();
-        EpochCoordinator::open(
-            auction,
-            RoundEpoch {
-                epoch: 1,
-                starts_at: 0,
-                ends_at: 100,
-                quantum: 1.0,
-                session: session.map(str::to_owned),
-                max_rounds: 2,
-                deadline: if session.is_some() { i64::MAX } else { 100 },
-            },
-            8,
-            BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
-            SellerPrices::new(0.0, 0.0).unwrap(),
-            session.map(|_| LogicalEpochStart {
-                origin,
-                started: origin,
-                activation_delay: Duration::from_nanos(100),
-                auction_budget: Duration::from_nanos(100),
-            }),
-        )
-        .unwrap()
+        node_on_grid(name, session, load, generation, 1.0, solver, limits)
     }
 
-    fn exchange_two_rounds(
-        nodes: &mut BTreeMap<&str, EpochCoordinator>,
+    fn node_on_grid(
+        name: &str,
+        session: Option<&str>,
+        load: Option<f64>,
+        generation: i64,
+        quantum: f64,
         solver: &LocalReplicaSolver<impl Fn() -> i64>,
         limits: &SolveLimits,
-    ) {
-        for position in [
-            (0, Phase::Hello),
-            (0, Phase::Offers),
-            (0, Phase::Bids),
-            (0, Phase::Grants),
-            (0, Phase::Check),
-            (1, Phase::Offers),
-            (1, Phase::Bids),
-            (1, Phase::Grants),
-            (1, Phase::Check),
-        ] {
-            for sender in NODES {
-                assert_eq!(nodes[sender].position(), position);
-                assert_eq!(
-                    nodes.get_mut(sender).unwrap().advance(true, solver, limits),
-                    Progress::Waiting
-                );
-                for peer in NODES.into_iter().filter(|peer| *peer != sender) {
-                    let bytes = nodes[sender].request(peer).unwrap().unwrap();
-                    let reply = nodes
-                        .get_mut(peer)
-                        .unwrap()
-                        .receive(sender, &bytes, 0, true);
-                    assert_eq!(
-                        reply,
-                        Receipt::Accepted,
-                        "{sender} -> {peer} at {position:?}"
-                    );
-                    assert_eq!(
-                        nodes
-                            .get_mut(peer)
-                            .unwrap()
-                            .receive(sender, &bytes, 0, true),
-                        reply
-                    );
-                    assert!(!nodes.get_mut(sender).unwrap().acknowledge(
-                        peer,
-                        (99, position.1),
-                        &reply.wire()
-                    ));
-                    assert!(nodes.get_mut(sender).unwrap().acknowledge(
-                        peer,
-                        position,
-                        &reply.wire()
-                    ));
-                    assert!(nodes[sender].request(peer).unwrap().is_none());
-                }
+    ) -> EpochCoordinator {
+        let neighbors = NODES
+            .into_iter()
+            .filter(|peer| *peer != name)
+            .collect::<Vec<_>>();
+        TestNode {
+            name,
+            session,
+            load,
+            generation,
+            quantum,
+            neighbors: &neighbors,
+            rounds: 2,
+        }
+        .open(solver, limits)
+    }
+
+    struct TestNode<'a> {
+        name: &'a str,
+        session: Option<&'a str>,
+        load: Option<f64>,
+        generation: i64,
+        quantum: f64,
+        neighbors: &'a [&'a str],
+        rounds: i32,
+    }
+
+    impl TestNode<'_> {
+        fn open(
+            self,
+            solver: &LocalReplicaSolver<impl Fn() -> i64>,
+            limits: &SolveLimits,
+        ) -> EpochCoordinator {
+            let Self {
+                name,
+                session,
+                load,
+                generation,
+                quantum,
+                neighbors,
+                rounds,
+            } = self;
+            let problem = LocalProblem {
+                model: Model::Lsp,
+                memory_capacity_mib: 2,
+                functions: vec![Function {
+                    id: "f".into(),
+                    load: load.unwrap_or(0.0) / quantum,
+                    demand_seconds: quantum,
+                    utilization: 1.0,
+                    memory_mib: 1,
+                    alpha: 1.0,
+                    delta: 0.9,
+                    gamma: 0.1,
+                    price: 0.0,
+                    fixed_local: 0.0,
+                    fixed_offload: 0.0,
+                    inbound: 0.0,
+                }],
+            };
+            let epoch = AuctionEpoch {
+                node: name.into(),
+                incarnation: format!("{name}-run"),
+                epoch: 1,
+                start: 0,
+                end: 100,
+                revision: generation,
+            };
+            let peers = neighbors
+                .iter()
+                .map(|&peer| (peer.into(), format!("{peer}-run")))
+                .collect::<BTreeMap<_, _>>();
+            let identities = vec![FunctionVersion {
+                version: "v1".into(),
+                generation,
+            }];
+            let auction = if load.is_some() {
+                let initial = solver.solve(&problem, limits);
+                AuctionState::open(epoch, peers.into(), problem, identities, &initial)
+            } else {
+                AuctionState::open_local_fallback(epoch, peers.into(), problem, identities)
             }
-            let outcome = if position == (1, Phase::Check) {
+            .unwrap();
+            let origin = Instant::now();
+            EpochCoordinator::open(
+                auction,
+                RoundEpoch {
+                    epoch: 1,
+                    starts_at: 0,
+                    ends_at: 100,
+                    quantum,
+                    session: session.map(str::to_owned),
+                    max_rounds: rounds,
+                    deadline: if session.is_some() { i64::MAX } else { 100 },
+                },
+                (neighbors.len() * 4).max(8),
+                BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+                SellerPrices::new(0.0, 0.0).unwrap(),
+                session.map(|_| LogicalEpochStart {
+                    origin,
+                    started: origin,
+                    activation_delay: Duration::from_nanos(100),
+                    auction_budget: Duration::from_nanos(100),
+                }),
+            )
+            .unwrap()
+        }
+    }
+
+    fn exchange_rounds(
+        nodes: &mut BTreeMap<&str, EpochCoordinator>,
+        rounds: i32,
+        solver: &LocalReplicaSolver<impl Fn() -> i64>,
+        limits: &SolveLimits,
+    ) -> Vec<usize> {
+        let mut records_per_batch = Vec::new();
+        for position in phases(rounds) {
+            records_per_batch.extend(exchange_phase(nodes, position, solver, limits, true));
+            let outcome = if position == (rounds - 1, Phase::Check) {
                 Progress::Completed
             } else {
                 Progress::Advanced
@@ -607,6 +616,367 @@ mod tests {
             for coordinator in nodes.values_mut() {
                 assert_eq!(coordinator.advance(true, solver, limits), outcome);
             }
+        }
+        records_per_batch
+    }
+
+    fn phases(rounds: i32) -> impl Iterator<Item = (i32, Phase)> {
+        [(0, Phase::Hello)]
+            .into_iter()
+            .chain((0..rounds).flat_map(|round| {
+                [Phase::Offers, Phase::Bids, Phase::Grants, Phase::Check]
+                    .map(|phase| (round, phase))
+            }))
+    }
+
+    fn exchange_phase(
+        nodes: &mut BTreeMap<&str, EpochCoordinator>,
+        position: (i32, Phase),
+        solver: &LocalReplicaSolver<impl Fn() -> i64>,
+        limits: &SolveLimits,
+        deliver: bool,
+    ) -> Vec<usize> {
+        let names = nodes.keys().copied().collect::<Vec<_>>();
+        let mut records = Vec::new();
+        for sender in names {
+            assert_eq!(nodes[sender].position(), position);
+            let peers = nodes[sender].auction().peers().clone();
+            if !peers.is_empty() {
+                assert_eq!(
+                    nodes.get_mut(sender).unwrap().advance(true, solver, limits),
+                    Progress::Waiting
+                );
+            }
+            for peer in peers.keys() {
+                let bytes = nodes[sender].request(peer).unwrap().unwrap();
+                let encoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let count = encoded.get("batch").unwrap_or(&encoded)["messages"]
+                    .as_array()
+                    .unwrap()
+                    .len();
+                records.push(count);
+                if !deliver {
+                    continue;
+                }
+                let receiver = nodes.get_mut(peer.as_str()).unwrap();
+                let reply = receiver.receive(sender, &bytes, 0, true);
+                assert_eq!(
+                    reply,
+                    Receipt::Accepted,
+                    "{sender} -> {peer} at {position:?}"
+                );
+                assert_eq!(receiver.receive(sender, &bytes, 0, true), reply);
+                let sender = nodes.get_mut(sender).unwrap();
+                assert!(!sender.acknowledge(peer, (99, position.1), &reply.wire()));
+                assert!(sender.acknowledge(peer, position, &reply.wire()));
+                assert!(sender.request(peer).unwrap().is_none());
+            }
+        }
+        records
+    }
+
+    #[test]
+    fn offload_fallback_uses_memory_left_after_an_oversized_function() {
+        let problem = LocalProblem {
+            model: Model::Lsp,
+            memory_capacity_mib: 512,
+            functions: [("large", 1024), ("small", 16)]
+                .into_iter()
+                .map(|(id, memory_mib)| Function {
+                    id: id.into(),
+                    load: 0.0,
+                    demand_seconds: 1.0,
+                    utilization: 1.0,
+                    memory_mib,
+                    alpha: 1.0,
+                    delta: 0.9,
+                    gamma: 0.1,
+                    price: 0.0,
+                    fixed_local: 0.0,
+                    fixed_offload: 0.0,
+                    inbound: 0.0,
+                })
+                .collect(),
+        };
+        let identities = problem
+            .functions
+            .iter()
+            .map(|_| FunctionVersion {
+                version: "v1".into(),
+                generation: 1,
+            })
+            .collect();
+        let auction = AuctionState::open_local_fallback(
+            AuctionEpoch {
+                node: "a".into(),
+                incarnation: "a-run".into(),
+                epoch: 1,
+                start: 0,
+                end: 100,
+                revision: 1,
+            },
+            BTreeMap::new().into(),
+            problem,
+            identities,
+        )
+        .unwrap();
+        let owner = EpochCoordinator::open(
+            auction,
+            RoundEpoch {
+                epoch: 1,
+                starts_at: 0,
+                ends_at: 100,
+                quantum: 1.0,
+                session: None,
+                max_rounds: 2,
+                deadline: 100,
+            },
+            8,
+            BidOptions::new(0.01, 0.0, 0.0, false).unwrap(),
+            SellerPrices::new(0.0, 0.0).unwrap(),
+            None,
+        )
+        .unwrap();
+        let mut nodes = BTreeMap::from([("a", owner)]);
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        assert!(exchange_rounds(&mut nodes, 2, &solver, &limits).is_empty());
+        let auction = nodes["a"].auction();
+        assert!(auction.local_fallback());
+        assert_eq!(
+            auction.desired_replicas().collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([("large", 0), ("small", 32)])
+        );
+        assert!(auction.assignments().is_empty());
+    }
+
+    #[test]
+    fn offload_wire_batch_counts_and_physical_grants_hold_across_shared_quanta() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let exchange = |quantum| {
+            let mut nodes = [("a", 7.0), ("b", 0.0), ("c", 0.0)]
+                .into_iter()
+                .map(|(name, load)| {
+                    (
+                        name,
+                        node_on_grid(name, None, Some(load), 1, quantum, &solver, &limits),
+                    )
+                })
+                .collect();
+            let batches = exchange_rounds(&mut nodes, 2, &solver, &limits);
+            let grants = nodes["a"]
+                .auction()
+                .assignments()
+                .iter()
+                .map(|grant| (grant.seller.as_str(), grant.quantity as f64 * quantum))
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(grants, BTreeMap::from([("b", 2.0), ("c", 2.0)]));
+            let replicas = nodes
+                .values()
+                .map(|node| node.auction().desired_replicas().next().unwrap().1)
+                .collect::<Vec<_>>();
+            (batches, replicas)
+        };
+        let coarse = exchange(1.0);
+        assert_eq!(coarse.0.len(), 3 * 2 * (1 + 2 * 4));
+        assert!(coarse.0.contains(&0));
+        assert!(coarse.0.iter().any(|count| *count > 0));
+        for quantum in [0.5, 0.001] {
+            assert_eq!(exchange(quantum), coarse, "{quantum}");
+        }
+    }
+
+    #[test]
+    fn offload_mixed_quanta_cannot_complete_the_hello_barrier() {
+        let tick = std::cell::Cell::new(0);
+        let solver = LocalReplicaSolver::new(|| tick.get());
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let mut nodes: BTreeMap<_, _> = [("a", 1.0), ("b", 0.5), ("c", 0.5)]
+            .into_iter()
+            .map(|(name, quantum)| {
+                (
+                    name,
+                    node_on_grid(name, None, Some(0.0), 1, quantum, &solver, &limits),
+                )
+            })
+            .collect();
+        for sender in NODES {
+            for peer in NODES.into_iter().filter(|peer| *peer != sender) {
+                let bytes = nodes[sender].request(peer).unwrap().unwrap();
+                let reply = nodes
+                    .get_mut(peer)
+                    .unwrap()
+                    .receive(sender, &bytes, 0, true);
+                let matches_grid = sender != "a" && peer != "a";
+                assert_eq!(
+                    reply,
+                    if matches_grid {
+                        Receipt::Accepted
+                    } else {
+                        Receipt::Rejected
+                    },
+                    "{sender} -> {peer}"
+                );
+                assert_eq!(
+                    nodes.get_mut(sender).unwrap().acknowledge(
+                        peer,
+                        (0, Phase::Hello),
+                        &reply.wire()
+                    ),
+                    matches_grid,
+                );
+            }
+        }
+        tick.set(99);
+        for node in nodes.values_mut() {
+            assert_eq!(node.advance(true, &solver, &limits), Progress::Waiting);
+            assert_eq!(node.position(), (0, Phase::Hello));
+        }
+        tick.set(100);
+        for node in nodes.values_mut() {
+            assert_eq!(node.advance(true, &solver, &limits), Progress::Expired);
+            assert!(node.auction().assignments().is_empty());
+            assert!(node.take_readiness(None).is_none());
+        }
+    }
+
+    #[test]
+    fn offload_one_round_finalizes_but_lost_grant_batches_prevent_readiness() {
+        let tick = std::cell::Cell::new(0);
+        let solver = LocalReplicaSolver::new(|| tick.get());
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        let nodes = |rounds| {
+            [("a", 7.0), ("b", 0.0), ("c", 0.0)]
+                .into_iter()
+                .map(|(name, load)| {
+                    let neighbors = NODES
+                        .into_iter()
+                        .filter(|peer| *peer != name)
+                        .collect::<Vec<_>>();
+                    (
+                        name,
+                        TestNode {
+                            name,
+                            session: None,
+                            load: Some(load),
+                            generation: 1,
+                            quantum: 1.0,
+                            neighbors: &neighbors,
+                            rounds,
+                        }
+                        .open(&solver, &limits),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut complete = nodes(1);
+        exchange_rounds(&mut complete, 1, &solver, &limits);
+        for node in complete.values_mut() {
+            assert_eq!(node.auction().status(), RoundStatus::Finalized);
+            assert!(node.take_readiness(Some(121)).is_some());
+        }
+
+        for lost_round in [0, 1] {
+            tick.set(0);
+            let mut stalled = nodes(10);
+            let before_loss = phases(lost_round + 1)
+                .take_while(|position| *position != (lost_round, Phase::Grants));
+            for position in before_loss {
+                exchange_phase(&mut stalled, position, &solver, &limits, true);
+                for node in stalled.values_mut() {
+                    assert_eq!(node.advance(true, &solver, &limits), Progress::Advanced);
+                }
+            }
+            let lost = exchange_phase(
+                &mut stalled,
+                (lost_round, Phase::Grants),
+                &solver,
+                &limits,
+                false,
+            );
+            assert_eq!(lost.len(), 6);
+            if lost_round == 1 {
+                assert!(lost.iter().any(|count| *count > 0));
+            }
+            tick.set(99);
+            for node in stalled.values_mut() {
+                assert_eq!(node.advance(true, &solver, &limits), Progress::Waiting);
+                assert_eq!(node.position(), (lost_round, Phase::Grants));
+            }
+            tick.set(100);
+            for node in stalled.values_mut() {
+                assert_eq!(node.advance(true, &solver, &limits), Progress::Expired);
+                assert_ne!(node.auction().status(), RoundStatus::Finalized);
+                assert!(node.take_readiness(Some(121)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn offload_quiet_nodes_finalize_ten_rounds_on_three_topologies() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let limits = SolveLimits::new(1_000, 10_000, i64::MAX).unwrap();
+        for (topology, directed_links, links) in [
+            (
+                "two triangles",
+                12,
+                [
+                    ["b", "c"].as_slice(),
+                    &["a", "c"],
+                    &["a", "b", "d", "e"],
+                    &["c", "e"],
+                    &["c", "d"],
+                ],
+            ),
+            (
+                "line",
+                8,
+                [&["b"], &["a", "c"], &["b", "d"], &["c", "e"], &["d"]],
+            ),
+            (
+                "complete",
+                20,
+                [
+                    &["b", "c", "d", "e"],
+                    &["a", "c", "d", "e"],
+                    &["a", "b", "d", "e"],
+                    &["a", "b", "c", "e"],
+                    &["a", "b", "c", "d"],
+                ],
+            ),
+        ] {
+            let mut nodes = [("a", 7.0), ("b", 0.0), ("c", 2.0), ("d", 0.0), ("e", 0.0)]
+                .into_iter()
+                .zip(links)
+                .map(|((name, load), neighbors)| {
+                    (
+                        name,
+                        TestNode {
+                            name,
+                            session: None,
+                            load: Some(load),
+                            generation: 1,
+                            quantum: 1.0,
+                            neighbors,
+                            rounds: 10,
+                        }
+                        .open(&solver, &limits),
+                    )
+                })
+                .collect();
+            let records = exchange_rounds(&mut nodes, 10, &solver, &limits);
+            assert_eq!(records.len(), directed_links * 41, "{topology}");
+            assert!(records.contains(&0), "{topology}");
+            for node in nodes.values() {
+                assert_eq!(
+                    node.auction().status(),
+                    RoundStatus::Finalized,
+                    "{topology}"
+                );
+                assert_eq!(node.position(), (9, Phase::Check), "{topology}");
+            }
+            assert!(!nodes["a"].auction().assignments().is_empty(), "{topology}");
         }
     }
 
@@ -623,7 +993,7 @@ mod tests {
                 )
             })
             .collect();
-        exchange_two_rounds(&mut nodes, &solver, &limits);
+        exchange_rounds(&mut nodes, 2, &solver, &limits);
         assert!(nodes["b"].auction().local_fallback());
         assert_eq!(
             nodes["b"].auction().desired_replicas().next(),
@@ -672,7 +1042,7 @@ mod tests {
                     )
                 })
                 .collect();
-            exchange_two_rounds(&mut nodes, &solver, &limits);
+            exchange_rounds(&mut nodes, 2, &solver, &limits);
             assert_eq!(
                 nodes["a"]
                     .auction()
@@ -713,6 +1083,25 @@ mod tests {
                 prepare_local(nodes["a"].auction(), &buyer, &stale, &forecast),
                 Err(RoutingError::InvalidObservation(function)) if function == "f"
             ));
+            let mut observed_zero = BTreeMap::from([(
+                "f",
+                ReplicaObservation {
+                    ready: 0,
+                    generation: 3,
+                },
+            )]);
+            let without_ready =
+                prepare_local(nodes["a"].auction(), &buyer, &observed_zero, &forecast).unwrap();
+            observed_zero.get_mut("f").unwrap().ready = 2;
+            let plan = without_ready.local_plan();
+            assert!(!plan.valid_at(-1));
+            assert!(plan.valid_at(0));
+            assert!(plan.valid_at(99));
+            assert!(!plan.valid_at(100));
+            assert_eq!(plan.functions["f"].ready_replicas, 0);
+            assert_eq!(plan.functions["f"].local_rate, 0.0);
+            assert_eq!(plan.functions["f"].cloud_rate, 7.2);
+
             let observed = BTreeMap::from([(
                 "f",
                 ReplicaObservation {

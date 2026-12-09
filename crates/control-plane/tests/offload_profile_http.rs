@@ -35,14 +35,15 @@ async fn profiles_publish_immutable_revisions_through_the_application_router() {
     use serde_json::Value;
 
     let raw = include_str!("../../../tools/java-oracles/one-shot-service-profiles/profile.json");
-    let hash = format!(
-        "sha256:{}",
-        digest(&SHA256, raw.as_bytes())
+    let hash_body = |body: &[u8]| {
+        let hex: String = digest(&SHA256, body)
             .as_ref()
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
+            .collect();
+        format!("sha256:{hex}")
+    };
+    let hash = hash_body(raw.as_bytes());
     let app = app().await;
     let upload = |revision: &'static str, hash: &str, body: Body| {
         Request::put(PATH)
@@ -58,6 +59,32 @@ async fn profiles_publish_immutable_revisions_through_the_application_router() {
         ("1", hash.as_str(), "changed", StatusCode::BAD_REQUEST),
         ("1", hash.as_str(), raw, StatusCode::OK),
     ] {
+        if revision == "1" && expected == StatusCode::OK {
+            let valid: Value = serde_json::from_str(raw).unwrap();
+            for pointer in [
+                "/schemaVersion",
+                "/functions/0/memoryMiB",
+                "/functions/0/replicas",
+            ] {
+                let mut invalid = valid.clone();
+                let field = invalid.pointer_mut(pointer).unwrap();
+                assert_eq!(*field, 1, "{pointer}");
+                *field = Value::from(1.9);
+                let bytes = serde_json::to_vec(&invalid).unwrap();
+                let hash = hash_body(&bytes);
+                let rejected = app
+                    .clone()
+                    .oneshot(upload("1", &hash, Body::from(bytes)))
+                    .await
+                    .unwrap();
+                assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{pointer}");
+                let error: Value =
+                    serde_json::from_slice(&to_bytes(rejected.into_body(), 8192).await.unwrap())
+                        .unwrap();
+                assert_eq!(error["error"], "INVALID_ONE_SHOT_INPUT", "{pointer}");
+                assert_eq!(error["message"], "invalid service profile", "{pointer}");
+            }
+        }
         let response = app
             .clone()
             .oneshot(upload(revision, content_hash, Body::from(body)))

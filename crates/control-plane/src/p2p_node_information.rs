@@ -1025,6 +1025,23 @@ mod tests {
     }
 
     #[test]
+    fn decode_preserves_untagged_image_identity_without_digest() {
+        let mut info = valid_snapshot();
+        let entry = &mut info.images.data.as_mut().expect("images").entries[0];
+        entry.references.clear();
+        entry.digest = None;
+        entry.image_id = Some("sha256:abc".to_owned());
+
+        let bytes = serde_json::to_vec(&info).expect("serialize");
+        let decoded = decode(&bytes, "peer-a").expect("untagged image decodes");
+        let inventory = decoded.images.data.expect("images");
+        let entry = &inventory.entries[0];
+        assert!(entry.references.is_empty());
+        assert_eq!(entry.digest, None);
+        assert_eq!(entry.image_id.as_deref(), Some("sha256:abc"));
+    }
+
+    #[test]
     fn decode_rejects_typed_constraint_violations() {
         let mut info = valid_snapshot();
         info.resources

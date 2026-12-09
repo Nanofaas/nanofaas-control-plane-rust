@@ -245,7 +245,7 @@ async fn drain_and_release(State(admin): State<Admin>) -> Response {
         .activation
         .borrow()
         .as_ref()
-        .is_some_and(|ticket| *ticket.request.borrow() && ticket.outcome.borrow().is_none())
+        .is_some_and(ActivationTicket::in_progress)
     {
         return Json(false).into_response();
     }
@@ -388,6 +388,14 @@ async fn prepare(
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
+    if admin
+        .activation
+        .borrow()
+        .as_ref()
+        .is_some_and(ActivationTicket::in_progress)
+    {
+        return conflict();
+    }
     let Some(local) = (admin.active_endpoint)() else {
         return conflict();
     };
@@ -497,6 +505,7 @@ async fn status(State(admin): State<Admin>) -> Response {
     let router = local
         .as_ref()
         .and_then(|contact| admin.routes.active_router((node, &contact.incarnation)));
+    let catalog_generations = admin.state.offload_catalog_generations();
     let configuration = admin.state.offload_inputs().snapshot();
     let revision = configuration
         .as_ref()
@@ -504,6 +513,14 @@ async fn status(State(admin): State<Admin>) -> Response {
     let settings = configuration.as_ref().map(|snapshot| &snapshot.settings);
     let active_plan = router
         .as_ref()
+        .filter(|router| {
+            router.plan().functions.iter().all(|(name, function)| {
+                catalog_generations
+                    .get(name)
+                    .and_then(|generation| i64::try_from(*generation).ok())
+                    == Some(function.generation)
+            })
+        })
         .map(|router| Plan::new(router.plan(), router.local_fallback()))
         .transpose();
     let Ok(active_plan) = active_plan else {
@@ -519,7 +536,7 @@ async fn status(State(admin): State<Admin>) -> Response {
         state: administration.state,
         busy: administration.busy,
         clock_healthy: admin.clock.healthy(jiff::Timestamp::now),
-        catalog_generations: admin.state.offload_catalog_generations(),
+        catalog_generations,
         peer_endpoints: members
             .iter()
             .filter_map(|(id, contact)| Endpoint::advertised(id, contact))
@@ -568,12 +585,21 @@ async fn replace(State(admin): State<Admin>, request: Request) -> Response {
         Ok(Err(_)) => return invalid("invalid one-shot configuration"),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    let permit = if settings.schema_version == 1 && settings.scheduled {
+        let Ok(permit) = admin.preparation.try_acquire_owned() else {
+            return conflict();
+        };
+        Some(permit)
+    } else {
+        None
+    };
     let (reply, result) = oneshot::channel();
     if admin
         .commands
         .send(Command::Configure(Box::new(Configure {
             expected,
             settings,
+            permit,
             reply,
         })))
         .await
@@ -596,7 +622,7 @@ async fn activate(
     let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match super::activate(&admin.activation, &session, epoch).await {
+    match super::activate(&admin.activation, &session, epoch, Some(&admin.preparation)).await {
         Ok(report) => activation_response(&report),
         Err(ActivationFailure::NotStaged) => conflict(),
         Err(ActivationFailure::Failed { at, .. }) => failed("ACTIVATION_FAILED", at),

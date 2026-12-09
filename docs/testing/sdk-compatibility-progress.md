@@ -256,6 +256,62 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
 ```
 
+Both Java process checks accept `--binary-envelope`. This opt-in adds a
+handler-decided 201 response whose output is `AP+A`, whose encoding is
+`base64`, and whose content type is `application/octet-stream`. The check
+requires these fields in the publicly returned and archived envelopes, in
+the original SDK callback and after keyed replay. The ordinary three-case
+check remains available with the same command.
+
+For the Java test-port baseline, use JDK 25 and the original Gradle
+classpath from revision `723b29faa5a41e9880553944f253352cd9172441`.
+Store this Gradle init script in a scratch directory as `classpath.gradle`.
+
+```groovy
+allprojects { project ->
+    if (project.path in [':sdks:java', ':sdks:java-lite']) {
+        project.plugins.withId('java') {
+            project.tasks.register('writePortTestClasspath') {
+                dependsOn project.tasks.named('classes')
+                doLast {
+                    def output = new File(project.providers.gradleProperty('sdkClassPathDir').get(),
+                                          "${project.name}.classpath")
+                    output.text = project.sourceSets.main.runtimeClasspath.asPath
+                }
+            }
+        }
+    }
+}
+```
+
+Run the following command in the reference Java checkout with `STAGE`
+set to that scratch directory.
+
+```sh
+./gradlew --no-daemon -PjavaVersion=25 -I "$STAGE/classpath.gradle" \
+  -PsdkClassPathDir="$STAGE" :sdks:java:cleanTest :sdks:java-lite:cleanTest \
+  :sdks:java:test :sdks:java-lite:test \
+  :sdks:java:writePortTestClasspath :sdks:java-lite:writePortTestClasspath
+```
+
+From the Rust checkout use the current core binary as `SERVER_BINARY`.
+
+```sh
+for sdk in java java-lite; do
+  case "$sdk" in
+    java) fixture=tools/java-oracles/sdk-java-spring/JavaSpringSdkFunction.java
+          probe=scripts/check_sdk_java_spring_local.py ;;
+    java-lite) fixture=tools/java-oracles/sdk-java-lite/JavaLiteSdkFunction.java
+               probe=scripts/check_sdk_java_lite_local.py ;;
+  esac
+  classpath=$(cat "$STAGE/$sdk.classpath")
+  mkdir -p "$STAGE/$sdk"
+  javac -proc:none -encoding UTF-8 -cp "$classpath" -d "$STAGE/$sdk" "$fixture"
+  python3 -B "$probe" --binary-envelope --server-binary "$SERVER_BINARY" \
+    --java "$(command -v java)" --classpath "$STAGE/$sdk:$classpath"
+done
+```
+
 ## Keyed retry workload with the original Python SDK
 
 The core release built from `376b534` ran with the original SDK at

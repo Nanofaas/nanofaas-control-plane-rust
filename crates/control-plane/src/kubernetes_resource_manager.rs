@@ -7,12 +7,16 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
+use crate::container_env::{HANDLER_TIMEOUT_ENV, TIMEOUT_ENV};
 #[cfg(any(test, feature = "p2p-membership-preview"))]
-use crate::deployment_result::{ImageInventoryError, NodeImage, PartialImageInventory};
+use crate::deployment_result::{
+    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, NodeImage,
+};
 use crate::deployment_result::{ImageValidationError, ReplicaStatus};
 use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
-    BuildError, KubernetesResourceBuilder, hpa_owns_scaling, is_headless, resource_name,
+    BuildError, FUNCTION_CONTAINER_NAME, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
+    resource_name,
 };
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
@@ -234,7 +238,7 @@ impl KubernetesResourceManager {
         &self,
         timeout: Duration,
         max_entries: usize,
-    ) -> Result<PartialImageInventory, ImageInventoryError> {
+    ) -> Result<ImageInventorySnapshot, ImageInventoryError> {
         use k8s_openapi::api::core::v1::Node;
         use kube::api::ListParams;
         use std::{collections::HashSet, time::SystemTime};
@@ -268,6 +272,8 @@ impl KubernetesResourceManager {
                             entries.push(NodeImage {
                                 node_id: node.metadata.name.clone(),
                                 references,
+                                digest: None,
+                                image_id: None,
                             });
                         }
                     }
@@ -277,7 +283,8 @@ impl KubernetesResourceManager {
                     .continue_
                     .filter(|token| !java_is_blank(token))
                 else {
-                    return Ok(PartialImageInventory {
+                    return Ok(ImageInventorySnapshot {
+                        kind: ImageInventoryKind::KubernetesNodeStatus,
                         collected_at: SystemTime::now(),
                         entries,
                     });
@@ -416,7 +423,28 @@ impl KubernetesResourceManager {
         let existing_service = service_api.get_opt(&service_name).await?;
         let hpa_managed = hpa_owns_scaling(spec.scaling_config.as_ref());
 
-        if existing_deployment.is_none() {
+        if let Some(deployment) = existing_deployment {
+            self.reconcile_timeout(
+                &deployment_api,
+                &deployment_name,
+                &deployment,
+                builder,
+                spec,
+            )
+            .await?;
+            if !hpa_managed {
+                let current = deployment
+                    .spec
+                    .ok_or(ResourceOperationError::InvalidResource(
+                        "Deployment.spec missing",
+                    ))?
+                    .replicas;
+                if current != Some(desired_replicas) {
+                    self.scale_deployment(&deployment_name, desired_replicas)
+                        .await?;
+                }
+            }
+        } else {
             let mut deployment = builder.deployment(spec)?;
             if !hpa_managed && let Some(deployment_spec) = deployment.spec.as_mut() {
                 deployment_spec.replicas = Some(desired_replicas);
@@ -424,18 +452,6 @@ impl KubernetesResourceManager {
             deployment_api
                 .create(&PostParams::default(), &deployment)
                 .await?;
-        } else if !hpa_managed {
-            let current = existing_deployment
-                .as_ref()
-                .and_then(|deployment| deployment.spec.as_ref())
-                .ok_or(ResourceOperationError::InvalidResource(
-                    "Deployment.spec missing",
-                ))?
-                .replicas;
-            if current != Some(desired_replicas) {
-                self.scale_deployment(&deployment_name, desired_replicas)
-                    .await?;
-            }
         }
 
         if existing_service
@@ -464,6 +480,56 @@ impl KubernetesResourceManager {
                 .await?;
         }
 
+        Ok(())
+    }
+
+    async fn reconcile_timeout(
+        &self,
+        api: &Api<Deployment>,
+        name: &str,
+        deployment: &Deployment,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+    ) -> Result<(), ResourceOperationError> {
+        let Some(container) = deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.template.spec.as_ref())
+            .and_then(|pod| {
+                pod.containers
+                    .iter()
+                    .find(|c| c.name == FUNCTION_CONTAINER_NAME)
+            })
+        else {
+            return Ok(());
+        };
+
+        // A failed live PATCH may leave these catalog-owned values stale after
+        // restart. Merge by name to preserve sidecars and other environment entries.
+        let live = container.env.as_deref().unwrap_or_default();
+        let updates: Vec<_> = builder
+            .environment(spec)
+            .into_iter()
+            .filter(|env| matches!(env.name.as_str(), TIMEOUT_ENV | HANDLER_TIMEOUT_ENV))
+            .filter(|desired| !live.contains(desired))
+            .map(|env| json!({"name": env.name, "value": env.value, "valueFrom": null}))
+            .collect();
+        if updates.is_empty() {
+            return Ok(());
+        }
+
+        let version = deployment.metadata.resource_version.as_deref().ok_or(
+            ResourceOperationError::InvalidResource("Deployment resourceVersion missing"),
+        )?;
+        let patch = json!({
+            "metadata": {"resourceVersion": version},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": FUNCTION_CONTAINER_NAME,
+                "env": updates,
+            }]}}},
+        });
+        api.patch(name, &PatchParams::default(), &Patch::Strategic(patch))
+            .await?;
         Ok(())
     }
 

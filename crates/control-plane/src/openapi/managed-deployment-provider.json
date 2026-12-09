@@ -51,7 +51,7 @@
             }
           },
           "500": {
-            "description": "The deployment provider could not complete the request",
+            "description": "The deployment provider could not complete the replica status read or the total five-second read deadline elapsed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -122,7 +122,7 @@
             }
           },
           "409": {
-            "description": "Function application or removal is pending",
+            "description": "Function application or removal is pending, or a one-shot lease owns replica control (REPLICA_CONTROL_OWNED).",
             "content": {
               "application/json": {
                 "schema": {
@@ -219,6 +219,9 @@
         "description": "Registers EXTERNAL, LOCAL or a managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
         "responses": {
           "501": null,
+          "503": {
+            "description": "The catalog or registry cannot accept the operation, a configured provider is unavailable during its registration probe (SERVICE_UNAVAILABLE), or the configured provider reported an image registry failure (IMAGE_REGISTRY_UNAVAILABLE)."
+          },
           "500": {
             "description": "The deployment provider could not provision the function",
             "content": {

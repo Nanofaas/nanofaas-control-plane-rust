@@ -299,6 +299,9 @@ La [ricetta P2P](recipes/p2p-discovery.yaml) aggiunge la discovery al core.
 Per avviare la membership, imposta `--nanofaas.p2p.enabled=true` e
 `--nanofaas.p2p.external-host=<host>`. Per abilitare anche le operazioni
 amministrative, imposta `--nanofaas.p2p.admin.enabled=true`.
+Con la feature Cargo `p2p-discovery`, le integrazioni Rust ottengono
+il client applicativo da `AppState::peer_messaging()` dopo l’avvio.
+[Messaggistica P2P](docs/testing/java-test-port/p2p-wire-transport.md#parità-dellapi-applicativa)
 
 `recipe convert` importa nome e selezione esatta dei moduli da una ricetta
 Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file

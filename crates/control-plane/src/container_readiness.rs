@@ -310,10 +310,21 @@ mod tests {
             "incarnation": "process-1"
         });
         runtime.push("GET", path, Reply::Json(200, idle.clone()));
+        let base = format!("http://{}", runtime.addr);
+        let probe = ReadinessProbe::new().unwrap();
+        assert_eq!(
+            probe.idle_incarnation(&base).await.as_deref(),
+            Some("process-1")
+        );
         for (field, value) in [
             ("activeHandlers", json!(1)),
             ("schemaVersion", json!(1.0)),
+            ("schemaVersion", json!(1.9)),
+            ("maxConcurrentHandlers", json!(1.9)),
+            ("activeHandlers", json!(0.9)),
+            ("activeHandlers", json!("0")),
             ("physicalReleaseProof", json!("true")),
+            ("incarnation", json!(123)),
             ("incarnation", json!(" ")),
             ("incarnation", json!("😀".repeat(129))),
             ("extra", json!("x".repeat(64 * 1024))),
@@ -321,15 +332,7 @@ mod tests {
             let mut invalid = idle.clone();
             invalid[field] = value;
             runtime.push("GET", path, Reply::Json(200, invalid));
-        }
-        let base = format!("http://{}", runtime.addr);
-        let probe = ReadinessProbe::new().unwrap();
-        assert_eq!(
-            probe.idle_incarnation(&base).await.as_deref(),
-            Some("process-1")
-        );
-        for _ in 0..6 {
-            assert_eq!(probe.idle_incarnation(&base).await, None);
+            assert_eq!(probe.idle_incarnation(&base).await, None, "field {field}");
         }
         runtime.shutdown().await;
     }

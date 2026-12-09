@@ -7,9 +7,11 @@
 #![allow(dead_code)]
 
 use std::collections::HashSet;
+use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
@@ -27,7 +29,33 @@ pub fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 pub struct ServerProcess {
-    child: Option<Child>,
+    child: Option<CapturedChild>,
+}
+
+struct CapturedChild {
+    process: Child,
+    stdout: JoinHandle<io::Result<Vec<u8>>>,
+    stderr: JoinHandle<io::Result<Vec<u8>>>,
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+impl CapturedChild {
+    fn collect(self, status: ExitStatus) -> io::Result<Output> {
+        let stdout = self.stdout.join();
+        let stderr = self.stderr.join();
+        Ok(Output {
+            status,
+            stdout: stdout.map_err(|_| io::Error::other("stdout reader panicked"))??,
+            stderr: stderr.map_err(|_| io::Error::other("stderr reader panicked"))??,
+        })
+    }
 }
 
 impl ServerProcess {
@@ -44,13 +72,21 @@ impl ServerProcess {
         for (key, value) in envs {
             command.env(key, value);
         }
+        let mut process = command.spawn().expect("spawn server process");
+        // A server can generate more than a pipe buffer before the test stops it.
+        let stdout = drain(process.stdout.take().expect("piped stdout"));
+        let stderr = drain(process.stderr.take().expect("piped stderr"));
         Self {
-            child: Some(command.spawn().expect("spawn server process")),
+            child: Some(CapturedChild {
+                process,
+                stdout,
+                stderr,
+            }),
         }
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().expect("child is running").id()
+        self.child.as_ref().expect("child is running").process.id()
     }
 
     pub fn sigterm(&self) {
@@ -67,15 +103,16 @@ impl ServerProcess {
         let deadline = Instant::now() + limit;
         loop {
             let child = self.child.as_mut().expect("child is running");
-            match child.try_wait().expect("poll child") {
-                Some(_) => {
+            match child.process.try_wait().expect("poll child") {
+                Some(status) => {
                     let child = self.child.take().expect("child is running");
-                    return child.wait_with_output().expect("collect process output");
+                    return child.collect(status).expect("collect process output");
                 }
                 None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let child = self.child.take().expect("child is running");
-                    let output = child.wait_with_output().expect("collect process output");
+                    let mut child = self.child.take().expect("child is running");
+                    let _ = child.process.kill();
+                    let status = child.process.wait().expect("reap timed out child");
+                    let output = child.collect(status).expect("collect process output");
                     panic!(
                         "server process did not exit in time; stdout={}, stderr={}",
                         String::from_utf8_lossy(&output.stdout),
@@ -91,22 +128,21 @@ impl ServerProcess {
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            if std::thread::panicking() {
+            let _ = child.process.kill();
+            if let Ok(status) = child.process.wait()
+                && let Ok(output) = child.collect(status)
+                && thread::panicking()
+            {
                 // Preserve startup failures instead of reporting only a readiness timeout.
                 // Diagnostics must not panic again while unwinding the failed test.
-                if let Ok(output) = child.wait_with_output() {
-                    use std::io::Write;
-                    let stderr = &output.stderr[..output.stderr.len().min(4096)];
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "server process during failed test: status={}, stderr={}",
-                        output.status,
-                        String::from_utf8_lossy(stderr)
-                    );
-                }
-            } else {
-                let _ = child.wait();
+                use std::io::Write;
+                let stderr = &output.stderr[..output.stderr.len().min(4096)];
+                let _ = writeln!(
+                    io::stderr(),
+                    "server process during failed test: status={}, stderr={}",
+                    output.status,
+                    String::from_utf8_lossy(stderr)
+                );
             }
         }
     }
@@ -149,6 +185,24 @@ pub fn volatile_args(api: SocketAddr, management: SocketAddr) -> Vec<String> {
         "--management-listen".to_string(),
         management.to_string(),
     ]
+}
+
+/// A provider compiled into these binaries is only probed at startup.
+pub fn volatile_args_with_container_version_probe(
+    api: SocketAddr,
+    management: SocketAddr,
+) -> Vec<String> {
+    let args = volatile_args(api, management);
+    #[cfg(feature = "container-deployment-provider")]
+    let args = {
+        let mut args = args;
+        args.push(format!(
+            "--nanofaas.container-local.runtime-adapter={}",
+            super::CONTAINER_VERSION_PROBE
+        ));
+        args
+    };
+    args
 }
 
 /// Persistent mode with an explicit catalog path. The default path is never

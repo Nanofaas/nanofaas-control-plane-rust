@@ -846,6 +846,111 @@ async fn run_gauge_scenario(profile: MetricsProfile) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timeout_retires_connections_stalled_before_headers_or_during_body() {
+    const FUNCTION_TIMEOUT_MS: i32 = 500;
+    const TEST_LIMIT: Duration = Duration::from_secs(3);
+
+    for status in [None, Some(200), Some(500)] {
+        let (stalled, mut observation) = watch::channel(false);
+        let fixture = Fixture::start(Mode::StallResponse { status, stalled }).await;
+        let server = TestServer::start(pool_config(MetricsProfile::Basic, 1, 2)).await;
+        let registered = register_external(
+            &server,
+            "slow",
+            &fixture.url("/invoke"),
+            FUNCTION_TIMEOUT_MS,
+            1,
+        )
+        .await;
+        assert_eq!(registered.status, 201, "{}", registered.text());
+
+        let call = spawn_invoke(server.api_addr, "slow".into(), br#"{"input":1}"#.to_vec());
+        tokio::time::timeout(TEST_LIMIT, observation.wait_for(|stalled| *stalled))
+            .await
+            .expect("backend must reach the configured stall")
+            .expect("backend fixture must still be running");
+        let answer = tokio::time::timeout(TEST_LIMIT, call)
+            .await
+            .expect("the function timeout must end the invocation")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.status, 504, "upstream {status:?}: {}", answer.text());
+        let reply = answer.json();
+        assert_eq!(reply["statusCode"], 504, "upstream {status:?}");
+        assert_eq!(
+            reply["error"]["code"], "EXTERNAL_TIMEOUT",
+            "upstream {status:?}"
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            format!("External request timed out after {FUNCTION_TIMEOUT_MS}ms"),
+            "upstream {status:?}"
+        );
+
+        assert!(
+            wait_for(TEST_LIMIT, || fixture.peer_disconnects() == 1).await,
+            "upstream {status:?}"
+        );
+        assert_eq!(fixture.paths(), ["/invoke"], "upstream {status:?}");
+        assert!(wait_pool_gauges(&server, [1.0, 0.0, 0.0, 0.0, 0.0], TEST_LIMIT).await);
+        assert!(
+            server
+                .state
+                .invocation_snapshot()
+                .concurrency_by_generation
+                .is_empty()
+        );
+
+        server.shutdown().await;
+        fixture.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drained_chunked_error_returns_its_socket_to_the_pending_dispatch() {
+    let (release, gate) = watch::channel(false);
+    let _release = ReleaseWatch::new(release.clone());
+    let fixture = Fixture::start(Mode::ChunkedError(gate)).await;
+    let server = TestServer::start(pool_config(MetricsProfile::Basic, 1, 2)).await;
+    for (name, path) in [("failure", "/error"), ("success", "/after-error")] {
+        let response = register_external(&server, name, &fixture.url(path), 10_000, 1).await;
+        assert_eq!(response.status, 201, "{}", response.text());
+    }
+
+    let failed = spawn_invoke(
+        server.api_addr,
+        "failure".into(),
+        br#"{"input":1}"#.to_vec(),
+    );
+    assert!(wait_paths(&fixture, 1, Duration::from_secs(2)).await);
+    let pending = spawn_invoke(
+        server.api_addr,
+        "success".into(),
+        br#"{"input":2}"#.to_vec(),
+    );
+    assert!(wait_pool_gauges(&server, [1.0, 1.0, 1.0, 0.0, 1.0], Duration::from_secs(2)).await);
+    assert_eq!(fixture.paths(), ["/error"]);
+    assert!(!failed.is_finished());
+    assert!(!pending.is_finished());
+
+    release.send(true).unwrap();
+    let failed = failed.await.unwrap().unwrap();
+    assert_eq!(failed.status, 502, "{}", failed.text());
+    assert_eq!(failed.json()["error"]["code"], "EXTERNAL_ERROR");
+    let succeeded = pending.await.unwrap().unwrap();
+    assert_eq!(succeeded.status, 200, "{}", succeeded.text());
+    assert_eq!(succeeded.json()["output"], "b2s=");
+    assert_eq!(succeeded.json()["encoding"], "base64");
+    assert_eq!(fixture.connection_paths(), [vec!["/error", "/after-error"]]);
+    assert!(wait_pool_gauges(&server, [1.0, 1.0, 0.0, 1.0, 0.0], Duration::from_secs(2)).await);
+    assert_eq!(fixture.eofs(), 0);
+
+    server.shutdown().await;
+    assert!(wait_eofs(&fixture, 1, Duration::from_secs(2)).await);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pool_aggregate_gauges_cover_lifecycle_in_both_profiles() {
     for profile in [MetricsProfile::Basic, MetricsProfile::Soak] {
         run_gauge_scenario(profile).await;

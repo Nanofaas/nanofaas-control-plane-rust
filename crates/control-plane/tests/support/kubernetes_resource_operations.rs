@@ -117,16 +117,34 @@ async fn image_validation_does_not_consume_a_replacement_pod_status() {
     let mut running = created;
     running["status"] = json!({"phase":"Running"});
     let manager = manager(fixture.addr);
-    let builder = builder();
+    let builder = KubernetesResourceBuilder::new(None, Some("IfNotPresent"));
     let function = spec(ScalingStrategy::Internal, 1, 3);
 
     fixture.push("GET", VALIDATION_POD, Reply::Json(200, running.clone()));
+    fixture.push("DELETE", VALIDATION_POD, Reply::Json(200, running.clone()));
     assert!(
         manager
             .validate_image(&builder, &function, NAMESPACE)
             .await
             .is_ok()
     );
+    let requests = fixture.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| (request.method.as_str(), request.path()))
+            .collect::<Vec<_>>(),
+        [
+            ("POST", PODS),
+            ("GET", VALIDATION_POD),
+            ("DELETE", VALIDATION_POD)
+        ]
+    );
+    assert_eq!(
+        requests[0].json()["spec"]["containers"][0]["imagePullPolicy"],
+        "IfNotPresent"
+    );
+    assert_eq!(requests[2].json()["preconditions"]["uid"], "original");
     running["metadata"]["uid"] = json!("replacement");
     fixture.push(
         "POST",
@@ -145,6 +163,79 @@ async fn image_validation_does_not_consume_a_replacement_pod_status() {
         fixture.requests()[5].json()["preconditions"]["uid"],
         "original"
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn image_validation_distinguishes_auth_invalid_names_and_never_pull() {
+    let fixture = Fixture::start().await;
+    let pod = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"imgval-echo","uid":"original"}
+    });
+    let manager = manager(fixture.addr);
+    let function = spec(ScalingStrategy::Internal, 1, 3);
+    let cases = [
+        (
+            "ImagePullBackOff",
+            "pull access denied",
+            "IfNotPresent",
+            ImageValidationError::AuthRequired,
+        ),
+        (
+            "InvalidImageName",
+            "invalid image reference",
+            "IfNotPresent",
+            ImageValidationError::NotFound,
+        ),
+        (
+            "ErrImageNeverPull",
+            "image is not present",
+            "Never",
+            ImageValidationError::NotFound,
+        ),
+    ];
+    for (reason, message, policy, expected) in &cases {
+        fixture.push("POST", PODS, Reply::Json(201, pod.clone()));
+        let mut waiting = pod.clone();
+        waiting["status"] = json!({
+            "containerStatuses":[{
+                "name":"validate", "image":"nanofaas/echo:1", "imageID":"",
+                "ready":false, "restartCount":0,
+                "state":{"waiting":{"reason":reason,"message":message}}
+            }]
+        });
+        fixture.push("GET", VALIDATION_POD, Reply::Json(200, waiting));
+        fixture.push("DELETE", VALIDATION_POD, Reply::Status(200));
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.validate_image(
+                &KubernetesResourceBuilder::new(None, Some(policy)),
+                &function,
+                NAMESPACE,
+            ),
+        )
+        .await
+        .expect("recognized pull errors should terminate promptly")
+        .expect_err(reason);
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(expected),
+            "{reason} returned {error:?}, expected {expected:?}"
+        );
+    }
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 9);
+    for (requests, (_, _, policy, _)) in requests.chunks_exact(3).zip(cases) {
+        assert_eq!(
+            requests[0].json()["spec"]["containers"][0]["imagePullPolicy"],
+            policy
+        );
+        assert_eq!(
+            (requests[2].method.as_str(), requests[2].path()),
+            ("DELETE", VALIDATION_POD)
+        );
+        assert_eq!(requests[2].json()["preconditions"]["uid"], "original");
+    }
     fixture.shutdown().await;
 }
 
@@ -492,6 +583,84 @@ async fn provision_patches_existing_resources_with_merge_patch() {
             .all(|request| request.method != "POST" && request.method != "DELETE"),
         "{requests:#?}"
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_provision_and_failed_service_recreation_preserve_the_existing_deployment() {
+    let fixture = Fixture::start().await;
+    let spec = spec(ScalingStrategy::Internal, 1, 10);
+    let mut deployment = deployment_for(&spec);
+    deployment.metadata.uid = Some("deployment-owned".into());
+    let mut service = service_for(&spec);
+    service.metadata.uid = Some("service-owned".into());
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Status(404));
+    fixture.push(
+        "POST",
+        DEPLOYMENT_COLLECTION,
+        Reply::Json(201, as_json(&deployment)),
+    );
+    for method in ["GET", "PATCH"] {
+        fixture.set_method_reply(
+            method,
+            DEPLOYMENT_PATH,
+            Reply::Json(200, as_json(&deployment)),
+        );
+    }
+    fixture.push("GET", SERVICE_PATH, Reply::Status(404));
+    fixture.push(
+        "POST",
+        SERVICE_COLLECTION,
+        Reply::Json(201, as_json(&service)),
+    );
+    fixture.push("GET", SERVICE_PATH, Reply::Json(200, as_json(&service)));
+    fixture.push("PATCH", SERVICE_PATH, Reply::Json(200, as_json(&service)));
+    fixture.set_method_reply("DELETE", HPA_PATH, Reply::Status(404));
+    // The third provision discovers that the Service was removed externally.
+    fixture.push("GET", SERVICE_PATH, Reply::Status(404));
+    fixture.push("POST", SERVICE_COLLECTION, Reply::Status(422));
+
+    let manager = manager(fixture.addr);
+    manager
+        .provision(&builder(), &spec)
+        .await
+        .expect("first provision creates the pair");
+    manager
+        .provision(&builder(), &spec)
+        .await
+        .expect("repeat patches the same pair");
+    let error = manager
+        .provision(&builder(), &spec)
+        .await
+        .expect_err("recreating the Service fails");
+    expect_api_error(&error, 422, "Unknown");
+
+    let requests = fixture.requests();
+    assert_requests(
+        &requests,
+        &[
+            ("GET", DEPLOYMENT_PATH),
+            ("POST", DEPLOYMENT_COLLECTION),
+            ("GET", SERVICE_PATH),
+            ("POST", SERVICE_COLLECTION),
+            ("DELETE", HPA_PATH),
+            ("GET", DEPLOYMENT_PATH),
+            ("PATCH", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("PATCH", SERVICE_PATH),
+            ("DELETE", HPA_PATH),
+            ("GET", DEPLOYMENT_PATH),
+            ("PATCH", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("POST", SERVICE_COLLECTION),
+        ],
+    );
+    // Neither successful update nor failed Service creation can replace a
+    // Deployment UID with a second create or a delete in the actual trace.
+    for index in [6, 11] {
+        assert_json_body(&requests[index], &as_json(&deployment_for(&spec)));
+    }
+    assert_json_body(&requests[8], &as_json(&service_for(&spec)));
     fixture.shutdown().await;
 }
 
@@ -973,6 +1142,42 @@ async fn reconcile_leaves_healthy_hpa_resources_unchanged() {
 }
 
 #[tokio::test]
+async fn reconcile_recreates_missing_hpa_without_resizing_existing_deployment() {
+    let fixture = Fixture::start().await;
+    let spec = spec(ScalingStrategy::Hpa, 2, 5);
+    let hpa = as_json(&hpa_for(&spec));
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 4, Some(4), Some(1), Some(1))),
+    );
+    fixture.push(
+        "GET",
+        SERVICE_PATH,
+        Reply::Json(200, service_json(&spec, true)),
+    );
+    fixture.push("GET", HPA_PATH, Reply::Status(404));
+    fixture.push("POST", HPA_COLLECTION, Reply::Json(201, hpa.clone()));
+
+    manager(fixture.addr)
+        .reconcile(&builder(), &spec, 1, &valid_objects())
+        .await
+        .expect("missing HPA is recreated");
+    let requests = fixture.requests();
+    assert_requests(
+        &requests,
+        &[
+            ("GET", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("GET", HPA_PATH),
+            ("POST", HPA_COLLECTION),
+        ],
+    );
+    assert_json_body(&requests[3], &hpa);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn reconcile_leaves_healthy_non_hpa_resources_unchanged() {
     let fixture = Fixture::start().await;
     let spec = spec(ScalingStrategy::Internal, 1, 10);
@@ -1004,6 +1209,67 @@ async fn reconcile_leaves_healthy_non_hpa_resources_unchanged() {
         ],
     );
     no_writes(&requests);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
+    let fixture = Fixture::start().await;
+    let previous = spec(ScalingStrategy::Internal, 1, 10);
+    let persisted = FunctionSpec {
+        timeout_ms: Some(50_000),
+        ..previous.clone()
+    };
+    let mut existing = deployment_json(&previous, 4, Some(3), Some(4), Some(3));
+    existing["metadata"]["resourceVersion"] = json!("42");
+    let containers = existing["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    containers[0]["env"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "ADDED_BY_OPERATOR", "value": "keep"}));
+    containers.insert(0, json!({"name": "sidecar", "image": "sidecar:1"}));
+
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
+    fixture.push(
+        "GET",
+        SERVICE_PATH,
+        Reply::Json(200, service_json(&persisted, true)),
+    );
+    fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Json(200, existing));
+    fixture.push("GET", HPA_PATH, Reply::Status(404));
+
+    manager(fixture.addr)
+        .reconcile(&builder(), &persisted, 4, &valid_objects())
+        .await
+        .unwrap();
+
+    let requests = fixture.requests();
+    assert_requests(
+        &requests,
+        &[
+            ("GET", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("PATCH", DEPLOYMENT_PATH),
+            ("GET", HPA_PATH),
+        ],
+    );
+    assert_eq!(
+        requests[2].content_type.as_deref(),
+        Some("application/strategic-merge-patch+json")
+    );
+    let patch = requests[2].json();
+    assert_eq!(patch["metadata"]["resourceVersion"], "42");
+    let containers = &patch["spec"]["template"]["spec"]["containers"];
+    assert_eq!(containers.as_array().unwrap().len(), 1);
+    assert_eq!(containers[0]["name"], "function");
+    let env = containers[0]["env"].as_array().unwrap();
+    assert_eq!(env.len(), 2);
+    for (variable, name) in env.iter().zip(["TIMEOUT_MS", "NANOFAAS_HANDLER_TIMEOUT"]) {
+        assert_eq!(variable["name"], name);
+        assert_eq!(variable["value"], "50000");
+    }
     fixture.shutdown().await;
 }
 
@@ -1103,61 +1369,69 @@ async fn reconcile_creates_missing_non_hpa_deployment_with_desired_replicas() {
 async fn reconcile_scales_mismatched_non_hpa_deployment() {
     let fixture = Fixture::start().await;
     let spec = spec(ScalingStrategy::Internal, 1, 10);
+    let manager = manager(fixture.addr);
 
-    fixture.push(
-        "GET",
-        DEPLOYMENT_PATH,
-        Reply::Json(200, deployment_json(&spec, 1, Some(3), Some(1), Some(3))),
-    );
-    fixture.push(
-        "GET",
-        SERVICE_PATH,
-        Reply::Json(200, service_json(&spec, true)),
-    );
-    fixture.push(
-        "GET",
-        SCALE_PATH,
-        Reply::Json(200, scale_json(1, Some("42"), true)),
-    );
-    fixture.push(
-        "PUT",
-        SCALE_PATH,
-        Reply::Json(200, scale_json(4, Some("43"), true)),
-    );
-    fixture.push(
-        "GET",
-        DEPLOYMENT_PATH,
-        Reply::Json(200, deployment_json(&spec, 4, Some(4), Some(4), Some(4))),
-    );
-    fixture.push("GET", HPA_PATH, Reply::Status(404));
-
-    manager(fixture.addr)
-        .reconcile(&builder(), &spec, 4, &valid_objects())
-        .await
-        .expect("mismatched non-HPA replicas are scaled");
+    for (current, desired) in [(1, 0), (0, 4)] {
+        fixture.push(
+            "GET",
+            DEPLOYMENT_PATH,
+            Reply::Json(
+                200,
+                deployment_json(&spec, current, Some(3), Some(current), Some(3)),
+            ),
+        );
+        fixture.push(
+            "GET",
+            SERVICE_PATH,
+            Reply::Json(200, service_json(&spec, true)),
+        );
+        fixture.push(
+            "GET",
+            SCALE_PATH,
+            Reply::Json(200, scale_json(current, Some("42"), true)),
+        );
+        fixture.push(
+            "PUT",
+            SCALE_PATH,
+            Reply::Json(200, scale_json(desired, Some("43"), true)),
+        );
+        fixture.push(
+            "GET",
+            DEPLOYMENT_PATH,
+            Reply::Json(
+                200,
+                deployment_json(&spec, desired, Some(4), Some(desired), Some(4)),
+            ),
+        );
+        fixture.push("GET", HPA_PATH, Reply::Status(404));
+        manager
+            .reconcile(&builder(), &spec, desired, &valid_objects())
+            .await
+            .expect("mismatched non-HPA replicas are scaled");
+    }
 
     let requests = fixture.requests();
-    assert_requests(
-        &requests,
-        &[
-            ("GET", DEPLOYMENT_PATH),
-            ("GET", SERVICE_PATH),
-            ("GET", SCALE_PATH),
-            ("PUT", SCALE_PATH),
-            ("GET", DEPLOYMENT_PATH),
-            ("GET", HPA_PATH),
-        ],
-    );
-    let put = &requests[3];
-    assert_eq!(put.content_type.as_deref(), Some("application/json"));
-    let body = put.json();
-    assert_eq!(body["spec"]["replicas"], json!(4));
-    assert!(
-        body["metadata"].get("resourceVersion").is_none(),
-        "resourceVersion must be cleared: {body}"
-    );
-    assert_eq!(body["metadata"]["name"], json!(RESOURCE_NAME));
-    assert_eq!(body["status"]["replicas"], json!(2));
+    let reconcile = [
+        ("GET", DEPLOYMENT_PATH),
+        ("GET", SERVICE_PATH),
+        ("GET", SCALE_PATH),
+        ("PUT", SCALE_PATH),
+        ("GET", DEPLOYMENT_PATH),
+        ("GET", HPA_PATH),
+    ];
+    assert_requests(&requests, &[reconcile, reconcile].concat());
+    for (round, desired) in [0, 4].into_iter().enumerate() {
+        let put = &requests[round * reconcile.len() + 3];
+        assert_eq!(put.content_type.as_deref(), Some("application/json"));
+        let body = put.json();
+        assert_eq!(body["spec"]["replicas"], json!(desired));
+        assert!(
+            body["metadata"].get("resourceVersion").is_none(),
+            "resourceVersion must be cleared: {body}"
+        );
+        assert_eq!(body["metadata"]["name"], json!(RESOURCE_NAME));
+        assert_eq!(body["status"]["replicas"], json!(2));
+    }
     fixture.shutdown().await;
 }
 

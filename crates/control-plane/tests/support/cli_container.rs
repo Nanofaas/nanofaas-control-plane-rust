@@ -110,6 +110,80 @@ impl Drop for FakeCli {
 }
 
 #[tokio::test]
+async fn image_inventory_cli_preserves_untagged_rows_and_rejects_failed_output() {
+    use crate::deployment_result::{DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError};
+    use std::time::Duration;
+
+    let rows = concat!(
+        r#"{"Repository":"<none>","Tag":"<none>","Digest":"<none>","ID":"sha256:abc"}"#,
+        "\n\n",
+        r#"{"Repository":"cache","Tag":"seed","Digest":"sha256:digest","ID":"sha256:def"}"#,
+        "\n"
+    );
+    let fake = FakeCli::new(vec![
+        FakeResponse::status(0, rows, vec![b'x'; 256 * 1024]),
+        FakeResponse::ok(rows),
+        FakeResponse::status(2, rows, "list failed"),
+        FakeResponse::ok(format!("{rows}{{}}")),
+        FakeResponse::ok(vec![b' '; DOCKER_IMAGE_INVENTORY_BYTES + 1]),
+    ]);
+    let runtime = fake.runtime();
+    let budget = Duration::from_secs(3);
+    let inventory = runtime.image_inventory(budget, 2).await.unwrap();
+    assert_eq!(inventory.len(), 2);
+    assert_eq!(inventory[0].image_id.as_deref(), Some("sha256:abc"));
+    assert!(inventory[0].references.is_empty());
+    assert!(inventory[0].digest.is_none());
+    assert_eq!(inventory[1].references, ["cache:seed"]);
+    assert_eq!(inventory[1].digest.as_deref(), Some("sha256:digest"));
+    assert!(matches!(
+        runtime.image_inventory(budget, 1).await,
+        Err(ImageInventoryError::LimitExceeded)
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            runtime.image_inventory(budget, 3).await,
+            Err(ImageInventoryError::Backend)
+        ));
+    }
+    assert!(matches!(
+        runtime.image_inventory(budget, 2).await,
+        Err(ImageInventoryError::LimitExceeded)
+    ));
+    assert_eq!(
+        fake.argv()[0],
+        [
+            "image",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--digests",
+            "--format",
+            "{{json .}}"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn image_inventory_cli_enforces_the_requested_deadline() {
+    use crate::deployment_result::ImageInventoryError;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let fake = FakeCli::new(Vec::new());
+    let sleepy = fake.dir.join("sleepy-docker");
+    fs::write(&sleepy, "#!/bin/sh\nexec /bin/sleep 15\n").unwrap();
+    fs::set_permissions(&sleepy, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = CliContainerRuntime::new(sleepy);
+    let start = Instant::now();
+    assert!(matches!(
+        runtime.image_inventory(Duration::from_millis(100), 2).await,
+        Err(ImageInventoryError::Timeout)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
 async fn cli_acknowledged_create_id_is_available_after_start_failure() {
     let fake = FakeCli::new(vec![
         FakeResponse::ok("created-id\n"),
@@ -262,6 +336,79 @@ fn fixture() -> Value {
         "../../../../tests/fixtures/local-provider/docker-cli.json"
     ))
     .expect("parse the pinned Docker CLI fixture")
+}
+
+#[tokio::test]
+async fn docker_cli_registration_reports_pull_failure_without_creating_containers() {
+    use std::sync::Arc;
+
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    use crate::container_readiness::ReadinessProbe;
+    use crate::docker_lifecycle::DockerLifecycle;
+    use crate::docker_provider::DockerPlacement;
+    use crate::docker_runtime::DockerRuntime;
+
+    let immutable = format!("sha256:{}", "a".repeat(64));
+    for (image, command, status, code) in [
+        ("example/echo:1", "pull", 503, "IMAGE_REGISTRY_UNAVAILABLE"),
+        (immutable.as_str(), "image", 500, "INTERNAL_ERROR"),
+    ] {
+        let fake = FakeCli::new(vec![FakeResponse::status(
+            1,
+            "",
+            "private daemon diagnostic",
+        )]);
+        let provider = DockerLifecycle::new(
+            DockerRuntime::Cli(Arc::new(fake.runtime())),
+            DockerPlacement::Host {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                ports: Default::default(),
+            },
+            None,
+            ReadinessProbe::loopback(8080).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+        let catalog_path = fake.dir.join("functions.json");
+        let state = crate::AppState::new_with_container_provider(
+            crate::Config {
+                catalog_path: catalog_path.clone(),
+                experimental_in_memory: false,
+                ..Default::default()
+            },
+            Arc::new(provider),
+            None,
+        )
+        .await
+        .unwrap();
+        let response = crate::api::router(state.clone()).oneshot(
+            Request::post("/v1/functions").header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({
+                    "name":"echo", "image":image, "executionMode":"DEPLOYMENT",
+                    "resources":{"limits":{"memoryMiB":256}}, "scalingConfig":{"minReplicas":1}
+                }).to_string())).unwrap(),
+        ).await.unwrap();
+        let actual_status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(actual_status, status, "{json}");
+        assert_eq!(json["error"], code);
+        assert!(!String::from_utf8_lossy(&body).contains("private daemon diagnostic"));
+        let args = fake.argv();
+        assert_eq!(args.len(), 1);
+        assert_eq!(args[0][0], command);
+        assert_eq!(args[0].last().unwrap(), image);
+        assert!(state.list_functions().is_empty());
+        assert!(!catalog_path.exists());
+        state.begin_shutdown();
+        state.join_catalog_mutations().await.unwrap();
+        state.join_shutdown().await.unwrap();
+    }
 }
 
 fn case(java_case: &str) -> Value {
@@ -1074,6 +1221,52 @@ async fn strict_memory_requires_a_positive_limit_before_spawn() {
     assert!(
         fake.argv().is_empty(),
         "rejected strict memory never spawns"
+    );
+}
+
+#[tokio::test]
+async fn create_omits_redundant_and_unconfigured_resource_flags() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("container-default\n"),
+        FakeResponse::ok("container-limited\n"),
+    ]);
+    let runtime = fake.runtime();
+    let mut spec = host_spec();
+    runtime
+        .create_container(&spec)
+        .await
+        .expect("unlimited create");
+    spec.resources = Some(
+        serde_json::from_str(r#"{"requests":{"memoryMiB":256},"limits":{"memoryMiB":256}}"#)
+            .expect("matching memory request and limit"),
+    );
+    runtime
+        .create_container(&spec)
+        .await
+        .expect("limited create");
+
+    assert_eq!(
+        fake.argv(),
+        [
+            vec![
+                "create",
+                "--name",
+                "nanofaas-echo-r1",
+                "-p",
+                "127.0.0.1:18080:8080",
+                "img:latest"
+            ],
+            vec![
+                "create",
+                "--name",
+                "nanofaas-echo-r1",
+                "-p",
+                "127.0.0.1:18080:8080",
+                "--memory",
+                "256m",
+                "img:latest"
+            ],
+        ]
     );
 }
 

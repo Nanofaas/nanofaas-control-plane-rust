@@ -430,6 +430,116 @@ mod tests {
     }
 
     #[test]
+    fn rtt_window_uses_even_and_odd_medians_and_evicts_the_oldest_sample() {
+        let mut window = RttWindow::default();
+        assert_eq!(window.median(), None);
+        for sample in [90.0, 10.0, 30.0] {
+            window.record(sample);
+        }
+        assert_eq!(window.median(), Some(30.0));
+        window.record(20.0);
+        assert_eq!(window.median(), Some(25.0));
+        for sample in [40.0, 50.0, 60.0, 70.0, 80.0] {
+            window.record(sample);
+        }
+        assert_eq!(window.median(), Some(50.0));
+        window.record(0.0);
+        assert_eq!(window.median(), Some(40.0));
+        window.record(100.0);
+        assert_eq!(window.median(), Some(50.0));
+    }
+
+    fn candidate(
+        id: &str,
+        measured: Option<f64>,
+        hint: Option<f64>,
+        was_active: bool,
+    ) -> Candidate<'_> {
+        Candidate {
+            id,
+            mode: PeerMode::Auto,
+            measured,
+            hint,
+            was_active,
+        }
+    }
+
+    #[test]
+    fn neighbor_rank_orders_hints_and_breaks_ties_by_id() {
+        let ranked = [
+            candidate("a", Some(30.0), None, false),
+            candidate("b", Some(10.0), None, false),
+            candidate("c", None, Some(20.0), false),
+            candidate("d", None, None, false),
+        ];
+        assert_eq!(
+            select(ranked.into_iter(), settings(Some(2), None)),
+            [
+                Decision::OverMaxNeighbors,
+                Decision::Selected,
+                Decision::Selected,
+                Decision::OverMaxNeighbors
+            ]
+        );
+        for [first, second] in [["b", "a"], ["\u{e000}", "😀"]] {
+            let tied = [first, second].map(|id| candidate(id, Some(10.0), None, false));
+            assert_eq!(
+                select(tied.into_iter(), settings(Some(1), None)),
+                [Decision::OverMaxNeighbors, Decision::Selected]
+            );
+        }
+    }
+
+    #[test]
+    fn zero_auto_slots_keep_forced_peers_only() {
+        let automatic = candidate("a", None, None, false);
+        let forced = Candidate {
+            mode: PeerMode::ForceActive,
+            ..candidate("f", Some(999.0), None, false)
+        };
+        assert_eq!(
+            select([automatic, forced].into_iter(), settings(Some(0), None)),
+            [Decision::OverMaxNeighbors, Decision::Forced]
+        );
+        assert_eq!(
+            select(
+                ["a", "b"]
+                    .map(|id| candidate(id, None, None, false))
+                    .into_iter(),
+                settings(None, None)
+            ),
+            [Decision::Selected, Decision::Selected]
+        );
+    }
+
+    #[test]
+    fn threshold_hysteresis_and_rank_margin_have_distinct_boundaries() {
+        // A 10 ms limit gives an exactly representable boundary of 11 ms.
+        let contenders = [
+            candidate("active", Some(11.0), None, true),
+            candidate("idle", Some(11.0), None, false),
+            candidate("above", Some(11.0_f64.next_up()), None, true),
+        ];
+        assert_eq!(
+            select(contenders.into_iter(), settings(None, Some(10.0))),
+            [Decision::Selected, Decision::Latency, Decision::Latency]
+        );
+        for (holder, challenger, expected) in [
+            (1.05, 0.9, [Decision::Selected, Decision::OverMaxNeighbors]),
+            (30.0, 10.0, [Decision::OverMaxNeighbors, Decision::Selected]),
+        ] {
+            let candidates = [
+                candidate("a", Some(holder), None, true),
+                candidate("b", Some(challenger), None, false),
+            ];
+            assert_eq!(
+                select(candidates.into_iter(), settings(Some(1), None)),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn retired_ping_cannot_meet_the_latency_threshold_for_a_replacement() {
         let mut table = PeerTable::new(settings(Some(1), Some(25.0)), 4).unwrap();
         assert!(table.upsert("node", "old:7946"));
@@ -524,6 +634,37 @@ mod tests {
         assert_eq!(result(&table, "a").decision, Decision::Latency);
         assert_eq!(result(&table, "b").decision, Decision::Selected);
         assert!(!table.upsert("c", "c:7946"));
+    }
+
+    #[test]
+    fn active_address_tracks_policy_replacement_and_removal() {
+        let mut table = PeerTable::new(settings(None, None), 2).unwrap();
+        assert!(table.upsert("a", "old:7946"));
+        assert!(table.upsert("b", "b:7946"));
+        assert_eq!(table.active_address("a").unwrap().0, "old:7946");
+        assert!(table.active_address("missing").is_none());
+        record(&mut table, "a", 30.0);
+        record(&mut table, "b", 10.0);
+        assert!(table.set_settings(settings(Some(1), Some(50.0)), false));
+        assert!(table.active_address("a").is_none());
+        assert_eq!(table.active_address("b").unwrap().0, "b:7946");
+
+        assert!(table.upsert("a", "new:7946"));
+        assert!(
+            table
+                .snapshot()
+                .iter()
+                .all(|peer| peer.address != "old:7946")
+        );
+        assert_eq!(result(&table, "a").address, "new:7946");
+        table.remove("b");
+        assert!(table.active_address("b").is_none());
+        assert!(table.active_address("a").is_none());
+        record(&mut table, "a", 20.0);
+        assert_eq!(table.active_address("a").unwrap().0, "new:7946");
+        table.remove("a");
+        assert!(table.snapshot().is_empty());
+        assert!(table.active_address("a").is_none());
     }
 
     #[test]

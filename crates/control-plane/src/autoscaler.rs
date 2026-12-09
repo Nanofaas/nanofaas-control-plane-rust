@@ -262,6 +262,10 @@ async fn evaluate(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/autoscaler_idle_window.rs"]
+mod idle_window_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -331,6 +335,163 @@ mod tests {
         let grow = recommendation(3, false);
         assert!(!history.should_apply(stalled + Duration::from_secs(29), 2, 2, grow, false));
         assert!(history.should_apply(stalled + Duration::from_secs(30), 2, 2, grow, false));
+    }
+
+    #[test]
+    fn progressive_rollout_holds_the_commanded_target_until_load_actually_drops() {
+        use crate::scaling_decision::ScalingMetrics;
+
+        let scaling = serde_json::from_value(serde_json::json!({
+            "strategy": "INTERNAL",
+            "minReplicas": 1,
+            "maxReplicas": 20,
+            "metrics": [{"type": "queue_depth", "target": "5"}]
+        }))
+        .unwrap();
+        let decision = |ready, queue_depth| {
+            calculate(
+                &scaling,
+                ready,
+                ScalingMetrics {
+                    queue_depth,
+                    ..ScalingMetrics::default()
+                },
+            )
+            .unwrap()
+        };
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        let commanded = 10;
+        for (elapsed, ready, recommendation) in [(0, 2, 4), (61, 3, 6), (122, 4, 8)] {
+            let current = decision(ready, 10.0);
+            assert_eq!(current.desired_replicas, recommendation);
+            assert!(!current.downscale_signal);
+            assert!(!history.should_apply(
+                start + Duration::from_secs(elapsed),
+                commanded,
+                ready,
+                current,
+                false,
+            ));
+        }
+
+        let reduced_load = decision(4, 2.5);
+        assert_eq!(reduced_load.desired_replicas, 2);
+        assert!(reduced_load.downscale_signal);
+        assert!(history.should_apply(
+            start + Duration::from_secs(123),
+            commanded,
+            4,
+            reduced_load,
+            false
+        ));
+    }
+
+    #[test]
+    fn caught_up_rollout_starts_a_fresh_window_if_readiness_regresses() {
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        assert!(!history.rollout_stuck(start, 4, 1));
+        let caught_up = start + ROLLOUT_PROGRESS_WINDOW;
+        assert!(history.rollout_stuck(caught_up, 4, 1));
+        assert!(!history.rollout_stuck(caught_up, 4, 4));
+
+        let regression = caught_up + Duration::from_secs(1);
+        assert!(!history.rollout_stuck(regression, 4, 1));
+        let deadline = regression + ROLLOUT_PROGRESS_WINDOW;
+        assert!(!history.rollout_stuck(deadline - Duration::from_nanos(1), 4, 1));
+        assert!(history.rollout_stuck(deadline, 4, 1));
+    }
+
+    #[test]
+    fn changing_commanded_target_restarts_the_rollout_window_without_readiness_progress() {
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        let reconcile = recommendation(2, false);
+        assert!(!history.should_apply(start, 4, 1, reconcile, false));
+        let changed = start + ROLLOUT_PROGRESS_WINDOW;
+        assert!(history.should_apply(changed, 4, 1, reconcile, false));
+        assert!(!history.should_apply(changed, 5, 1, reconcile, false));
+        let deadline = changed + ROLLOUT_PROGRESS_WINDOW;
+        assert!(!history.should_apply(deadline - Duration::from_nanos(1), 5, 1, reconcile, false));
+        assert!(history.should_apply(deadline, 5, 1, reconcile, false));
+    }
+
+    #[tokio::test]
+    async fn autoscaler_removes_rollout_history_and_cooldowns_before_name_reuse() {
+        use crate::catalog::CatalogEntry;
+
+        let state = AppState::new(crate::Config {
+            experimental_in_memory: true,
+            ..crate::Config::default()
+        })
+        .await
+        .unwrap();
+        let entry = CatalogEntry::new(
+            serde_json::from_value(serde_json::json!({
+                "name": "echo", "image": "unused", "executionMode": "DEPLOYMENT",
+                "scalingConfig": {"strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 5}
+            }))
+            .unwrap(),
+            None,
+        );
+        let register = || {
+            state.with_registry(|registry| {
+                registry
+                    .register_entry(entry.clone(), 1, 64 * 1024)
+                    .unwrap();
+                registry.generation("echo").unwrap()
+            })
+        };
+        let first = register();
+        let start = Instant::now();
+        let mut functions = HashMap::new();
+        evaluate(&state, &mut functions, start).await;
+        let history = functions
+            .get_mut(&first)
+            .expect("the worker sees the first registration");
+        assert!(!history.rollout_stuck(start, 4, 1));
+        assert!(!history.zero_window_elapsed(start, true));
+        let reused = start + ROLLOUT_PROGRESS_WINDOW;
+        assert!(history.rollout_stuck(reused, 4, 1));
+        assert!(history.zero_window_elapsed(reused, true));
+        history.applied(reused, true);
+        let grow = recommendation(3, false);
+        assert!(!history.should_apply(reused, 2, 2, grow, false));
+
+        state.with_registry(|registry| assert!(registry.detach("echo").is_some()));
+        evaluate(&state, &mut functions, start).await;
+        assert!(functions.is_empty());
+        let replacement = register();
+        assert_ne!(replacement, first);
+        evaluate(&state, &mut functions, start).await;
+        let history = functions
+            .get_mut(&replacement)
+            .expect("the worker sees the recreated function");
+        assert!(!history.rollout_stuck(reused, 4, 1));
+        assert!(!history.should_apply(reused, 2, 2, recommendation(0, true), false));
+        assert!(history.should_apply(reused, 2, 2, grow, false));
+        assert_eq!(functions.len(), 1);
+
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn autoscaler_restarts_quiet_window_after_load_or_already_zero_target() {
+        let start = Instant::now();
+        let zero = recommendation(0, true);
+        for (requested, ready, decision) in [(1, 1, recommendation(1, false)), (0, 0, zero)] {
+            let mut history = FunctionScaling::default();
+            assert!(!history.should_apply(start, 1, 1, zero, false));
+            let interruption = start + SCALE_TO_ZERO_IDLE;
+            assert!(!history.should_apply(interruption, requested, ready, decision, false));
+            let quiet_again = interruption + Duration::from_secs(1);
+            assert!(!history.should_apply(quiet_again, 1, 1, zero, false));
+            let deadline = quiet_again + SCALE_TO_ZERO_IDLE;
+            assert!(!history.should_apply(deadline - Duration::from_nanos(1), 1, 1, zero, false));
+            assert!(history.should_apply(deadline, 1, 1, zero, false));
+        }
     }
 
     #[test]

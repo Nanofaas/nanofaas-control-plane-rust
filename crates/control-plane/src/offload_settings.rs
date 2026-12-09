@@ -585,6 +585,59 @@ mod tests {
         );
     }
 
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
+    #[test]
+    fn observation_budgets_preserve_resources_and_round_count() {
+        let baseline = OneShotSettings::decode(EXAMPLE.as_bytes()).unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        body["period"] = "PT6M".into();
+        body["leadTime"] = "PT90S".into();
+        body["preparationBudget"] = "PT10S".into();
+        body["maxOperationalFraction"] = 1.0.into();
+        body["negotiation"]["auctionBudget"] = "PT60S".into();
+        body["negotiation"]["peerTimeout"] = "PT5S".into();
+        body["negotiation"]["solverBudget"] = "PT5S".into();
+        body["negotiation"]["maxAuctionFraction"] = 1.0.into();
+        body["negotiation"]["maxRounds"] = 8.into();
+        let mut configured = OneShotSettings::decode(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert!(configured.fits_operational_budget());
+        assert_eq!(configured.negotiation.max_rounds, 8);
+        assert_eq!(configured.memory_capacity_mib, baseline.memory_capacity_mib);
+        assert_eq!(configured.max_solver_states, baseline.max_solver_states);
+        assert_eq!(configured.max_solver_bytes, baseline.max_solver_bytes);
+        assert_eq!(configured.functions, baseline.functions);
+
+        for invalid in [0.0, -1.0, 1.01, f64::NAN, f64::INFINITY] {
+            configured.negotiation.max_auction_fraction = invalid;
+            assert!(!configured.negotiation.is_valid(), "{invalid}");
+        }
+    }
+
+    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
+    #[test]
+    fn logical_lead_covers_the_auction_and_legacy_lead_covers_both_budgets() {
+        let legacy = OneShotSettings::decode(EXAMPLE.as_bytes()).unwrap();
+        let mut logical = OneShotSettings::decode(
+            EXAMPLE
+                .replace(
+                    "\"schemaVersion\": 1,",
+                    "\"schemaVersion\": 2, \"sessionId\": \"session\",",
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        logical.lead_time = "PT5S".parse().unwrap();
+        assert!(logical.fits_operational_budget());
+        logical.lead_time = "PT4.999S".parse().unwrap();
+        assert!(!logical.fits_operational_budget());
+
+        let mut legacy = legacy;
+        legacy.lead_time = "PT6S".parse().unwrap();
+        assert!(!legacy.fits_operational_budget());
+        legacy.lead_time = "PT7S".parse().unwrap();
+        assert!(legacy.fits_operational_budget());
+    }
+
     #[test]
     fn publication_checks_live_capabilities_and_keeps_acquired_revisions() {
         let store = OneShotConfigurationStore::default();

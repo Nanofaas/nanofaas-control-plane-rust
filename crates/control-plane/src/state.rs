@@ -33,7 +33,9 @@ use crate::kubernetes_provider::KubernetesProvider;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
-use crate::registry::{DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats};
+use crate::registry::{
+    DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats, UpdateResult,
+};
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
 use nanofaas_protocol::FunctionResponse;
@@ -126,6 +128,8 @@ pub(crate) enum DeliveryViewKey {
     /// callback view (which may keep 0) from the archived view (which maps it
     /// to null).
     Invocation(Option<i32>),
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    NativeAdmissionRefusal,
     /// Archived keyed timeout replay. Java serves a timeout envelope with null
     /// error/output/headers, a different serialized view from any error or
     /// success envelope for the same execution id.
@@ -226,6 +230,8 @@ struct AppStateInner {
     registry: Arc<Mutex<Registry>>,
     invocation: Arc<InvocationShared>,
     background: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(feature = "p2p-discovery")]
+    peer_messaging: Mutex<Option<crate::p2p_messaging::PeerMessaging>>,
     #[cfg(feature = "concurrency-control")]
     governor: Mutex<Option<Arc<ConcurrencyGovernor>>>,
     /// Set before shutdown aborts or removes any governor. A later
@@ -255,6 +261,8 @@ struct AppStateInner {
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
+    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    offload_input_freezes: std::sync::atomic::AtomicUsize,
     #[cfg(any(
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
@@ -681,6 +689,8 @@ impl AppState {
                 registry,
                 invocation,
                 background: Mutex::new(None),
+                #[cfg(feature = "p2p-discovery")]
+                peer_messaging: Mutex::new(None),
                 #[cfg(feature = "concurrency-control")]
                 governor: Mutex::new(None),
                 #[cfg(feature = "concurrency-control")]
@@ -701,6 +711,8 @@ impl AppState {
                     all(test, unix, feature = "forecasting", offload_profiles)
                 ))]
                 offload_inputs: Arc::default(),
+                #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+                offload_input_freezes: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(
                     offload_one_shot,
                     all(test, unix, feature = "forecasting", offload_profiles)
@@ -808,6 +820,11 @@ impl AppState {
     ) -> Result<crate::offload_epoch_input::PreparedEpoch, crate::offload_epoch_input::InputError>
     {
         use crate::offload_epoch_input::{InputError, prepare};
+        #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+        self.inner
+            .offload_input_freezes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
         let forecast = self
             .inner
             .forecast
@@ -816,6 +833,13 @@ impl AppState {
         let window = forecast.window(&self.config().forecasting.node_id, peer, start, end);
         let registrations = self.offload_registrations(&snapshot.settings);
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
+    }
+
+    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    pub(crate) fn offload_input_freeze_count(&self) -> usize {
+        self.inner
+            .offload_input_freezes
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(any(
@@ -913,6 +937,27 @@ impl AppState {
         &self.inner.config
     }
 
+    /// Get the shared P2P client after server startup, when discovery is enabled.
+    #[cfg(feature = "p2p-discovery")]
+    pub fn peer_messaging(&self) -> Option<crate::p2p_messaging::PeerMessaging> {
+        self.inner
+            .peer_messaging
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|messaging| messaging.is_live())
+            .cloned()
+    }
+
+    #[cfg(feature = "p2p-discovery")]
+    pub(crate) fn publish_peer_messaging(&self, messaging: crate::p2p_messaging::PeerMessaging) {
+        *self
+            .inner
+            .peer_messaging
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(messaging);
+    }
+
     pub(crate) fn allow_invocation_rate(&self) -> bool {
         #[cfg(feature = "runtime-config")]
         if self.inner.runtime_config.is_some() {
@@ -1003,14 +1048,14 @@ impl AppState {
         &self,
         name: &str,
         request: FunctionUpdateRequest,
-    ) -> Result<FunctionResponse, MutationError> {
+    ) -> Result<UpdateResult, MutationError> {
         if let Some(catalog) = &self.inner.catalog {
             return catalog.update(name, request).await;
         }
         let function_defaults = self.inner.config.function_defaults;
         let max_lifetime = self.inner.config.max_lifetime;
         let max_registry_bytes = self.inner.config.max_registry_bytes;
-        let (response, opened) = self
+        let (result, opened) = self
             .with_registry(|registry| {
                 let result = registry.update(
                     name,
@@ -1039,16 +1084,16 @@ impl AppState {
                         result.response.endpoint_url.as_deref(),
                     );
                 }
-                Ok((result.response, opened))
+                Ok((result, opened))
             })
             .map_err(MutationError::Registry)?;
         if opened {
             self.inner
                 .invocation
                 .capacity()
-                .notify_capacity_available(&response.name);
+                .notify_capacity_available(&result.response.name);
         }
-        Ok(response)
+        Ok(result)
     }
 
     pub(crate) async fn remove_function(
@@ -1105,10 +1150,26 @@ impl AppState {
         feature = "containerd-backend"
     ))]
     pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
+        self.replica_counts_matching(name, None).await
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    async fn replica_counts_matching(
+        &self,
+        name: &str,
+        expected: Option<u64>,
+    ) -> Result<(i32, i32), MutationError> {
         let _generation = self.with_registry(|registry| {
-            registry
-                .replica_target(name)
-                .map(|record| record.generation)
+            let record = registry.replica_target(name)?;
+            if expected.is_some_and(|id| id != record.generation) {
+                return Err(MutationError::Provider);
+            }
+            Ok(record.generation)
         })?;
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
@@ -1116,7 +1177,12 @@ impl AppState {
                 .replica_status(name)
                 .await
                 .map_err(|_| MutationError::Provider)?;
-            return Ok((status.desired_replicas, status.ready_replicas));
+            return self.with_registry(|registry| {
+                if registry.replica_target(name)?.generation != _generation {
+                    return Err(MutationError::Provider);
+                }
+                Ok((status.desired_replicas, status.ready_replicas))
+            });
         }
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         if self.inner.invocation.managed_container.is_some() {
@@ -1305,7 +1371,10 @@ impl AppState {
         test,
         all(
             feature = "p2p-membership-preview",
-            feature = "k8s-deployment-provider"
+            any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            )
         )
     ))]
     pub(crate) async fn node_image_inventory(
@@ -1315,15 +1384,25 @@ impl AppState {
     ) -> Option<(
         &'static str,
         Result<
-            crate::deployment_result::PartialImageInventory,
+            crate::deployment_result::ImageInventorySnapshot,
             crate::deployment_result::ImageInventoryError,
         >,
     )> {
-        let provider = self.inner.invocation.managed_provider.as_ref()?;
-        Some((
-            provider.backend_id(),
-            provider.node_image_inventory(timeout, limit).await,
-        ))
+        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        if let Some(provider) = &self.inner.invocation.managed_provider {
+            return Some((
+                provider.backend_id(),
+                provider.node_image_inventory(timeout, limit).await,
+            ));
+        }
+        #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+        if let Some(provider) = &self.inner.invocation.managed_container {
+            return Some((
+                provider.backend_id(),
+                provider.node_image_inventory(timeout, limit).await,
+            ));
+        }
+        None
     }
 
     #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -1505,6 +1584,7 @@ impl AppState {
                 return;
             }
             if governor.is_none() {
+                let owner = Arc::downgrade(&self.inner);
                 let governor_task = ConcurrencyGovernor::start(
                     Arc::clone(&self.inner.registry),
                     Arc::clone(self.inner.invocation.capacity()),
@@ -1516,6 +1596,37 @@ impl AppState {
                         .config
                         .concurrency_control_default_target_in_flight_per_pod,
                     self.inner.config.concurrency_control_total_budget,
+                    move |name, generation| {
+                        let owner = owner.clone();
+                        async move {
+                            #[cfg(any(
+                                test,
+                                feature = "k8s-deployment-provider",
+                                feature = "container-deployment-provider",
+                                feature = "containerd-backend"
+                            ))]
+                            {
+                                let state = AppState {
+                                    inner: owner.upgrade()?,
+                                };
+                                state
+                                    .replica_counts_matching(&name, Some(generation))
+                                    .await
+                                    .ok()
+                                    .map(|(_, ready)| ready)
+                            }
+                            #[cfg(not(any(
+                                test,
+                                feature = "k8s-deployment-provider",
+                                feature = "container-deployment-provider",
+                                feature = "containerd-backend"
+                            )))]
+                            {
+                                let _ = (owner, name, generation);
+                                None
+                            }
+                        }
+                    },
                 )
                 .expect("concurrency governor task must start");
                 *governor = Some(governor_task);
@@ -1692,6 +1803,11 @@ impl AppState {
         operation(&mut registry)
     }
 
+    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    pub(crate) fn hold_registry_for_offload_test(&self, hold: impl FnOnce()) {
+        self.with_registry(|_| hold());
+    }
+
     #[cfg(test)]
     pub(crate) fn arm_catalog_fault(&self, point: crate::catalog::test_hooks::FaultPoint) {
         self.inner
@@ -1729,6 +1845,14 @@ impl AppState {
     }
 }
 
+#[cfg(all(test, feature = "concurrency-control"))]
+#[path = "../tests/support/concurrency_shared_budget.rs"]
+mod concurrency_shared_budget_tests;
+
+#[cfg(all(test, feature = "concurrency-control", feature = "async-queue"))]
+#[path = "../tests/support/concurrency_sojourn.rs"]
+mod concurrency_sojourn_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1742,6 +1866,39 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use tower::ServiceExt;
+
+    #[cfg(all(feature = "forecasting", feature = "forecasting-wasm"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn wasm_guest_is_not_constructed_when_forecasting_is_disabled() {
+        use crate::config::{ForecastProvider, ForecastingConfig};
+        use crate::forecasting_wasm::construction_attempts_on_this_thread;
+
+        let mut config = Config {
+            experimental_in_memory: true,
+            forecasting: ForecastingConfig {
+                enabled: false,
+                node_id: "edge".into(),
+                provider: ForecastProvider::HoltWasm,
+                window: Duration::from_secs(1),
+                max_age: Duration::from_secs(30),
+                ..ForecastingConfig::default()
+            },
+            ..Config::default()
+        };
+        let before = construction_attempts_on_this_thread();
+        let disabled = AppState::new(config.clone()).await.unwrap();
+        assert!(disabled.inner.forecast.is_none());
+        assert_eq!(construction_attempts_on_this_thread(), before);
+        disabled.begin_shutdown();
+        disabled.join_shutdown().await.unwrap();
+
+        config.forecasting.enabled = true;
+        let enabled = AppState::new(config).await.unwrap();
+        assert!(enabled.inner.forecast.is_some());
+        assert_eq!(construction_attempts_on_this_thread(), before + 1);
+        enabled.begin_shutdown();
+        enabled.join_shutdown().await.unwrap();
+    }
 
     // A failing assertion must not strand a spawn_blocking task on its gate.
     struct ReleasePause(Arc<TestPause>);
@@ -2564,6 +2721,41 @@ mod tests {
         assert_eq!(state.registry_stats().bytes, 0);
     }
 
+    #[tokio::test]
+    async fn deleted_function_names_do_not_accumulate_in_the_metric_owner() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let capacity = state.invocation().capacity();
+        for index in 0..1_000 {
+            let name = format!("deleted-{index}");
+            state.register_function(resolved(&name)).await.unwrap();
+            let generation = capacity.active_generation(&name).unwrap();
+            capacity.record_completion_if_generation(
+                &name,
+                generation.id,
+                crate::capacity::CompletionObservation {
+                    success: true,
+                    start: None,
+                },
+            );
+            assert_eq!(capacity.application_metric_snapshot()[&name].success, 1);
+            assert!(state.remove_function(&name).await.unwrap().is_some());
+            assert_eq!(capacity.entry_count(), 0, "retained an entry for {name}");
+        }
+
+        assert_eq!(state.registry_stats().functions, 0);
+        assert_eq!(state.registry_stats().bytes, 0);
+        assert_eq!(capacity.retired_generation_count(), 0);
+        assert!(capacity.application_metric_snapshot().is_empty());
+        state.begin_shutdown();
+        state.join_catalog_mutations().await.unwrap();
+        state.join_shutdown().await.unwrap();
+    }
+
     fn delivery_key(execution_id: &str, status_code: Option<i32>) -> DeliveryBodyKey {
         DeliveryBodyKey {
             execution_id: execution_id.to_string(),
@@ -2809,6 +3001,10 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/managed_router_fallback.rs"]
+mod managed_router_fallback;
 
 #[cfg(test)]
 #[path = "../tests/support/http_pool_lifecycle_review.rs"]

@@ -89,6 +89,15 @@ async fn sent_attempt_remains_occupied_after_the_dispatch_owner_drops() {
     let unsent = replica.acquire("exec", 1).expect("unsent reservation");
     assert!(replica.owns_execution("exec"));
     assert!(!replica.owns_execution("other"));
+    runtime.set_method_reply("GET", "/health", Reply::Status(200));
+    runtime.push(
+        "GET",
+        "/runtime/status",
+        Reply::Json(200, runtime_status("r1", 0)),
+    );
+    assert!(replica.observe_capacity(&probe).await);
+    assert!(!unsent.execution_evidence(&probe).await);
+    assert!(replica.acquire("other", 1).is_none());
     drop(unsent);
     assert!(!replica.owns_execution("exec"));
     let mut lease = replica

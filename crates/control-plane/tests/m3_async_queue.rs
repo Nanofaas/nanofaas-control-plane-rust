@@ -9,6 +9,10 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "support/kubernetes_http_fixture.rs"]
+mod scripted_http;
+
 use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, request};
 use nanofaas_control_plane::Config;
 use serde_json::{Value, json};
@@ -18,6 +22,8 @@ use tokio::sync::watch;
 fn in_memory_config() -> Config {
     Config {
         experimental_in_memory: true,
+        #[cfg(feature = "container-deployment-provider")]
+        container_local: common::container_version_probe_config(),
         ..Config::default()
     }
 }
@@ -91,6 +97,57 @@ async fn enqueue(
     .await
 }
 
+#[tokio::test]
+async fn enqueue_preserves_the_raw_input_and_metadata_through_dispatch() {
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"accepted":true}"#.to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(in_memory_config()).await;
+    let registration = register_external(&server, "raw", &upstream, 0).await;
+    assert_eq!(registration.status, 201, "{}", registration.text());
+
+    let input = r#"{"records": [{"id": 1, "score": 2.50}], "note": "città"}"#;
+    let body = format!(r#"{{"input": {input}, "metadata": {{"k":"v"}}}}"#);
+    let headers = [
+        ("Authorization".into(), "Bearer example".into()),
+        ("Connection".into(), "keep-alive".into()),
+        ("X-Trace-Id".into(), "trace-enqueue".into()),
+    ];
+    for (index, key) in [None, Some("raw-json")].into_iter().enumerate() {
+        let accepted = enqueue(&server, "raw", key, &headers, body.as_bytes()).await;
+        assert_eq!(accepted.status, 202, "{}", accepted.text());
+        assert_eq!(accepted.json()["status"], "queued");
+        let completed = wait_terminal(&server, &execution_id(&accepted)).await;
+        assert_eq!(
+            completed.json()["status"],
+            "success",
+            "{}",
+            completed.text()
+        );
+        let requests = upstream.requests();
+        assert_eq!(requests.len(), index + 1);
+        let forwarded = std::str::from_utf8(&requests[index].body).unwrap();
+        assert!(
+            forwarded.contains(&format!(r#""input":{input}"#)),
+            "{forwarded}"
+        );
+        let envelope: Value = serde_json::from_str(forwarded).unwrap();
+        assert_eq!(envelope["metadata"], json!({"k":"v"}));
+        assert_eq!(envelope["headers"]["authorization"], "Bearer example");
+        for excluded in ["connection", "x-trace-id", "idempotency-key"] {
+            assert!(envelope["headers"].get(excluded).is_none(), "{envelope}");
+        }
+        assert_eq!(requests[index].header("x-trace-id"), Some("trace-enqueue"));
+        assert_eq!(requests[index].header("idempotency-key"), key);
+    }
+
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
 async fn get_status(server: &TestServer, execution_id: &str) -> HttpResponse {
     request(
         server.api_addr,
@@ -134,7 +191,9 @@ async fn wait_quiescent(server: &TestServer) {
         let snapshot = server.state.invocation_snapshot();
         if snapshot.live == 0
             && snapshot.executions_global == 0
+            && snapshot.input_bytes_global == 0
             && snapshot.input_references == 0
+            && snapshot.waiters_global == 0
             && server.state.queue_snapshot().pending == 0
             && server.state.queue_snapshot().claimed == 0
             && server.state.queue_snapshot().submitting == 0
@@ -244,10 +303,14 @@ async fn async_disabled_answers_501_before_admission() {
     })
     .await;
     assert_eq!(register_local(&server, "off", 0).await.status, 201);
-    let response = enqueue(&server, "off", None, &[], br#"{"input":1}"#).await;
+    let before = server.state.invocation_snapshot();
+    let queue_before = server.state.queue_snapshot();
+    let response = enqueue(&server, "off", Some("disabled"), &[], br#"{"input":1}"#).await;
     assert_eq!(response.status, 501);
     assert!(response.body.is_empty());
-    assert_eq!(server.state.invocation_snapshot().executions_global, 0);
+    assert!(response.header("x-execution-id").is_none());
+    assert_eq!(server.state.invocation_snapshot(), before);
+    assert_eq!(server.state.queue_snapshot(), queue_before);
     server.shutdown().await;
 }
 
@@ -276,6 +339,7 @@ async fn enqueue_ignores_x_timeout_ms_but_invoke_still_binds_it() {
 async fn keyed_async_replays_202_and_gone_410_after_outcome_eviction() {
     let server = TestServer::start(Config {
         outcome_bytes: 1,
+        max_keys: 1,
         ..in_memory_config()
     })
     .await;
@@ -286,6 +350,11 @@ async fn keyed_async_replays_202_and_gone_410_after_outcome_eviction() {
     let id = execution_id(&first);
     assert_eq!(first.json()["status"], "queued");
     assert!(first.header("x-execution-id").is_none());
+
+    let refused = enqueue(&server, "keyed", Some("k2"), &[], br#"{"input":8}"#).await;
+    assert_eq!(refused.status, 429, "{}", refused.text());
+    assert!(refused.body.is_empty());
+    assert!(refused.header("x-execution-id").is_none());
 
     // The outcome alone exceeds the byte budget, so it is declined while the
     // key tombstone remains. Poll the replay until the execution is gone.
@@ -364,6 +433,55 @@ async fn keyed_async_live_replay_is_202_without_duplicate_dispatch_and_settled_r
     assert_eq!(settled.json()["output"], "done");
     assert!(settled.header("x-execution-id").is_none());
     assert_eq!(upstream.request_count(), 1);
+    let metrics = request(
+        server.management_addr,
+        "GET",
+        "/actuator/prometheus",
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(metrics.status, 200);
+    assert!(
+        metrics
+            .text()
+            .lines()
+            .any(|line| { line == r#"function_admitted_total{function="replay",path="async"} 1"# })
+    );
+    wait_quiescent(&server).await;
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
+#[tokio::test]
+async fn keyed_async_replays_the_archived_error_without_dispatching_again() {
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        status: 500,
+        headers: vec![("Content-Type".into(), "text/plain".into())],
+        body: b"backend failure".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(in_memory_config()).await;
+    assert_eq!(
+        register_external(&server, "replay-error", &upstream, 0)
+            .await
+            .status,
+        201
+    );
+    let first = enqueue(&server, "replay-error", Some("k"), &[], br#"{"input":1}"#).await;
+    assert_eq!(first.status, 202);
+    let id = execution_id(&first);
+    let terminal = wait_terminal(&server, &id).await.json();
+    assert_eq!(terminal["status"], "error");
+    assert_eq!(terminal["error"]["code"], "EXTERNAL_ERROR");
+
+    let replay = enqueue(&server, "replay-error", Some("k"), &[], br#"{"input":2}"#).await;
+    assert_eq!(replay.status, 202);
+    assert_eq!(execution_id(&replay), id);
+    assert_eq!(replay.json()["status"], "error");
+    assert_eq!(replay.json()["error"], terminal["error"]);
+    assert_eq!(upstream.request_count(), 1);
     wait_quiescent(&server).await;
     server.shutdown().await;
     upstream.shutdown().await;
@@ -371,6 +489,30 @@ async fn keyed_async_live_replay_is_202_without_duplicate_dispatch_and_settled_r
 
 #[tokio::test]
 async fn async_quota_refusal_uses_the_core_quota_body() {
+    for (resource, config) in [
+        (
+            "execution",
+            Config {
+                executions_global: 2,
+                executions_per_function: 2,
+                ..in_memory_config()
+            },
+        ),
+        (
+            "input",
+            Config {
+                input_bytes_global: 512,
+                input_bytes_per_function: 512,
+                retained_input_max_bytes: 512,
+                ..in_memory_config()
+            },
+        ),
+    ] {
+        assert_async_quota_refusal(config, resource).await;
+    }
+}
+
+async fn assert_async_quota_refusal(config: Config, resource: &str) {
     let (release_tx, release_rx) = watch::channel(false);
     let upstream = FakeUpstream::start(FakeUpstreamConfig {
         headers: vec![("Content-Type".to_string(), "application/json".to_string())],
@@ -379,34 +521,190 @@ async fn async_quota_refusal_uses_the_core_quota_body() {
         ..FakeUpstreamConfig::default()
     })
     .await;
-    let server = TestServer::start(Config {
-        executions_global: 1,
-        executions_per_function: 1,
-        ..in_memory_config()
-    })
+    let server = TestServer::start(config).await;
+    let registered = post_function(
+        &server,
+        &json!({
+            "name": "quota", "image": "img:latest", "executionMode": "EXTERNAL",
+            "endpointUrl": format!("{}/invoke", upstream.url()), "concurrency": 1,
+            "queueSize": 5, "maxRetries": 0
+        }),
+    )
     .await;
-    assert_eq!(
-        register_external(&server, "quota", &upstream, 0)
-            .await
-            .status,
-        201
-    );
-    let first = enqueue(&server, "quota", None, &[], br#"{"input":1}"#).await;
-    assert_eq!(first.status, 202, "{}", first.text());
+    assert_eq!(registered.status, 201);
+    let mut tickets = Vec::new();
+    let is_execution_quota = resource == "execution";
+    let expected_executions = if is_execution_quota { 2 } else { 1 };
+    for _ in 0..expected_executions {
+        let accepted = enqueue(&server, "quota", None, &[], br#"{"input":"x"}"#).await;
+        assert_eq!(accepted.status, 202, "{}", accepted.text());
+        tickets.push(execution_id(&accepted));
+    }
     assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
-
-    let refused = enqueue(&server, "quota", None, &[], br#"{"input":2}"#).await;
-    assert_eq!(refused.status, 429, "{}", refused.text());
-    let body = refused.json();
-    assert_eq!(body["error"], "INVOCATION_QUOTA_EXCEEDED");
-    assert_eq!(body["resource"], "execution");
-    assert_eq!(refused.header("retry-after"), Some("1"));
+    let before = server.state.invocation_snapshot();
+    assert_eq!(before.executions_global, expected_executions);
+    assert_eq!(before.waiters_global, 0);
+    let input = if is_execution_quota {
+        "ok".to_owned()
+    } else {
+        "x".repeat(400)
+    };
+    let body = serde_json::to_vec(&json!({"input": input})).unwrap();
+    let operations: &[_] = if is_execution_quota {
+        &["invoke", "enqueue"]
+    } else {
+        &["enqueue"]
+    };
+    for operation in operations {
+        let refused = request(
+            server.api_addr,
+            "POST",
+            &format!("/v1/functions/quota:{operation}"),
+            &json_headers(),
+            &body,
+        )
+        .await;
+        assert_eq!(refused.status, 429, "{}", refused.text());
+        let body = refused.json();
+        assert_eq!(body["error"], "INVOCATION_QUOTA_EXCEEDED");
+        assert_eq!(body["resource"], resource);
+        assert_eq!(
+            body["message"],
+            format!("Invocation {resource} quota exhausted")
+        );
+        assert_eq!(refused.header("retry-after"), Some("1"));
+        assert_eq!(server.state.invocation_snapshot(), before);
+    }
+    assert_eq!(upstream.request_count(), 1);
 
     let _ = release_tx.send(true);
-    wait_terminal(&server, &execution_id(&first)).await;
+    for id in &tickets {
+        wait_terminal(&server, id).await;
+    }
     wait_quiescent(&server).await;
+    assert_eq!(upstream.request_count(), expected_executions);
     server.shutdown().await;
     upstream.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_async_input_quota_bounds_keyed_http_batches_and_drains() {
+    use axum::{Json, Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let mut deep = json!("leaf");
+    for _ in 0..20 {
+        deep = json!([deep]);
+    }
+    for (name, input) in [
+        ("flat", json!(["alpha", 7, true])),
+        ("deep", deep),
+        ("wide", json!((0..4_096).collect::<Vec<_>>())),
+        ("large", json!("x".repeat(512 * 1_024))),
+    ] {
+        let (release, gate) = watch::channel(false);
+        let dispatches = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/invoke", listener.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/invoke",
+            post({
+                let dispatches = Arc::clone(&dispatches);
+                let started = Arc::clone(&started);
+                move |Json(body): Json<Value>| {
+                    let mut gate = gate.clone();
+                    let dispatches = Arc::clone(&dispatches);
+                    let started = Arc::clone(&started);
+                    async move {
+                        if dispatches.fetch_add(1, Ordering::Relaxed) == 0 {
+                            started.notify_one();
+                        }
+                        gate.wait_for(|open| *open).await.unwrap();
+                        Json(body["input"].clone())
+                    }
+                }
+            }),
+        );
+        let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let server = TestServer::start(Config {
+            rate_max_per_second: 100_000,
+            ..in_memory_config()
+        })
+        .await;
+        let registered = post_function(
+            &server,
+            &json!({
+                "name": name, "image": "unused", "executionMode": "EXTERNAL",
+                "endpointUrl": endpoint, "concurrency": 1, "queueSize": 512,
+                "timeoutMs": 30000, "maxRetries": 0
+            }),
+        )
+        .await;
+        assert_eq!(registered.status, 201);
+
+        let body = serde_json::to_vec(&json!({"input": input})).unwrap();
+        let mut tickets = Vec::new();
+        for index in 0..100 {
+            let key = format!("key-{index}");
+            let response = enqueue(&server, name, Some(&key), &[], &body).await;
+            match response.status {
+                202 => tickets.push(execution_id(&response)),
+                429 if name == "large" => {
+                    let error = response.json();
+                    assert_eq!(error["error"], "INVOCATION_QUOTA_EXCEEDED");
+                    assert_eq!(error["resource"], "input");
+                    assert_eq!(response.header("Retry-After"), Some("1"));
+                }
+                _ => panic!("unexpected admission for {name}: {response:?}"),
+            }
+        }
+        let admitted = tickets.len();
+        if name == "large" {
+            // A 512 KiB string plus its accounting overhead cannot fill the
+            // 32 MiB per-function allocation with 64 whole requests.
+            assert_eq!(admitted, 63);
+        } else {
+            assert_eq!(admitted, 100, "{name}");
+        }
+        tokio::time::timeout(Duration::from_secs(3), started.notified())
+            .await
+            .expect("one dispatch starts before the gate opens");
+        assert_eq!(dispatches.load(Ordering::Relaxed), 1);
+        let held = server.state.invocation_snapshot();
+        assert_eq!(held.executions_global, admitted);
+        assert_eq!(held.waiters_global, 0);
+        assert_eq!(held.idempotency_keys_held, admitted);
+        assert!(held.input_bytes_global <= Config::default().input_bytes_per_function);
+
+        release.send(true).unwrap();
+        wait_quiescent(&server).await;
+        assert_eq!(dispatches.load(Ordering::Relaxed), admitted);
+        let latest = wait_terminal(&server, tickets.last().unwrap()).await.json();
+        assert_eq!(latest["status"], "success");
+        assert_eq!(latest["output"], input);
+        let replay = enqueue(&server, name, Some("key-0"), &[], &body).await;
+        if replay.status == 202 {
+            assert_eq!(execution_id(&replay), tickets[0]);
+            assert_eq!(replay.json()["status"], "success");
+        } else {
+            assert_eq!(name, "large", "unexpected replay for {name}");
+            assert_eq!(replay.status, 410, "{replay:?}");
+        }
+        wait_quiescent(&server).await;
+        assert_eq!(dispatches.load(Ordering::Relaxed), admitted);
+        println!(
+            "P07-HTTP-T2 shape={name} admitted={admitted} refused={} replay={} drain=0",
+            100 - admitted,
+            replay.status
+        );
+        server.shutdown().await;
+        upstream.abort();
+    }
 }
 
 #[tokio::test]
@@ -462,8 +760,7 @@ fn refusal_profile_config(profile: nanofaas_control_plane::config::AdmissionProf
     Config {
         admission_profile: profile,
         async_enabled: false,
-        experimental_in_memory: true,
-        ..Config::default()
+        ..in_memory_config()
     }
 }
 
@@ -883,6 +1180,8 @@ async fn cap_four_retry_dispatch_overlaps_the_old_physical_reader() {
     assert_eq!(accepted.status, 202, "{}", accepted.text());
     let id = execution_id(&accepted);
     assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    let canonical_bytes = server.state.invocation_snapshot().input_bytes_global;
+    assert!(canonical_bytes > 0);
 
     let callback = request(
         server.api_addr,
@@ -902,6 +1201,11 @@ async fn cap_four_retry_dispatch_overlaps_the_old_physical_reader() {
     assert!(
         upstream.wait_for_requests(2, Duration::from_secs(3)).await,
         "the retry must dispatch while the old physical reader is held"
+    );
+    assert_eq!(
+        server.state.invocation_snapshot().input_bytes_global,
+        canonical_bytes,
+        "overlapping readers share one canonical-input reservation"
     );
     let _ = release_tx.send(true);
     let terminal = wait_terminal(&server, &id).await;
@@ -957,14 +1261,21 @@ async fn queued_sync_waiter_timeout_does_not_cancel_the_shared_execution() {
 
 #[tokio::test]
 async fn queue_size_one_refuses_a_second_pending_async_admission() {
-    let (release_tx, release_rx) = watch::channel(false);
-    let upstream = FakeUpstream::start(FakeUpstreamConfig {
-        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
-        body: br#""ok""#.to_vec(),
-        release: Some(release_rx),
-        ..FakeUpstreamConfig::default()
-    })
-    .await;
+    use scripted_http::{Fixture, Gate, Reply};
+    use std::sync::Arc;
+
+    let upstream = Fixture::start().await;
+    let held = Arc::new(Gate::new(2));
+    upstream.push("POST", "/invoke", Reply::Json(200, json!("ok")));
+    upstream.push(
+        "POST",
+        "/invoke",
+        Reply::Gate {
+            gate: Arc::clone(&held),
+            response: Box::new(Reply::Json(200, json!("ok"))),
+        },
+    );
+    upstream.push("POST", "/invoke", Reply::Json(200, json!("ok")));
     let server = TestServer::start(in_memory_config()).await;
     assert_eq!(
         post_function(
@@ -973,7 +1284,7 @@ async fn queue_size_one_refuses_a_second_pending_async_admission() {
                 "name": "qsize",
                 "image": "img:latest",
                 "executionMode": "EXTERNAL",
-                "endpointUrl": format!("{}/invoke", upstream.url()),
+                "endpointUrl": format!("http://{}/invoke", upstream.addr),
                 "concurrency": 1,
                 "queueSize": 1,
                 "maxRetries": 0
@@ -984,9 +1295,30 @@ async fn queue_size_one_refuses_a_second_pending_async_admission() {
         201
     );
 
+    let mut keyed_headers = json_headers();
+    keyed_headers.push(("Idempotency-Key".into(), "completed".into()));
+    let seed = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions/qsize:invoke",
+        &keyed_headers,
+        br#"{"input":0}"#,
+    )
+    .await;
+    assert_eq!(seed.status, 200);
+    let seed_id = execution_id(&seed);
+    assert_eq!(seed.json()["status"], "success");
+    wait_quiescent(&server).await;
+
     let first = enqueue(&server, "qsize", None, &[], br#"{"input":1}"#).await;
     assert_eq!(first.status, 202, "{}", first.text());
-    assert!(upstream.wait_for_requests(1, Duration::from_secs(3)).await);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while upstream.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the next request must reach the held backend");
 
     let second = enqueue(&server, "qsize", None, &[], br#"{"input":2}"#).await;
     assert_eq!(second.status, 202, "{}", second.text());
@@ -996,14 +1328,81 @@ async fn queue_size_one_refuses_a_second_pending_async_admission() {
         assert!(Instant::now() < deadline, "the second ticket never queued");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    let id = execution_id(&second);
+    let queued = get_status(&server, &id).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    assert_eq!(queued.json()["executionId"], id);
+    assert_eq!(queued.json()["status"], "queued");
     let third = enqueue(&server, "qsize", None, &[], br#"{"input":3}"#).await;
     assert_eq!(third.status, 429, "{}", third.text());
     assert!(third.body.is_empty());
 
-    let _ = release_tx.send(true);
+    let before = server.state.invocation_snapshot();
+    assert_eq!(before.executions_global, 2);
+    for key in [None, Some(""), Some("   "), Some("\t")] {
+        let mut headers = json_headers();
+        if let Some(key) = key {
+            headers.push(("Idempotency-Key".into(), key.into()));
+        }
+        let refused = request(
+            server.api_addr,
+            "POST",
+            "/v1/functions/qsize:invoke",
+            &headers,
+            br#"{"input":3}"#,
+        )
+        .await;
+        assert_eq!(refused.status, 429, "key={key:?}: {}", refused.text());
+        assert!(refused.body.is_empty());
+        assert!(refused.header("x-execution-id").is_none());
+        assert_eq!(server.state.invocation_snapshot(), before);
+    }
+
+    let replay = request(
+        server.api_addr,
+        "POST",
+        "/v1/functions/qsize:invoke",
+        &keyed_headers,
+        br#"{"input":4}"#,
+    )
+    .await;
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    assert_eq!(execution_id(&replay), seed_id);
+    assert_eq!(replay.json()["output"], "ok");
+    assert_eq!(server.state.invocation_snapshot().executions_global, 2);
+    assert_eq!(server.state.queue_snapshot().pending, 1);
+    assert_eq!(upstream.requests().len(), 2);
+    let scrape = request(
+        server.management_addr,
+        "GET",
+        "/actuator/prometheus",
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(scrape.status, 200);
+    let metrics = scrape.text();
+    for sample in [
+        r#"function_admitted_total{function="qsize",path="sync"} 1"#,
+        r#"function_admitted_total{function="qsize",path="async"} 2"#,
+        r#"function_refused_total{function="qsize",path="sync"} 4"#,
+        r#"function_refused_total{function="qsize",path="async"} 1"#,
+        r#"function_replayed_total{function="qsize",path="sync"} 1"#,
+        r#"function_enqueue_total{function="qsize"} 3"#,
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+
+    tokio::time::timeout(Duration::from_secs(3), held.arrive_and_wait())
+        .await
+        .unwrap();
     wait_terminal(&server, &execution_id(&first)).await;
     wait_terminal(&server, &execution_id(&second)).await;
     wait_quiescent(&server).await;
+    assert_eq!(upstream.requests().len(), 3);
     server.shutdown().await;
     upstream.shutdown().await;
 }
@@ -1220,7 +1619,7 @@ async fn queued_execution_expires_and_releases_every_owner() {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let status = get_status(&server, &id).await;
-        if status.status == 200 && status.json()["status"] == "timeout" {
+        if status.status == 200 && status.json()["status"] == "error" {
             assert_eq!(status.json()["error"]["code"], "EXECUTION_EXPIRED");
             break;
         }

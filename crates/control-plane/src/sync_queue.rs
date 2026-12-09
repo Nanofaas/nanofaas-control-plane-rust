@@ -161,6 +161,14 @@ impl SyncQueueModule {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    #[cfg(feature = "runtime-config")]
+    pub(crate) fn replace_runtime_settings(&self, settings: SyncQueueRuntimeSettings) {
+        *self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+    }
+
     /// Whether the mutable flag currently routes fresh sync admissions through
     /// this gateway. The immutable profile is a separate gate.
     pub(crate) fn enabled(&self) -> bool {

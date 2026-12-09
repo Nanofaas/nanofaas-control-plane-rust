@@ -30,11 +30,12 @@ use crate::capacity::SyncQueueMetric;
 use crate::capacity::{CapacityRegistry, DispatchLease};
 #[cfg(feature = "sync-queue")]
 use crate::config::AdmissionProfile;
-use crate::config::Config;
+use crate::config::{Config, LogLevel, LoggingConfig};
 use crate::invocation::{
     ExecutionOwnership, InputReferenceGuard, InvocationShared, PreparedQueuedAttempt,
     TerminalAnswer,
 };
+use crate::log_event::LogEvent;
 use crate::pending_work::PendingEntry;
 use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
@@ -186,6 +187,7 @@ struct QueueDispatch {
     capacity: Arc<CapacityRegistry>,
     shared: Weak<InvocationShared>,
     control: Arc<OnceLock<Arc<WorkerControl>>>,
+    observation: Option<Arc<QueueObservation>>,
     /// Present only in the immutable `SYNC_QUEUE` profile, where every engine
     /// ticket is sync-origin. Runtime deactivation does not change that.
     #[cfg(feature = "sync-queue")]
@@ -193,6 +195,17 @@ struct QueueDispatch {
 }
 
 impl QueueDispatch {
+    fn observe(&self, kind: &str, ticket: &SchedulingTicket, task: &QueuedTicket) {
+        if let Some(observation) = &self.observation {
+            observation.record(
+                kind,
+                ticket,
+                task.ownership.queue_trace.as_deref(),
+                Instant::now(),
+            );
+        }
+    }
+
     fn conclude(
         &self,
         ticket: &SchedulingTicket,
@@ -232,6 +245,7 @@ impl EngineDispatch<QueuedTicket> for QueueDispatch {
         task: Arc<QueuedTicket>,
         lease: DispatchLease,
     ) -> Result<(), SubmitFailure<QueuedTicket>> {
+        self.observe("DISPATCH", ticket, &task);
         // The sample is recorded when this guard drops, after the entire submit
         // body and on every return/panic path. Physical HTTP completion and
         // callback are not the sample boundary.
@@ -312,6 +326,7 @@ impl EngineDispatch<QueuedTicket> for QueueDispatch {
     }
 
     fn expired(&self, ticket: &SchedulingTicket, task: Arc<QueuedTicket>) {
+        self.observe("EXPIRED", ticket, &task);
         // The sync gateway publishes `now + max-queue-wait` as the ticket
         // deadline; per-function admission has none. Settle once on expiry.
         self.conclude(
@@ -325,6 +340,7 @@ impl EngineDispatch<QueuedTicket> for QueueDispatch {
     }
 
     fn removed(&self, ticket: &SchedulingTicket, task: Arc<QueuedTicket>) {
+        self.observe("REMOVED", ticket, &task);
         let message = format!(
             "Function '{}' was removed before queued execution could run",
             ticket.generation.function
@@ -349,18 +365,89 @@ impl EngineDispatch<QueuedTicket> for QueueDispatch {
     }
 }
 
+#[cfg(all(test, feature = "sync-queue"))]
+type FreshAdmissionHook = Box<dyn Fn(&QueueRuntime) + Send + Sync>;
+
+struct QueueObservation {
+    logging: LoggingConfig,
+    process: &'static (Instant, String),
+}
+
+impl QueueObservation {
+    fn new(logging: &LoggingConfig) -> Option<Arc<Self>> {
+        static PROCESS: OnceLock<(Instant, String)> = OnceLock::new();
+        (logging.level <= LogLevel::Info).then(|| {
+            Arc::new(Self {
+                logging: logging.clone(),
+                process: PROCESS.get_or_init(|| {
+                    (
+                        Instant::now(),
+                        crate::generation::format_uuid_v4(rand::random()),
+                    )
+                }),
+            })
+        })
+    }
+
+    fn record(
+        &self,
+        kind: &str,
+        ticket: &SchedulingTicket,
+        trace: Option<&str>,
+        observed_at: Instant,
+    ) {
+        let (origin, process_id) = self.process;
+        let nanos = observed_at.saturating_duration_since(*origin).as_nanos();
+        let mut attributes = serde_json::Map::from_iter([
+            ("event".into(), serde_json::Value::from(kind)),
+            (
+                "processId".into(),
+                serde_json::Value::from(process_id.as_str()),
+            ),
+            (
+                "monotonicNanos".into(),
+                serde_json::Value::from(u64::try_from(nanos).unwrap_or(u64::MAX)),
+            ),
+            (
+                "executionId".into(),
+                serde_json::Value::from(ticket.id.execution_id.as_str()),
+            ),
+            ("attempt".into(), serde_json::Value::from(ticket.id.attempt)),
+            (
+                "function".into(),
+                serde_json::Value::from(ticket.generation.function.as_str()),
+            ),
+        ]);
+        if let Some(trace) = trace {
+            attributes.insert("originalId".into(), serde_json::Value::from(trace));
+        }
+        let mut event = LogEvent::new(
+            LogLevel::Info,
+            "it.unimib.datai.nanofaas.execution.QueueObservation",
+            "queue observation",
+        );
+        event.attributes = Some(&attributes);
+        event.emit(&self.logging);
+    }
+}
+
 /// The module-owned engine and its one worker. `AppState` owns this strongly;
 /// `InvocationShared` keeps only a weak edge so no ownership cycle can form.
 pub(crate) struct QueueRuntime {
     engine: Arc<SchedulerEngine<QueuedTicket>>,
     worker: tokio::sync::Mutex<Option<SchedulerWorker<QueuedTicket>>>,
     sequence: AtomicI64,
+    observation: Option<Arc<QueueObservation>>,
     #[cfg(feature = "sync-queue")]
     capacity: Arc<CapacityRegistry>,
     #[cfg(feature = "sync-queue")]
     sync: Option<Arc<SyncQueueModule>>,
     #[cfg(feature = "sync-queue")]
     profile: crate::config::AdmissionProfile,
+    #[cfg(all(test, feature = "sync-queue"))]
+    before_fresh_admitted: OnceLock<FreshAdmissionHook>,
+    #[cfg(all(test, feature = "sync-queue"))]
+    pub(crate) retry_admission_now: OnceLock<Instant>,
 }
 
 impl QueueRuntime {
@@ -369,6 +456,7 @@ impl QueueRuntime {
         capacity: Arc<CapacityRegistry>,
         config: &Config,
     ) -> Result<Arc<Self>, QueueError> {
+        let observation = QueueObservation::new(&config.logging);
         #[cfg(feature = "sync-queue")]
         let sync = Some(
             SyncQueueModule::new(config, config.admission_profile)
@@ -387,6 +475,7 @@ impl QueueRuntime {
             capacity: Arc::clone(&capacity),
             shared: Arc::downgrade(shared),
             control: Arc::clone(&control),
+            observation: observation.clone(),
             #[cfg(feature = "sync-queue")]
             sync: observer,
         });
@@ -426,12 +515,17 @@ impl QueueRuntime {
             engine,
             worker: tokio::sync::Mutex::new(Some(worker)),
             sequence: AtomicI64::new(0),
+            observation,
             #[cfg(feature = "sync-queue")]
             capacity,
             #[cfg(feature = "sync-queue")]
             sync,
             #[cfg(feature = "sync-queue")]
             profile: config.admission_profile,
+            #[cfg(all(test, feature = "sync-queue"))]
+            before_fresh_admitted: OnceLock::new(),
+            #[cfg(all(test, feature = "sync-queue"))]
+            retry_admission_now: OnceLock::new(),
         });
         shared.install_queue_runtime(Arc::downgrade(&runtime));
         Ok(runtime)
@@ -485,11 +579,23 @@ impl QueueRuntime {
             queue_deadline,
         )
         .expect("the sequence counter is non-negative");
+        let trace = self
+            .observation
+            .as_ref()
+            .and(ticket.ownership.queue_trace.as_ref())
+            .cloned();
         match self.engine.enqueue(
             PendingEntry::new(scheduling, Arc::new(ticket)),
             per_function_cap,
         ) {
-            Ok(()) => Ok(()),
+            Ok(ticket) => {
+                if let Some(observation) = &self.observation {
+                    // The worker may already be submitting. Use the ticket's
+                    // timestamp, so ordering does not depend on stdout order.
+                    observation.record("QUEUED", &ticket, trace.as_deref(), ticket.enqueued_at);
+                }
+                Ok(())
+            }
             Err(entry) => {
                 let guard = entry.payload.take_queued_input();
                 drop(entry);
@@ -507,6 +613,11 @@ impl QueueRuntime {
     #[cfg(feature = "sync-queue")]
     pub(crate) fn sync_enabled(&self) -> bool {
         self.sync.as_ref().is_some_and(|module| module.enabled())
+    }
+
+    #[cfg(all(feature = "sync-queue", feature = "runtime-config"))]
+    pub(crate) fn sync_module(&self) -> Option<&SyncQueueModule> {
+        self.sync.as_deref()
     }
 
     #[cfg(feature = "sync-queue")]
@@ -562,6 +673,10 @@ impl QueueRuntime {
             cap,
         ) {
             Ok(()) => {
+                #[cfg(test)]
+                if let Some(settle) = self.before_fresh_admitted.get() {
+                    settle(self);
+                }
                 self.capacity
                     .record_sync_metric(function, SyncQueueMetric::Admitted);
                 Ok(())
@@ -595,7 +710,14 @@ impl QueueRuntime {
         if !self.capacity.is_active(&generation) {
             return Err(SyncEnqueueError::Refused);
         }
+        #[cfg(not(test))]
         let now = Instant::now();
+        #[cfg(test)]
+        let now = self
+            .retry_admission_now
+            .get()
+            .copied()
+            .unwrap_or_else(Instant::now);
         let Some(deadline) =
             sync_queue::queue_deadline(now, module.runtime_snapshot().max_queue_wait_nanos)
         else {
@@ -687,6 +809,16 @@ impl QueueRuntime {
             failure = Some(WorkerError::Join(message));
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    #[cfg(all(test, unix, feature = "sync-queue"))]
+    pub(crate) fn pending_ticket_deadlines(&self) -> Vec<(TicketId, Option<Instant>)> {
+        self.engine.pending_ticket_deadlines()
+    }
+
+    #[cfg(all(test, feature = "sync-queue"))]
+    pub(crate) fn engine_for_test(&self) -> &SchedulerEngine<QueuedTicket> {
+        &self.engine
     }
 
     pub(crate) fn snapshot(&self) -> EngineQueueSnapshot {

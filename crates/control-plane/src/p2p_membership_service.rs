@@ -22,7 +22,9 @@ use tokio::{
 use crate::{
     java_text::java_is_blank,
     p2p_application_envelope::{self, ApplicationMessage, InboundApplication},
-    p2p_application_requests::{self, ApplicationClient, ApplicationRequests, OutboundRequest},
+    p2p_application_requests::{
+        self, ApplicationClient, ApplicationRequests, Command, OutboundRequest, OutboundSend,
+    },
     p2p_endpoint::{ApplicationEndpoint, Endpoint},
     p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
@@ -71,6 +73,8 @@ enum ApplicationReply {
         reply: ReplyFuture,
         timeout: Duration,
     },
+    #[cfg(feature = "p2p-discovery")]
+    Subscribed(crate::p2p_messaging::SubscriptionFuture),
 }
 
 impl ApplicationReply {
@@ -82,6 +86,8 @@ impl ApplicationReply {
                 reply,
                 timeout: budget,
             } => timeout(budget, reply).await.ok(),
+            #[cfg(feature = "p2p-discovery")]
+            Self::Subscribed(reply) => reply.await.ok(),
         }
     }
 }
@@ -92,6 +98,11 @@ pub(crate) struct ApplicationRoute {
 }
 
 impl ApplicationRoute {
+    #[cfg(feature = "p2p-discovery")]
+    pub(crate) fn topic(&self) -> &'static str {
+        self.topic
+    }
+
     pub(crate) fn new(
         topic: &'static str,
         payload_size: Option<usize>,
@@ -147,6 +158,8 @@ impl ApplicationRoute {
 pub(crate) struct ApplicationResponder {
     routes: Vec<ApplicationRoute>,
     permits: Arc<Semaphore>,
+    #[cfg(feature = "p2p-discovery")]
+    subscriptions: Option<Arc<crate::p2p_messaging::Subscriptions>>,
 }
 
 impl ApplicationResponder {
@@ -154,7 +167,36 @@ impl ApplicationResponder {
         Self {
             routes,
             permits: Arc::new(Semaphore::new(APPLICATION_REPLY_LIMIT)),
+            #[cfg(feature = "p2p-discovery")]
+            subscriptions: None,
         }
+    }
+
+    #[cfg(feature = "p2p-discovery")]
+    pub(crate) fn with_subscriptions(
+        mut self,
+        subscriptions: Arc<crate::p2p_messaging::Subscriptions>,
+    ) -> Self {
+        self.subscriptions = Some(subscriptions);
+        self
+    }
+
+    fn prepare(
+        &self,
+        topic: &str,
+        member: &Arc<Member>,
+        payload: &[u8],
+    ) -> Option<ApplicationReply> {
+        if let Some(route) = self.routes.iter().find(|route| topic == route.topic) {
+            return route.prepare(member, payload);
+        }
+        #[cfg(feature = "p2p-discovery")]
+        if let Some(subscriptions) = self.subscriptions.as_ref() {
+            return subscriptions
+                .prepare(topic, member, payload)
+                .map(ApplicationReply::Subscribed);
+        }
+        None
     }
 }
 
@@ -432,7 +474,7 @@ enum Message {
     ApplicationRequest(OutboundRequest),
     ApplicationReply {
         sender: String,
-        correlation: String,
+        correlation: Option<String>,
         reply: ApplicationReply,
         permit: OwnedSemaphorePermit,
     },
@@ -529,6 +571,9 @@ impl Owner {
                                 permit: _permit,
                             } => {
                                 let Some(reply) = reply.resolve().await else {
+                                    return Ok(());
+                                };
+                                let Some(correlation) = correlation else {
                                     return Ok(());
                                 };
                                 let bytes = p2p_application_envelope::encode(
@@ -629,16 +674,32 @@ impl Owner {
                     if self.state != ParticipationState::Active || rejoining.is_some() {
                         command.unavailable();
                     } else {
-                        let member = self.confirmed.get(&command.peer)
-                            .filter(|record| record.status != MemberStatus::Leaving)
-                            .map(|record| Arc::clone(&record.member));
-                        if let Some(member) = member {
-                            let address = member.address.clone();
-                            if let Some(request) = self.requests.begin(command, member, &self.bootstrap.local_member().address) {
-                                outgoing.push_back((address, Message::ApplicationRequest(request)));
+                        let sender = &self.bootstrap.local_member().address;
+                        match command {
+                            Command::Request(command) => {
+                                let member = self.confirmed.get(&command.peer)
+                                    .filter(|record| record.status != MemberStatus::Leaving)
+                                    .map(|record| Arc::clone(&record.member));
+                                if let Some(member) = member {
+                                    let address = member.address.clone();
+                                    if let Some(request) = self.requests.begin(command, member, sender) {
+                                        outgoing.push_back((address, Message::ApplicationRequest(request)));
+                                    }
+                                } else {
+                                    command.unknown_peer();
+                                }
                             }
-                        } else {
-                            command.unknown_peer();
+                            Command::Send(command) => {
+                                let confirmed = self.confirmed.values()
+                                    .filter(|record| record.status != MemberStatus::Leaving)
+                                    .map(|record| &record.member);
+                                if let Some(send) = command.prepare(confirmed, sender) {
+                                    sends.spawn(async move {
+                                        send_application_message(send).await;
+                                        None
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -944,7 +1005,14 @@ impl Owner {
                 topic,
                 correlation,
                 payload,
-            }) => self.application_reply(sender, &topic, correlation, payload),
+            }) if !correlation.is_empty() => {
+                self.application_reply(sender, &topic, Some(correlation), payload)
+            }
+            Ok(InboundApplication::Send {
+                sender,
+                topic,
+                payload,
+            }) => self.application_reply(sender, &topic, None, payload),
             _ => None,
         };
         reply.into_iter().collect()
@@ -954,20 +1022,16 @@ impl Owner {
         &self,
         sender: String,
         topic: &str,
-        correlation: String,
+        correlation: Option<String>,
         payload: &[u8],
     ) -> Option<Outbound> {
         let handler = self.application.as_ref()?;
-        if correlation.is_empty() {
-            return None;
-        }
-        let route = handler.routes.iter().find(|route| topic == route.topic)?;
         let peer = self
             .confirmed
             .values()
             .find(|peer| peer.status != MemberStatus::Leaving && peer.member.address == sender)?;
         let permit = Arc::clone(&handler.permits).try_acquire_owned().ok()?;
-        let reply = route.prepare(&peer.member, payload)?;
+        let reply = handler.prepare(topic, &peer.member, payload)?;
         Some((
             peer.member.address.clone(),
             Message::ApplicationReply {
@@ -1254,6 +1318,29 @@ impl Owner {
     }
 }
 
+async fn send_application_message(send: OutboundSend) {
+    let OutboundSend {
+        members,
+        bytes,
+        mut answer,
+        broadcast,
+        permit: _permit,
+    } = send;
+    let count = members.len();
+    for member in members {
+        let result = tokio::select! {
+            biased;
+            _ = answer.closed() => return,
+            result = p2p_transport::send(&member.address, &bytes) => result,
+        };
+        if !broadcast && result.is_err() {
+            let _ = answer.send(result.map(|()| count));
+            return;
+        }
+    }
+    let _ = answer.send(Ok(count));
+}
+
 fn suspicion_timeout(total_members: usize) -> Duration {
     const SUSPICION_MULTIPLIER: u32 = 5;
     let rounds = usize::BITS - total_members.leading_zeros();
@@ -1289,6 +1376,31 @@ mod tests {
 
     fn participation_publisher() -> watch::Sender<ParticipationState> {
         watch::channel(ParticipationState::Active).0
+    }
+
+    #[tokio::test]
+    async fn broadcast_counts_a_failed_write_while_send_returns_its_error() {
+        let unreachable = Arc::new(Member {
+            address: "127.0.0.1:0".into(),
+            ..local("unreachable")
+        });
+        for broadcast in [true, false] {
+            let (answer, response) = oneshot::channel();
+            send_application_message(OutboundSend {
+                members: vec![Arc::clone(&unreachable)],
+                bytes: b"event".to_vec(),
+                answer,
+                broadcast,
+                permit: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+            })
+            .await;
+            let result = response.await.unwrap();
+            if broadcast {
+                assert_eq!(result.unwrap(), 1);
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[tokio::test]

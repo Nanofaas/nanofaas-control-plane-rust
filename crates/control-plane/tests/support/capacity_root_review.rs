@@ -1,6 +1,29 @@
 //! Independent regressions for the retained-entry sequence reported in Java #288.
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn replica_capacity_cannot_publish_after_the_shorter_activation_deadline() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let registry = CapacityRegistry::new();
+    let generation = registry.register("fn", 1).unwrap();
+    assert!(registry.set_replica_dispatch_paused(&generation, true));
+
+    let prepare = Instant::now();
+    let route = prepare + Duration::from_secs(10);
+    assert!(!registry.publish_replica_capacity(&generation, 1, Some(prepare), Some(route)));
+    assert!(!registry.can_dispatch(&generation));
+    assert!(registry.try_acquire(&generation, || {}).is_none());
+
+    let valid_cutoff = prepare + Duration::from_secs(1);
+    assert!(registry.publish_replica_capacity(&generation, 1, Some(valid_cutoff), Some(route)));
+    advance(Duration::from_secs(1)).await;
+    assert!(registry.can_dispatch(&generation));
+    advance(Duration::from_secs(9)).await;
+    assert!(!registry.can_dispatch(&generation));
+}
+
 #[test]
 fn last_old_generation_release_prunes_the_fully_retired_entry_in_either_order() {
     for newest_first in [false, true] {

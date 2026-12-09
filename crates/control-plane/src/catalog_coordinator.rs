@@ -72,7 +72,7 @@ use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionResponse;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 #[cfg(any(
     test,
@@ -127,6 +127,23 @@ pub(crate) enum MutationError {
         feature = "containerd-backend",
     ))]
     Provider,
+    #[cfg(any(offload_one_shot, all(test, unix)))]
+    ReplicaControlOwned {
+        function: String,
+    },
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    ProviderUnavailable {
+        function: String,
+    },
+    #[cfg(any(
+        all(test, unix),
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
+    ))]
+    ImageRegistryUnavailable {
+        image: String,
+        details: String,
+    },
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     ImageValidation {
         image: String,
@@ -237,6 +254,7 @@ enum Planned {
 #[derive(Debug)]
 pub(crate) enum MutationOutcome {
     Function(FunctionResponse),
+    Updated(UpdateResult),
     Removed(FunctionResponse),
     NotFound,
     #[cfg(any(offload_one_shot, all(test, unix)))]
@@ -376,6 +394,17 @@ enum ManagedBackend<'a> {
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
+enum ProvisionFailure {
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    ImagePull,
+    Provider(Option<Vec<String>>),
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
 impl ManagedBackend<'_> {
     fn backend_id(&self) -> &str {
         match self {
@@ -467,13 +496,13 @@ impl ManagedBackend<'_> {
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
         _recovery: &CatalogEntry,
-    ) -> Result<ProvisionResult, Option<Vec<String>>> {
+    ) -> Result<ProvisionResult, ProvisionFailure> {
         match self {
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             Self::Kubernetes(provider) => provider
                 .provision(spec)
                 .await
-                .map_err(|error| error.cleanup_resources()),
+                .map_err(|error| ProvisionFailure::Provider(error.cleanup_resources())),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             Self::Docker(provider, callback) => provider
                 .provision(
@@ -482,7 +511,13 @@ impl ManagedBackend<'_> {
                     *callback,
                 )
                 .await
-                .map_err(|error| error.cleanup_resources()),
+                .map_err(|error| {
+                    if error.is_image_pull_failure() {
+                        ProvisionFailure::ImagePull
+                    } else {
+                        ProvisionFailure::Provider(error.cleanup_resources())
+                    }
+                }),
         }
     }
 
@@ -521,7 +556,12 @@ impl ManagedBackend<'_> {
                         .map_err(|error| error.cleanup_resources())?,
                 )
                 .await
-                .map_err(|error| error.cleanup_resources()),
+                .map_err(|error| match error {
+                    // The provider already fenced its replicas. A drain timeout
+                    // must not reopen the function before the next DELETE.
+                    DockerLifecycleError::DrainPending(replica) => Some(vec![replica]),
+                    error => error.cleanup_resources(),
+                }),
         }
     }
 
@@ -604,8 +644,10 @@ impl CatalogCoordinator {
     ) -> Result<FunctionResponse, MutationError> {
         match self.submit(Mutation::Register(Box::new(spec))).await? {
             MutationOutcome::Function(response) => Ok(response),
-            MutationOutcome::Removed(_) | MutationOutcome::NotFound => {
-                unreachable!("a register mutation cannot remove or miss a function")
+            MutationOutcome::Updated(_)
+            | MutationOutcome::Removed(_)
+            | MutationOutcome::NotFound => {
+                unreachable!("a register mutation must return a function")
             }
             #[cfg(any(offload_one_shot, all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
@@ -620,7 +662,7 @@ impl CatalogCoordinator {
         self: &Arc<Self>,
         name: &str,
         request: FunctionUpdateRequest,
-    ) -> Result<FunctionResponse, MutationError> {
+    ) -> Result<UpdateResult, MutationError> {
         match self
             .submit(Mutation::Update {
                 name: name.to_string(),
@@ -628,10 +670,10 @@ impl CatalogCoordinator {
             })
             .await?
         {
-            MutationOutcome::Function(response) => Ok(response),
+            MutationOutcome::Updated(result) => Ok(result),
             MutationOutcome::NotFound => Err(MutationError::NotFound),
-            MutationOutcome::Removed(_) => {
-                unreachable!("an update mutation cannot remove a function")
+            MutationOutcome::Function(_) | MutationOutcome::Removed(_) => {
+                unreachable!("an update mutation must return a PATCH result")
             }
             #[cfg(any(offload_one_shot, all(test, unix)))]
             MutationOutcome::PreparedOneShot(_)
@@ -787,15 +829,50 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider"
         )
     ))]
+    fn wake_up_scale_applied(desired: i32, pending: Option<WakeUpTransition>) -> bool {
+        desired > 0 && pending.is_none_or(|wake| wake.awaiting_ready())
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
     pub(crate) async fn wake_up(
         self: &Arc<Self>,
         target: &FunctionGeneration,
         deadline: Instant,
     ) -> Result<(), MutationError> {
-        self.submit(Mutation::WakeUp {
-            target: target.clone(),
-            deadline,
-        })
+        let (desired, pending) = self.wake_up_target(target).ok_or(MutationError::Provider)?;
+        // A caller waiting for readiness does not own another catalog mutation.
+        if Self::wake_up_scale_applied(desired, pending) {
+            return Ok(());
+        }
+        // Invocation admission already bounds these callers. They may wait for
+        // a catalog permit within their own deadline, without spawning a worker.
+        let permit = self
+            .admission
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| MutationError::Closed)?;
+        if deadline <= Instant::now() {
+            return Err(MutationError::Provider);
+        }
+        let (desired, pending) = self.wake_up_target(target).ok_or(MutationError::Provider)?;
+        if Self::wake_up_scale_applied(desired, pending) {
+            return Ok(());
+        }
+        self.submit_with_permit(
+            Mutation::WakeUp {
+                target: target.clone(),
+                deadline,
+            },
+            Some(permit),
+        )
         .await?;
         Ok(())
     }
@@ -863,7 +940,7 @@ impl CatalogCoordinator {
         {
             MutationOutcome::Removed(response) => Ok(Some(response)),
             MutationOutcome::NotFound => Ok(None),
-            MutationOutcome::Function(_) => {
+            MutationOutcome::Function(_) | MutationOutcome::Updated(_) => {
                 unreachable!("a remove mutation cannot return a function")
             }
             #[cfg(any(offload_one_shot, all(test, unix)))]
@@ -1037,6 +1114,14 @@ impl CatalogCoordinator {
         self: &Arc<Self>,
         mutation: Mutation,
     ) -> Result<MutationOutcome, MutationError> {
+        self.submit_with_permit(mutation, None).await
+    }
+
+    async fn submit_with_permit(
+        self: &Arc<Self>,
+        mutation: Mutation,
+        permit: Option<OwnedSemaphorePermit>,
+    ) -> Result<MutationOutcome, MutationError> {
         let (sender, receiver) = oneshot::channel();
         {
             let mut inner = self.lock_inner();
@@ -1046,11 +1131,14 @@ impl CatalogCoordinator {
             if inner.closed {
                 return Err(MutationError::Closed);
             }
-            let permit = self
-                .admission
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| MutationError::Busy)?;
+            let permit = match permit {
+                Some(permit) => permit,
+                None => self
+                    .admission
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| MutationError::Busy)?,
+            };
             // Reap completed owned tasks on the mutation path itself. The
             // admission semaphore already bounds live tasks; this keeps the
             // shutdown join set from retaining one handle per completed
@@ -1097,9 +1185,31 @@ impl CatalogCoordinator {
         {
             // Evict records for retired generations before admitting another transition.
             let registry = self.lock_registry();
-            self.lock_inner()
+            let mut inner = self.lock_inner();
+            inner
                 .one_shot
                 .retain(|name, phase| registry.generation(name) == Some(phase.target.id));
+            let affected = match &mutation {
+                Mutation::Update { name, .. } => Some((name, true)),
+                Mutation::Scale { name, source, .. } => {
+                    Some((name, *source == ScaleSource::Explicit))
+                }
+                _ => None,
+            };
+            if let Some((name, explicit)) = affected
+                && inner
+                    .one_shot
+                    .get(name)
+                    .is_some_and(|phase| phase.phase != OneShotPhase::Released)
+            {
+                return Err(if explicit {
+                    MutationError::ReplicaControlOwned {
+                        function: name.clone(),
+                    }
+                } else {
+                    MutationError::Provider
+                });
+            }
         }
         #[cfg(any(offload_one_shot, all(test, unix)))]
         match &mutation {
@@ -1142,15 +1252,6 @@ impl CatalogCoordinator {
             observed,
         } = &mutation
         {
-            #[cfg(any(offload_one_shot, all(test, unix)))]
-            if self
-                .lock_inner()
-                .one_shot
-                .get(name)
-                .is_some_and(|phase| phase.phase != OneShotPhase::Released)
-            {
-                return Err(MutationError::Provider);
-            }
             #[cfg(any(
                 test,
                 all(
@@ -1228,7 +1329,7 @@ impl CatalogCoordinator {
         ))]
         if let Mutation::WakeUp { target, deadline } = &mutation {
             let (desired, pending) = self.wake_up_target(target).ok_or(MutationError::Provider)?;
-            if desired > 0 && pending.is_none_or(|wake| wake.awaiting_ready()) {
+            if Self::wake_up_scale_applied(desired, pending) {
                 let response = self
                     .lock_registry()
                     .replica_target(&target.function)?
@@ -1343,6 +1444,7 @@ impl CatalogCoordinator {
         // Snapshot construction happens under the registry lock and is released
         // before any filesystem work. The serialization mutex keeps this
         // snapshot coherent with the later visible commit.
+        let is_update = matches!(&mutation, Mutation::Update { .. });
         let (mut candidate, planned, function_generation, removed_generation) = {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
@@ -1413,7 +1515,12 @@ impl CatalogCoordinator {
         };
 
         match planned {
-            Planned::NoChange(response) => return Ok(MutationOutcome::Function(response)),
+            Planned::NoChange(response) => {
+                return Ok(MutationOutcome::Updated(UpdateResult {
+                    response,
+                    changed: false,
+                }));
+            }
             Planned::NotFound => return Ok(MutationOutcome::NotFound),
             Planned::Function(_) | Planned::Removed(_) => {}
         }
@@ -1485,6 +1592,12 @@ impl CatalogCoordinator {
         }
 
         let outcome = match planned {
+            Planned::Function(response) if is_update => {
+                Ok(MutationOutcome::Updated(UpdateResult {
+                    response,
+                    changed: true,
+                }))
+            }
             Planned::Function(response) => Ok(MutationOutcome::Function(response)),
             Planned::Removed(response) => Ok(MutationOutcome::Removed(response)),
             Planned::NoChange(_) | Planned::NotFound => {
@@ -1697,7 +1810,7 @@ impl CatalogCoordinator {
         let token = provider
             .pause_one_shot_admission(name)
             .ok_or(MutationError::Provider)?;
-        if !provider.resume_one_shot_retained(name, &token, expires_at) {
+        if !provider.resume_one_shot_retained(name, &token, expires_at, expires_at) {
             return Err(MutationError::Provider);
         }
         provider
@@ -1752,9 +1865,12 @@ impl CatalogCoordinator {
             let token = provider
                 .pause_one_shot_admission(name)
                 .ok_or(MutationError::Provider)?;
-            if window.prepare_until <= Instant::now()
-                || !provider.resume_one_shot_retained(name, &token, Some(window.route_until))
-            {
+            if !provider.resume_one_shot_retained(
+                name,
+                &token,
+                Some(window.prepare_until),
+                Some(window.route_until),
+            ) {
                 return Err(MutationError::Provider);
             }
             Some(provider)
@@ -1764,6 +1880,7 @@ impl CatalogCoordinator {
         if !self.capacity.publish_replica_capacity(
             &change.target,
             change.status.ready_replicas,
+            Some(window.prepare_until),
             Some(window.route_until),
         ) {
             if let Some(provider) = held_provider {
@@ -1832,7 +1949,7 @@ impl CatalogCoordinator {
         self.drain_one_shot(target, provider, None).await?;
         if !self
             .capacity
-            .publish_replica_capacity(target, configured, None)
+            .publish_replica_capacity(target, configured, None, None)
         {
             return Err(MutationError::Provider);
         }
@@ -1937,6 +2054,15 @@ impl CatalogCoordinator {
                 "containerd registration requires DEPLOYMENT execution mode".to_owned(),
             ));
         }
+        if spec
+            .image_pull_secrets
+            .as_ref()
+            .is_some_and(|secrets| !secrets.is_empty())
+        {
+            return Err(MutationError::Unsupported(
+                "imagePullSecrets are not supported by the containerd provider".to_owned(),
+            ));
+        }
         self.lock_registry()
             .validate_register(&spec.name, self.limits.max_functions)?;
         Ok(())
@@ -1986,7 +2112,16 @@ impl CatalogCoordinator {
     > {
         let prepared = prepare_many(config, &spec.image, desired, self.limits.max_bytes)
             .await
-            .map_err(map_containerd_prepare_error)?;
+            .map_err(|error| {
+                if error.is_image_pull_failure() {
+                    MutationError::ImageRegistryUnavailable {
+                        image: spec.image.clone(),
+                        details: error.to_string(),
+                    }
+                } else {
+                    map_containerd_prepare_error(error)
+                }
+            })?;
         let mut objects = std::collections::BTreeMap::new();
         prepared
             .store_pending(&mut objects, self.limits.max_bytes)
@@ -2016,10 +2151,15 @@ impl CatalogCoordinator {
         if desired == 0 && !supports_ordinary_dispatch(&spec.to_function_spec()) {
             return self.run_containerd_empty_register(spec).await;
         }
-        config
-            .probe_availability()
-            .await
-            .map_err(map_containerd_prepare_error)?;
+        config.probe_availability().await.map_err(|error| {
+            if error.is_connection_failure() {
+                MutationError::ProviderUnavailable {
+                    function: spec.name.clone(),
+                }
+            } else {
+                map_containerd_prepare_error(error)
+            }
+        })?;
         if desired == 0 {
             return self.run_containerd_empty_register(spec).await;
         }
@@ -2646,6 +2786,17 @@ impl CatalogCoordinator {
         let generation = candidate
             .generation(&name)
             .expect("registered candidate has an identity");
+        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        if matches!(provider, ManagedBackend::Docker(..))
+            && spec
+                .image_pull_secrets
+                .as_ref()
+                .is_some_and(|secrets| !secrets.is_empty())
+        {
+            return Err(MutationError::Unsupported(
+                "imagePullSecrets are not supported by the Docker provider".to_owned(),
+            ));
+        }
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         provider
             .validate_registration_image(&function_spec)
@@ -2656,7 +2807,14 @@ impl CatalogCoordinator {
             })?;
         let result = match provider.provision(&function_spec, &recovery).await {
             Ok(result) => result,
-            Err(resources) => {
+            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            Err(ProvisionFailure::ImagePull) => {
+                return Err(MutationError::ImageRegistryUnavailable {
+                    image: spec.image,
+                    details: "container image pull failed".to_owned(),
+                });
+            }
+            Err(ProvisionFailure::Provider(resources)) => {
                 if let Some(resources) = resources {
                     self.retain_register_recovery(recovery, resources).await?;
                 }
@@ -2823,7 +2981,10 @@ impl CatalogCoordinator {
                 provider.update_spec(&entry, true).await?;
                 self.lock_registry().set_pending_update(name, false);
             }
-            return Ok(MutationOutcome::Function(response));
+            return Ok(MutationOutcome::Updated(UpdateResult {
+                response,
+                changed: pending,
+            }));
         }
 
         self.save_optional(candidate.catalog_entries()).await?;
@@ -2857,7 +3018,7 @@ impl CatalogCoordinator {
         let rollout = pending || previous_timeout != entry.spec.timeout_ms;
         provider.update_spec(&entry, rollout).await?;
         self.lock_registry().set_pending_update(name, false);
-        Ok(MutationOutcome::Function(response))
+        Ok(MutationOutcome::Updated(UpdateResult { response, changed }))
     }
 
     #[cfg(any(

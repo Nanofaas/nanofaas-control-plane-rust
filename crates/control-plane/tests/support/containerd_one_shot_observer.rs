@@ -44,6 +44,50 @@ fn receipt_reply(
     )
 }
 
+#[tokio::test]
+async fn pending_release_wait_cannot_claim_a_replacement_slot() {
+    use tokio::time::Instant;
+
+    let admission = Arc::new(ContainerdAdmission::default());
+    let probe = ReadinessProbe::new().unwrap();
+    let endpoint = "http://127.0.0.1:8080";
+    assert!(admission.install_one_shot(
+        "fn",
+        vec![one_shot_slot(&admission, "old", endpoint, "r1")],
+        &probe,
+        Duration::from_secs(1),
+    ));
+    let mut previous = admission.acquire("fn", "previous", 1).unwrap();
+    assert!(previous.mark_dispatched());
+    drop(previous);
+    let waiting = admission.acquire_releasing_one_shot(
+        "fn",
+        "waiting",
+        1,
+        Instant::now() + Duration::from_secs(1),
+    );
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("expected a receipt wait"),
+        () = std::future::ready(()) => {},
+    }
+    admission.close_and_take("fn");
+    assert!(admission.install_one_shot(
+        "fn",
+        vec![one_shot_slot(&admission, "new", endpoint, "r2")],
+        &probe,
+        Duration::from_secs(1),
+    ));
+    tokio::select! {
+        biased;
+        result = &mut waiting => assert!(result.is_none()),
+        () = std::future::ready(()) => panic!("replacement must end the old wait"),
+    }
+    assert!(admission.acquire("fn", "fresh", 1).is_some());
+    admission.join_shutdown().await.unwrap();
+}
+
 async fn wait_for_requests(runtime: &crate::kubernetes_http_fixture::Fixture, count: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while runtime.requests().len() < count {

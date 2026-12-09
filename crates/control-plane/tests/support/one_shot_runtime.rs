@@ -22,6 +22,7 @@ struct RuntimeState {
 }
 
 pub(crate) struct OneShotRuntime {
+    pub(crate) addr: SocketAddr,
     state: Arc<RuntimeState>,
     shutdown: Option<oneshot::Sender<()>>,
     handle: Option<JoinHandle<()>>,
@@ -39,6 +40,7 @@ impl OneShotRuntime {
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .expect("bind one-shot runtime fixture");
+        let addr = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -48,6 +50,7 @@ impl OneShotRuntime {
                 .await;
         });
         Self {
+            addr,
             state,
             shutdown: Some(shutdown_tx),
             handle: Some(handle),
@@ -108,7 +111,12 @@ impl Drop for OneShotRuntime {
     }
 }
 
-async fn health() -> StatusCode {
+async fn health(State(state): State<Arc<RuntimeState>>) -> StatusCode {
+    state
+        .paths
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push("/health".to_owned());
     StatusCode::OK
 }
 

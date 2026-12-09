@@ -59,6 +59,51 @@ async fn fetch_document(server: &TestServer) -> (HttpResponse, Value) {
     (response, document)
 }
 
+#[test]
+fn composed_document_describes_provider_and_retry_errors_for_enabled_modules() {
+    let document: Value =
+        serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT).unwrap();
+    let paths = &document["paths"];
+    let register = &paths["/v1/functions"]["post"]["responses"];
+    let managed = cfg!(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-deployment-provider"
+    ));
+    assert_eq!(register["501"].is_object(), !managed);
+    let unavailable = register["503"]["description"].as_str().unwrap();
+    assert_eq!(unavailable.contains("IMAGE_REGISTRY_UNAVAILABLE"), managed);
+    let scale_conflict =
+        paths["/v1/functions/{name}/replicas"]["put"]["responses"]["409"]["description"].as_str();
+    assert_eq!(
+        scale_conflict.is_some_and(|text| text.contains("REPLICA_CONTROL_OWNED")),
+        managed
+    );
+    let headers = &paths["/v1/functions/{name}:invoke"]["post"]["responses"]["408"]["headers"];
+    assert!(headers["X-Execution-Id"].is_object());
+    assert_eq!(
+        headers["X-NanoFaaS-Execution-Node"].is_object(),
+        cfg!(offload_one_shot)
+    );
+}
+
+#[cfg(all(feature = "build-metadata", feature = "runtime-config"))]
+#[tokio::test]
+async fn enabled_build_metadata_and_runtime_config_routes_are_documented() {
+    let server = TestServer::start(Config {
+        runtime_config_enabled: true,
+        ..experimental_config()
+    })
+    .await;
+    let (_, document) = fetch_document(&server).await;
+    for path in ["/modules/build-metadata", "/v1/admin/runtime-config"] {
+        assert!(document["paths"][path]["get"].is_object(), "{path}");
+        let response = request(server.api_addr, "GET", path, &[], &[]).await;
+        assert_eq!(response.status, 200, "{path}: {}", response.text());
+    }
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn served_document_is_the_versioned_m1_subset() {
     let server = TestServer::start(experimental_config()).await;
@@ -201,6 +246,21 @@ async fn served_document_is_the_versioned_m1_subset() {
     };
     #[cfg(not(feature = "build-metadata"))]
     let expected = base_public_operations();
+    #[cfg(feature = "runtime-config")]
+    let expected = {
+        let mut expected = expected;
+        expected.extend(
+            [
+                "get /v1/admin/runtime-config",
+                "get /v1/admin/runtime-config/{namespace}",
+                "patch /v1/admin/runtime-config/{namespace}",
+                "post /v1/admin/runtime-config/{namespace}/validate",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        expected
+    };
     #[cfg(feature = "p2p-discovery")]
     let expected = {
         let mut expected = expected;
@@ -231,6 +291,7 @@ async fn served_document_is_the_versioned_m1_subset() {
         "/openapi.yaml",
         "/actuator/health",
         "/v1/internal/executions/{executionId}:complete",
+        #[cfg(not(feature = "runtime-config"))]
         "/v1/admin/runtime-config",
     ] {
         assert!(

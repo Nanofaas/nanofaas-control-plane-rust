@@ -648,6 +648,89 @@ mod tests {
     }
 
     #[test]
+    fn membership_collection_bounds_are_checked_in_sync_ack_and_gossip() {
+        let over_limit = u32::try_from(MAX_RECORDS + 1).unwrap();
+        for count in [0, over_limit, i32::MAX as u32, u32::MAX] {
+            for kind in [SyncKind::Sync, SyncKind::Ack] {
+                let mut frame =
+                    encode_control(kind.qualifier(), "127.0.0.1:7733", "bounds").unwrap();
+                frame.object(OBJECT, Class::Sync).unwrap();
+                write_block(&mut frame.bytes, &count.to_be_bytes()).unwrap();
+                if count == 0 {
+                    frame.bytes.push(END_BLOCK_DATA);
+                    let message = decode(&frame.bytes).unwrap();
+                    assert_eq!(message.kind, kind);
+                    assert!(message.records.is_empty());
+                } else {
+                    // For MAX_RECORDS + 1, the bytes-remaining guard alone
+                    // would pass. Assert the error from the count check.
+                    frame.bytes.resize(frame.bytes.len() + MAX_RECORDS + 1, 0);
+                    let error = decode(&frame.bytes).unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                    assert_eq!(
+                        error.to_string(),
+                        "membership record count exceeds its limit"
+                    );
+                }
+            }
+
+            let mut frame = Encoder::new();
+            frame
+                .headers(&[("q", "sc/gossip/req"), ("sender", "127.0.0.1:7733")])
+                .unwrap();
+            frame.object(OBJECT, Class::GossipRequest).unwrap();
+            write_block(&mut frame.bytes, &count.to_be_bytes()).unwrap();
+            if count == 0 {
+                let mut from = Vec::new();
+                write_modified_utf(&mut from, "sender").unwrap();
+                write_block(&mut frame.bytes, &from).unwrap();
+                frame.bytes.push(END_BLOCK_DATA);
+                assert!(gossip::decode(&frame.bytes).unwrap().entries.is_empty());
+            } else {
+                frame.bytes.resize(frame.bytes.len() + MAX_RECORDS + 1, 0);
+                let error = gossip::decode(&frame.bytes).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(error.to_string(), "gossip entry count exceeds its limit");
+            }
+        }
+    }
+
+    #[test]
+    fn membership_collections_accept_the_exact_shared_limit() {
+        for kind in [SyncKind::Sync, SyncKind::Ack] {
+            let mut message = decode(&captured(kind.qualifier())).unwrap();
+            let record = Arc::clone(&message.records[0]);
+            message.records.resize(MAX_RECORDS, record);
+            let decoded = decode(&encode(&message).unwrap()).unwrap();
+            assert_eq!(decoded, message);
+        }
+
+        let mut message = gossip::decode(&captured("sc/gossip/req")).unwrap();
+        let entry = message.entries[0].clone();
+        message.entries.resize(MAX_RECORDS, entry);
+        let decoded = gossip::decode(&gossip::encode(&message).unwrap()).unwrap();
+        assert_eq!(decoded, message);
+    }
+
+    #[test]
+    fn maximum_incarnation_is_preserved_in_membership_messages() {
+        for kind in [SyncKind::Sync, SyncKind::Ack] {
+            let frame = captured(kind.qualifier());
+            let mut message = decode(&frame).unwrap();
+            Arc::make_mut(&mut message.records[0]).incarnation = i32::MAX;
+            let decoded = decode(&encode(&message).unwrap()).unwrap();
+            assert_eq!(decoded, message);
+            assert_eq!(decoded.records[0].incarnation, i32::MAX);
+        }
+
+        let mut message = gossip::decode(&captured("sc/gossip/req")).unwrap();
+        Arc::make_mut(&mut message.entries[0].record).incarnation = i32::MAX;
+        let decoded = gossip::decode(&gossip::encode(&message).unwrap()).unwrap();
+        assert_eq!(decoded, message);
+        assert_eq!(decoded.entries[0].record.incarnation, i32::MAX);
+    }
+
+    #[test]
     fn references_preserve_shared_objects_and_java_utf() {
         let member = Arc::new(Member {
             id: "edge-one".to_owned(),

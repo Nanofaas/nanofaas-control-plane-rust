@@ -72,6 +72,13 @@ fn print_usage() {
         "  --max-api-connections N    Inbound API sockets (default 1024); management has 8 separate slots."
     );
     println!("  --metrics-profile PROFILE  basic (default) or soak; adds ownership gauges.");
+    println!("  --nanofaas.log.format FORMAT  text (default) or json (NANOFAAS_LOG_FORMAT).");
+    println!(
+        "  --nanofaas.log.level LEVEL    minimum dispatch log level (NANOFAAS_LOG_LEVEL, default INFO)."
+    );
+    println!(
+        "  --nanofaas.log.service NAME   log service name (NANOFAAS_LOG_SERVICE, default control-plane)."
+    );
     println!("  --retry-initial-backoff-ms MS  Initial retry delay (default 100).");
     println!("  --retry-max-backoff-ms MS      Maximum retry delay (default 2000).");
     println!(

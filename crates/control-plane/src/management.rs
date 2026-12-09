@@ -306,6 +306,61 @@ fn application_metrics(state: &AppState, output: &mut String) {
             labeled_sample(output, metric, &[("function", name)], pick(*counters));
         }
     }
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    offload_metrics(output, &counters);
+}
+
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+fn offload_metrics(
+    output: &mut String,
+    counters: &BTreeMap<String, crate::capacity::ApplicationCounters>,
+) {
+    use crate::capacity::OffloadTrigger;
+
+    let attempts = "nanofaas_offload_total";
+    let failures = "nanofaas_offload_failure_total";
+    if counters
+        .values()
+        .any(|entry| entry.offload.attempts != [0; 3])
+    {
+        labeled_header(
+            output,
+            attempts,
+            "Subscribed remote offload attempts.",
+            "counter",
+        );
+        for (function, entry) in counters {
+            for trigger in OffloadTrigger::ALL {
+                let count = entry.offload.attempts[trigger as usize];
+                if count != 0 {
+                    labeled_sample(
+                        output,
+                        attempts,
+                        &[("function", function), ("trigger", trigger.label())],
+                        count,
+                    );
+                }
+            }
+        }
+    }
+    if counters.values().any(|entry| entry.offload.failures != 0) {
+        labeled_header(
+            output,
+            failures,
+            "Remote offload gateway failures.",
+            "counter",
+        );
+        for (function, entry) in counters {
+            if entry.offload.failures != 0 {
+                labeled_sample(
+                    output,
+                    failures,
+                    &[("function", function)],
+                    entry.offload.failures,
+                );
+            }
+        }
+    }
 }
 
 /// Original timer families and the profile gauge. Function timers are emitted

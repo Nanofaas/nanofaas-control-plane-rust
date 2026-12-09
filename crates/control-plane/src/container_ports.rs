@@ -90,18 +90,16 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_loopback_probes_do_not_reuse_a_recent_port() {
+    fn a_thousand_concurrent_loopback_draws_do_not_reuse_a_port() {
+        const WORKERS: usize = 4;
+        const DRAWS: usize = 1_000;
         let ports = HostPortAllocator::default();
         let allocated: HashSet<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4)
+            let workers: Vec<_> = (0..WORKERS)
                 .map(|_| {
                     scope.spawn(|| {
-                        (0..8)
-                            .map(|_| {
-                                ports
-                                    .next_port(std::net::Ipv4Addr::LOCALHOST.into())
-                                    .unwrap()
-                            })
+                        (0..DRAWS / WORKERS)
+                            .map(|_| ports.next_port(Ipv4Addr::LOCALHOST.into()).unwrap())
                             .collect::<Vec<_>>()
                     })
                 })
@@ -111,7 +109,7 @@ mod tests {
                 .flat_map(|worker| worker.join().unwrap())
                 .collect()
         });
-        assert_eq!(allocated.len(), 32);
+        assert_eq!(allocated.len(), DRAWS);
         assert!(!allocated.contains(&0));
     }
 }

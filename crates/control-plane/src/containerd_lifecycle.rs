@@ -10,7 +10,7 @@ use std::{
 
 use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep, timeout_at};
 
 use nanofaas_containerd_transport_probe::{
     Client, ImageConfigError, ImageProcess, OciProcessOverrides, Platform, RuntimeOptions,
@@ -263,6 +263,15 @@ impl std::error::Error for LifecycleError {
 }
 
 impl LifecycleError {
+    pub(crate) fn is_connection_failure(&self) -> bool {
+        matches!(self, Self::Connect(_))
+    }
+
+    /// A failed Transfer RPC, after local request construction succeeded.
+    pub(crate) fn is_image_pull_failure(&self) -> bool {
+        matches!(self, Self::Transfer(TransferError::Rpc(_)))
+    }
+
     /// A catalog byte-budget rejection must be reported as a save failure, not
     /// as a runtime/provider failure. Other record errors still fence the
     /// registration before any per-attempt RPC.
@@ -1072,6 +1081,63 @@ fn replica_cgroups_path_distinguishes_systemd_and_cgroupfs() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn containerd_systemd_scopes_are_distinct_and_survive_catalog_reload() {
+    use nanofaas_containerd_transport_probe::{ImageUser, compose_oci_spec_any};
+    use std::collections::BTreeSet;
+
+    let location = RecoveryLocation {
+        socket_path: "/run/containerd/containerd.sock".into(),
+        namespace: "nanofaas".into(),
+        state_directory: "/var/lib/nanofaas/state".into(),
+        receipt_directory: "/var/lib/nanofaas/cni".into(),
+    };
+    let other_namespace = RecoveryLocation {
+        namespace: "other".into(),
+        ..location.clone()
+    };
+    let other_socket = RecoveryLocation {
+        socket_path: "/run/other/containerd.sock".into(),
+        ..location.clone()
+    };
+    let oci_scope = |attempt: &AttemptRecord| {
+        let path = replica_cgroups_path("user.slice", &attempt.identity.container_id, true);
+        let overrides = owned_process_overrides(OciProcessOverrides::default(), Some(&path), None);
+        let spec = compose_oci_spec_any(&ImageProcess::default(), &ImageUser::default(), overrides)
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&spec.value).unwrap()["linux"]["cgroupsPath"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let mut scopes = BTreeSet::new();
+    for configured in [&location, &location, &other_namespace, &other_socket] {
+        let mut attempt = new_attempt(configured, "parent-snapshot".into());
+        attempt.phase = AttemptPhase::Published;
+        let scope = oci_scope(&attempt);
+        assert_eq!(
+            scope,
+            format!("user.slice:nanofaas:{}", attempt.identity.container_id)
+        );
+        assert!(scopes.insert(scope.clone()));
+
+        let mut objects = BTreeMap::new();
+        crate::containerd_recovery::store_single(
+            &mut objects,
+            AttemptIntent::Desired,
+            &attempt,
+            4096,
+        )
+        .unwrap();
+        let recovered = crate::containerd_recovery::read_single(&objects, 4096)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.verify_location(configured), Ok(()));
+        assert_eq!(oci_scope(&recovered), scope);
+    }
+}
+
 /// One exact owned replica recovered for ordinary admission. The immutable
 /// attempt ID, never the address, is the pool key.
 pub(crate) struct RecoveredReplica {
@@ -1138,6 +1204,7 @@ enum ObserverLifecycle {
 pub(crate) struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
     wake: Arc<Notify>,
+    slot_changed: Arc<Notify>,
     observer: Mutex<ObserverLifecycle>,
 }
 
@@ -1181,6 +1248,7 @@ impl ContainerdAdmission {
         poll_interval: Duration,
     ) -> Arc<ReleaseObserver> {
         let wake = Arc::clone(&self.wake);
+        let slot_changed = Arc::clone(&self.slot_changed);
         let weak = Arc::downgrade(self);
         let readiness = readiness.clone();
         let interval = poll_interval.max(Duration::from_millis(1));
@@ -1198,7 +1266,9 @@ impl ContainerdAdmission {
                     // Receipt I/O owns only the exact slot snapshot.
                     drop(admission);
                     for slot in slots {
-                        let _ = slot.observe_release(&readiness).await;
+                        if slot.observe_release(&readiness).await {
+                            slot_changed.notify_waiters();
+                        }
                     }
                     sleep(interval).await;
                 }
@@ -1254,6 +1324,7 @@ impl ContainerdAdmission {
             _ => None,
         };
         *lifecycle = ObserverLifecycle::Closed(observer);
+        self.slot_changed.notify_waiters();
     }
 
     /// Keep the join handle owned by the admission if awaiting it is cancelled.
@@ -1379,6 +1450,9 @@ impl ContainerdAdmission {
         for slot in &departing {
             slot.begin_drain();
         }
+        if !departing.is_empty() {
+            self.slot_changed.notify_waiters();
+        }
         Ok(Some(departing))
     }
 
@@ -1395,7 +1469,10 @@ impl ContainerdAdmission {
                 membership.pool.close();
                 Some(ContainerdDrain(membership))
             }
-            FunctionMembership::OneShot(_) => None,
+            FunctionMembership::OneShot(_) => {
+                self.slot_changed.notify_waiters();
+                None
+            }
         }
     }
 
@@ -1498,6 +1575,7 @@ impl ContainerdAdmission {
                     };
                     !slot.confirm_removed(id)
                 });
+                self.slot_changed.notify_waiters();
                 return;
             }
             None => return,
@@ -1607,6 +1685,54 @@ impl ContainerdAdmission {
                     .find_map(|slot| slot.acquire(execution_id, attempt))
                     .map(ContainerdLease::OneShot)
             }
+        }
+    }
+
+    /// Wait only for slots in the original membership. Holding an Arc keeps
+    /// identity stable, but reservation still requires membership under lock.
+    pub(crate) async fn acquire_releasing_one_shot(
+        &self,
+        function: &str,
+        execution_id: &str,
+        attempt: i32,
+        mut deadline: Instant,
+    ) -> Option<ContainerdLease> {
+        let mut original: Option<Vec<Arc<OneShotReplica>>> = None;
+        loop {
+            let changed = self.slot_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let functions = self
+                    .functions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let FunctionMembership::OneShot(slots) = functions.get(function)? else {
+                    return None;
+                };
+                let now = Instant::now();
+                if now >= deadline || slots.iter().any(|slot| slot.owns_execution(execution_id)) {
+                    return None;
+                }
+                let mut candidates = slots.iter().filter(|slot| {
+                    original
+                        .as_ref()
+                        .is_none_or(|old| old.iter().any(|previous| Arc::ptr_eq(previous, slot)))
+                });
+                // Snapshot the pending releases before trying the slots: the
+                // observer can clear occupancy without the membership lock.
+                let until = candidates
+                    .clone()
+                    .filter_map(|slot| slot.release_wait_until(now))
+                    .max();
+                if let Some(lease) = candidates.find_map(|slot| slot.acquire(execution_id, attempt))
+                {
+                    return (Instant::now() < deadline).then_some(ContainerdLease::OneShot(lease));
+                }
+                deadline = deadline.min(until?);
+                original.get_or_insert_with(|| slots.clone());
+            }
+            timeout_at(deadline, changed).await.ok()?;
         }
     }
 
@@ -2221,6 +2347,23 @@ async fn ready_endpoint(
         return Err(LifecycleError::Unready);
     }
     Ok(format!("{base}/invoke"))
+}
+
+#[cfg(test)]
+#[test]
+fn containerd_brackets_ipv6_endpoint_from_a_cni_result() {
+    let result = serde_json::json!({"ips": [{"address": "fd00::2/64"}]});
+    let address = nanofaas_containerd_transport_probe::first_task_address(
+        &result,
+        Path::new("/run/netns/replica"),
+        "eth0",
+    )
+    .unwrap()
+    .expect("CNI result must yield a replica address");
+    assert_eq!(
+        host_url(address.to_canonical(), FUNCTION_PORT),
+        "http://[fd00::2]:8080"
+    );
 }
 
 /// Retry cleanup from the persisted identity after checking the exact location.

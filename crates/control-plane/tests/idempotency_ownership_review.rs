@@ -50,7 +50,14 @@ async fn concurrent_keyed_waiters_share_one_execution_and_replay_original_payloa
         ..FakeUpstreamConfig::default()
     })
     .await;
-    let server = start(&upstream).await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        waiters_global: 8,
+        waiters_per_function: 8,
+        ..Config::default()
+    })
+    .await;
+    register(&server, &upstream, "key-review").await;
     let addr = server.api_addr;
     let mut callers = tokio::task::JoinSet::new();
     for _ in 0..8 {
@@ -79,6 +86,24 @@ async fn concurrent_keyed_waiters_share_one_execution_and_replay_original_payloa
     })
     .await
     .expect("eight independent waiters were not admitted");
+    let occupied = server.state.invocation_snapshot();
+    assert_eq!(occupied.waiters_by_name["key-review"], 8);
+    assert_eq!(occupied.executions_global, 1);
+    assert_eq!(occupied.live, 1);
+    assert_eq!(occupied.outcomes, 0);
+    for _ in 0..100 {
+        let refused = request(
+            addr,
+            "POST",
+            "/v1/functions/key-review:invoke",
+            &headers("shared"),
+            br#"{"input":2}"#,
+        )
+        .await;
+        assert_eq!(refused.status, 429);
+        assert_eq!(refused.json()["resource"], "waiter");
+        assert_eq!(server.state.invocation_snapshot(), occupied);
+    }
     assert_eq!(upstream.request_count(), 1);
     release.send(true).unwrap();
     let mut original = None;
@@ -95,17 +120,44 @@ async fn concurrent_keyed_waiters_share_one_execution_and_replay_original_payloa
     }
     // Java keys do not hash or compare the request payload. A later payload
     // must return the original keyed result, without executing again.
-    let replay = request(
-        addr,
-        "POST",
-        "/v1/functions/key-review:invoke",
-        &headers("shared"),
-        br#"{"input":999}"#,
-    )
-    .await;
-    assert_eq!(replay.status, 200);
-    assert_eq!(Some(replay.json()), original);
+    for _ in 0..8 {
+        callers.spawn(async move {
+            request(
+                addr,
+                "POST",
+                "/v1/functions/key-review:invoke",
+                &headers("shared"),
+                br#"{"input":999}"#,
+            )
+            .await
+        });
+    }
+    while let Some(replay) = callers.join_next().await {
+        let replay = replay.unwrap();
+        assert_eq!(replay.status, 200);
+        assert_eq!(Some(replay.json()), original);
+    }
     assert_eq!(upstream.request_count(), 1);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let snapshot = server.state.invocation_snapshot();
+            if snapshot.waiters_global == 0
+                && snapshot.live == 0
+                && snapshot.input_bytes_global == 0
+            {
+                break;
+            }
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("all started deliveries and the physical attempt must drain");
+    let drained = server.state.invocation_snapshot();
+    assert_eq!(drained.waiters_global, 0);
+    assert_eq!(drained.executions_global, 0);
+    assert_eq!(drained.live, 0);
+    assert_eq!(drained.input_bytes_global, 0);
+    assert_eq!(drained.outcomes, 1);
     server.shutdown().await;
     upstream.shutdown().await;
 }

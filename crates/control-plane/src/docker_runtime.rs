@@ -46,6 +46,27 @@ impl RuntimeError {
 }
 
 impl DockerRuntime {
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
+    pub(crate) async fn image_inventory(
+        &self,
+        timeout: std::time::Duration,
+        limit: usize,
+    ) -> Result<
+        crate::deployment_result::ImageInventorySnapshot,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        use crate::deployment_result::{ImageInventoryKind, ImageInventorySnapshot};
+        let entries = match self {
+            Self::Engine(engine) => engine.image_inventory(timeout, limit).await?,
+            Self::Cli(cli) => cli.image_inventory(timeout, limit).await?,
+        };
+        Ok(ImageInventorySnapshot {
+            kind: ImageInventoryKind::LocalEngine,
+            collected_at: std::time::SystemTime::now(),
+            entries,
+        })
+    }
+
     pub(crate) fn cli_adapter(&self) -> Option<&std::ffi::OsStr> {
         match self {
             Self::Engine(_) => None,

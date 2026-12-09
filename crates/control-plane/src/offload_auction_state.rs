@@ -936,6 +936,126 @@ mod tests {
     }
 
     #[test]
+    fn seller_rejects_a_different_image_and_keeps_distinct_local_generations() {
+        let mut state = seller();
+        let (solver, limits) = solver();
+        let prices = SellerPrices::new(0.0, 0.0).unwrap();
+        assert!(state.receive_bid(bid(0, "a", "memory", 0, 0.0)));
+        assert!(
+            state
+                .close_round(&solver, &limits, prices)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(state.next_round());
+
+        let mut wrong_image = bid(1, "a", "demand", 1, 0.01);
+        wrong_image.bid.version = "v2".into();
+        assert!(!state.receive_bid(wrong_image));
+        assert!(state.bids.is_empty());
+        assert!(state.receive_bid(bid(1, "a", "demand", 1, 0.01)));
+        let grants = state.close_round(&solver, &limits, prices).unwrap();
+        let [grant] = grants.as_slice() else {
+            panic!("expected exactly one grant, got {grants:?}");
+        };
+        assert_eq!(
+            (&*grant.buyer, &*grant.version, grant.quantity),
+            ("a", "v1", 1)
+        );
+        assert_eq!((grant.buyer_generation, grant.seller_generation), (3, 7));
+    }
+
+    #[test]
+    fn higher_bid_in_the_next_round_cannot_take_a_previous_buyers_capacity() {
+        let mut state = seller();
+        let (solver, limits) = solver();
+        let prices = SellerPrices::new(0.0, 0.0).unwrap();
+        assert!(state.receive_bid(bid(0, "a", "memory", 0, 0.0)));
+        assert!(
+            state
+                .close_round(&solver, &limits, prices)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(state.next_round());
+        assert!(state.receive_bid(bid(1, "a", "first", 2, 0.01)));
+        let first = state.close_round(&solver, &limits, prices).unwrap();
+        let [original] = first.as_slice() else {
+            panic!("expected one grant for the first buyer, got {first:?}");
+        };
+        assert_eq!((&*original.buyer, original.quantity), ("a", 2));
+        assert!(state.next_round());
+        assert!(state.receive_bid(bid(2, "b", "better", 2, 100.0)));
+        assert!(
+            state
+                .close_round(&solver, &limits, prices)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(state.status, RoundStatus::Closed);
+        assert_eq!(state.assignments(), std::slice::from_ref(original));
+    }
+
+    #[test]
+    fn aggregate_and_unit_bids_preserve_quantities_price_and_buyer_ties() {
+        let (solver, limits) = solver();
+        let prices = SellerPrices::new(0.0, 0.0).unwrap();
+        for (orders, expected) in [
+            (
+                [("a", 1, 0.02), ("b", 3, 0.01)],
+                BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 1)]),
+            ),
+            (
+                [("a", 3, 0.01), ("b", 3, 0.01)],
+                BTreeMap::from([("a".to_owned(), 2)]),
+            ),
+        ] {
+            for reverse in [false, true] {
+                for unit_bids in [false, true] {
+                    let mut state = seller();
+                    assert!(state.receive_bid(bid(0, "a", "memory", 0, 0.0)));
+                    assert!(
+                        state
+                            .close_round(&solver, &limits, prices)
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(state.next_round());
+
+                    let mut messages = Vec::new();
+                    for (buyer, count, price) in orders {
+                        if unit_bids {
+                            for index in 0..count {
+                                messages.push(bid(1, buyer, &index.to_string(), 1, price));
+                            }
+                        } else {
+                            messages.push(bid(1, buyer, "aggregate", count, price));
+                        }
+                    }
+                    if reverse {
+                        messages.reverse();
+                    }
+                    for message in messages {
+                        assert!(state.receive_bid(message));
+                    }
+                    let grants = state.close_round(&solver, &limits, prices).unwrap();
+                    let mut quantities = BTreeMap::new();
+                    for grant in grants {
+                        assert!(!grant.ready);
+                        *quantities.entry(grant.buyer).or_default() += grant.quantity;
+                    }
+                    assert_eq!(
+                        quantities, expected,
+                        "reverse={reverse} unit_bids={unit_bids}"
+                    );
+                    assert_eq!(state.local_offers()[0].price, 0.01);
+                    assert_eq!(state.desired_replicas().next().unwrap().1, 2);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn failed_restricted_solve_retains_the_plan_and_emits_no_grant() {
         let mut seller = seller();
         let (solver, limits) = solver();

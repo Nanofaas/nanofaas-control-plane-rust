@@ -482,6 +482,162 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn offload_v2_auctions_keep_the_same_decisions_when_utc_labels_move() {
+        use crate::offload_auction_state::RoundStatus;
+        use crate::offload_round_inbox::InboundPeer;
+        use tokio::sync::{mpsc, oneshot};
+
+        async fn deliver(
+            target: mpsc::Sender<InboundPeer>,
+            sender: &'static str,
+            bytes: Arc<[u8]>,
+        ) -> Option<Vec<u8>> {
+            let (reply, result) = oneshot::channel();
+            target
+                .send(InboundPeer {
+                    topic: EpochTopic::Auction,
+                    sender: sender.into(),
+                    bytes,
+                    reply,
+                })
+                .await
+                .unwrap();
+            Some(result.await.unwrap().wire().to_vec())
+        }
+
+        let mut baseline = None;
+        for utc_anchor in ["2026-01-01T00:00:00Z", "2046-06-01T13:00:00Z"] {
+            let mut snapshot = snapshot();
+            let settings = &mut Arc::get_mut(&mut snapshot).unwrap().settings;
+            settings.schema_version = 2;
+            settings.session_id = Some("session".into());
+            settings.anchor = utc_anchor.parse().unwrap();
+            settings.memory_capacity_mib = 2;
+            settings.flow_quantum = 1.0;
+            settings.negotiation.max_rounds = 10;
+
+            let labels = settings.logical_labels(0).unwrap();
+            let start = Instant::now();
+            tokio::time::advance(Duration::from_nanos(20)).await;
+            let configure = |node: &str, peer: &str, load: f64| {
+                let mut input = input_for(node, labels);
+                input.local_fallback = false;
+                input.identities[0].forecast_rate = load;
+                input.problem.memory_capacity_mib = 2;
+                input.problem.functions[0].load = load;
+                input.problem.functions[0].utilization = 1.0;
+                ConfiguredEpoch::begin(
+                    input,
+                    &snapshot,
+                    0,
+                    format!("{node}-run"),
+                    Arc::new(BTreeMap::from([(peer.to_owned(), format!("{peer}-run"))])),
+                    start,
+                    Duration::from_secs(2),
+                )
+                .unwrap()
+            };
+            let mut buyer = configure("buyer", "seller", 7.0);
+            let mut seller = configure("seller", "buyer", 0.0);
+            let (to_buyer, mut buyer_inbox) = buyer.inbound_channel();
+            let (to_seller, mut seller_inbox) = seller.inbound_channel();
+            let buyer_send = |peer, bytes| {
+                assert_eq!(peer, "seller");
+                deliver(to_seller.clone(), "buyer", bytes)
+            };
+            let seller_send = |peer, bytes| {
+                assert_eq!(peer, "buyer");
+                deliver(to_buyer.clone(), "seller", bytes)
+            };
+            let (buyer_result, seller_result) = tokio::join!(
+                buyer.drive(&mut buyer_inbox, &buyer_send, || true, |_| {}),
+                seller.drive(&mut seller_inbox, &seller_send, || true, |_| {}),
+            );
+            assert_eq!(buyer_result, Progress::Completed);
+            assert_eq!(seller_result, Progress::Completed);
+            let decisions = [buyer, seller].map(|configured| {
+                let (coordinator, _, _) = configured.into_activation();
+                assert_eq!(coordinator.position(), (9, Phase::Check));
+                let timing = coordinator.logical_timing().unwrap();
+                assert_eq!(timing.activation, start + Duration::from_secs(2));
+                assert_eq!(coordinator.auction_deadline_nanos(), AUCTION_NANOS);
+                let auction = coordinator.auction();
+                assert_eq!(auction.status(), RoundStatus::Finalized);
+                let replicas = auction
+                    .desired_replicas()
+                    .map(|(function, replicas)| (function.to_owned(), replicas))
+                    .collect::<BTreeMap<_, _>>();
+                let prices = auction
+                    .local_offers()
+                    .iter()
+                    .map(|offer| offer.price.to_bits())
+                    .collect::<Vec<_>>();
+                let quantity = auction
+                    .assignments()
+                    .iter()
+                    .map(|grant| grant.quantity)
+                    .sum::<i64>();
+                (replicas, prices, quantity)
+            });
+            assert!(decisions[0].2 > 0, "the buyer must receive a grant");
+            assert_eq!(decisions[0].2, decisions[1].2);
+            if let Some(baseline) = &baseline {
+                assert_eq!(&decisions, baseline);
+            } else {
+                baseline = Some(decisions);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offload_v2_auction_counts_time_before_the_solver_and_expires_at_its_deadline() {
+        let mut snapshot = snapshot();
+        let settings = &mut Arc::get_mut(&mut snapshot).unwrap().settings;
+        settings.schema_version = 2;
+        settings.session_id = Some("session".into());
+        settings.negotiation.max_rounds = 10;
+
+        let labels = settings.logical_labels(0).unwrap();
+        let started = Instant::now();
+        let configure = || {
+            let mut input = input_for("edge", labels);
+            input.local_fallback = false;
+            ConfiguredEpoch::begin(
+                input,
+                &snapshot,
+                0,
+                "edge-run".into(),
+                Arc::new(BTreeMap::new()),
+                started,
+                Duration::from_secs(2),
+            )
+        };
+        tokio::time::advance(Duration::from_nanos(20)).await;
+        assert_eq!(elapsed_nanos(started), 20);
+        let mut configured = configure().unwrap();
+        let (_sender, mut inbox) = configured.inbound_channel();
+        let progress = configured
+            .drive(
+                &mut inbox,
+                &|_, _| async { panic!("no peer traffic") },
+                || true,
+                |_| unreachable!("no incoming peer"),
+            )
+            .await;
+        assert_eq!(progress, Progress::Completed);
+        assert_eq!(configured.coordinator.position(), (9, Phase::Check));
+        assert_eq!(elapsed_nanos(started), 20);
+
+        let auction_budget = Duration::from_nanos(AUCTION_NANOS as u64);
+        let last_tick = started + auction_budget - Duration::from_nanos(1);
+        tokio::time::advance(last_tick - Instant::now()).await;
+        let mut at_last_tick = configure().unwrap();
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        assert_eq!(at_last_tick.advance(true), Progress::Expired);
+        assert!(matches!(configure(), Err(StartError::Expired)));
+    }
+
     #[test]
     fn v1_begin_uses_the_utc_window_and_a_monotonic_auction_deadline() {
         let snapshot = snapshot();

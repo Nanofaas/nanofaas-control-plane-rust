@@ -359,6 +359,44 @@ mod tests {
     }
 
     #[test]
+    fn ewma_distinguishes_pretraffic_windows_from_empty_windows_after_arrivals() {
+        let current = generation("echo", 1);
+        let mut observations = source(0.5, 1);
+        observations.reconcile(std::slice::from_ref(&current), &[], 0);
+        let cold = ewma(&mut observations, &current, 120);
+        assert_eq!(cold.status, ForecastStatus::Missing);
+        assert_eq!(cold.rate, None);
+        observations.record(&current.function, current.id, seconds(120), seconds(120));
+        assert_eq!(ewma(&mut observations, &current, 130).rate, Some(0.1));
+        assert_eq!(ewma(&mut observations, &current, 140).rate, Some(0.05));
+    }
+
+    #[test]
+    fn ewma_smooths_two_nonempty_windows_without_leaking_into_another_generation() {
+        let current = generation("echo", 1);
+        let replacement = generation("echo", 2);
+        let mut observations = source(0.5, 1);
+        assert_eq!(
+            ewma(&mut observations, &current, 0).status,
+            ForecastStatus::Missing
+        );
+        observations.reconcile(std::slice::from_ref(&current), &[], 0);
+        for (arrivals, at, expected) in [(100, 1, 10.0), (200, 11, 15.0)] {
+            for _ in 0..arrivals {
+                observations.record(&current.function, current.id, seconds(at), seconds(at));
+            }
+            assert_eq!(
+                ewma(&mut observations, &current, at + 9).rate,
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            ewma(&mut observations, &replacement, 20).status,
+            ForecastStatus::Missing
+        );
+    }
+
+    #[test]
     fn idle_gap_uses_the_same_closed_windows_for_ewma_and_trend() {
         let function = generation("echo", 1);
         let mut source = source(0.001, 1);

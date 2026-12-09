@@ -454,8 +454,15 @@ impl Owner {
         let prepared = while_busy(&mut scheduled, &node_id, peers_current, async {
             // An earlier drain can leave admissions fenced while physical work
             // finishes. Retry that retirement before another scheduled prepare.
-            if (claim.catch_up || self.lifecycle.draining) && !self.drain_and_release().await {
-                return false;
+            if claim.catch_up || self.lifecycle.draining {
+                self.administration.send_modify(|status| status.busy = true);
+                if !self.drain_and_release().await {
+                    self.administration.send_modify(|status| {
+                        status.busy = false;
+                        status.state = "FAILED";
+                    });
+                    return false;
+                }
             }
             if claim.catch_up {
                 self.events.record(super::Sample::catch_up(
@@ -472,6 +479,197 @@ impl Owner {
     }
 }
 
+#[cfg(test)]
+fn v2_initiation_test_snapshot() -> Arc<crate::offload_settings::Snapshot> {
+    use crate::offload_settings::{OneShotSettings, Snapshot};
+
+    let mut settings = OneShotSettings::decode(include_bytes!(
+        "../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+    ))
+    .unwrap();
+    settings.schema_version = 2;
+    settings.scheduled = true;
+    settings.session_id = Some("session".into());
+    settings.lead_time = SignedDuration::from_secs(5);
+    settings.period = SignedDuration::from_secs(60);
+    Arc::new(Snapshot {
+        revision: 1,
+        settings,
+    })
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn offload_v2_proposals_cross_two_triangles_once_despite_loss_and_retries() {
+    use super::initiation_codec::Kind;
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, OnceLock},
+    };
+
+    let graph = [
+        ("a", ["b", "c"].as_slice()),
+        ("b", &["a", "c"]),
+        ("c", &["a", "b", "d", "e"]),
+        ("d", &["c", "e"]),
+        ("e", &["c", "d"]),
+    ];
+    let config = v2_initiation_test_snapshot();
+    let routes = Arc::new(OnceLock::<BTreeMap<String, ScheduleInbox>>::new());
+    let attempts = Arc::new(Mutex::new(
+        BTreeMap::<(i64, &str, String), Vec<Arc<[u8]>>>::new(),
+    ));
+    let acknowledged = Arc::new(Mutex::new(BTreeMap::<(i64, &str, String), usize>::new()));
+    let contact = |node| PeerContact {
+        incarnation: format!("{node}-run"),
+        invocation_uri: None,
+    };
+    let mut nodes = BTreeMap::new();
+    let mut inboxes = BTreeMap::new();
+    let now = Instant::now();
+    for (name, neighbors) in graph {
+        let members = Arc::new(
+            neighbors
+                .iter()
+                .map(|&peer| (peer.to_owned(), contact(peer)))
+                .collect(),
+        );
+        let local = contact(name);
+        let routes = Arc::clone(&routes);
+        let attempts = Arc::clone(&attempts);
+        let acknowledged = Arc::clone(&acknowledged);
+        let (mut scheduled, inbox) = Scheduled::attach(ScheduleTransport::new(
+            move || Some(local.clone()),
+            move || Arc::clone(&members),
+            move |peer, bytes| {
+                let routes = Arc::clone(&routes);
+                let attempts = Arc::clone(&attempts);
+                let acknowledged = Arc::clone(&acknowledged);
+                async move {
+                    let message = Message::decode(&bytes).unwrap();
+                    assert_eq!(message.kind, Kind::Propose);
+                    assert_eq!(message.sender_id, name);
+                    let key = (message.epoch, name, peer.clone());
+                    let first = {
+                        let mut attempts = attempts.lock().unwrap();
+                        let packets = attempts.entry(key.clone()).or_default();
+                        packets.push(Arc::clone(&bytes));
+                        packets.len() == 1
+                    };
+                    if first && message.epoch == 0 && name == "c" && peer == "d" {
+                        return None;
+                    }
+                    let reply = routes.get().unwrap()[&peer]
+                        .enqueue(name, &bytes)?
+                        .await
+                        .ok()?;
+                    assert_eq!(reply, [1]);
+                    if first && message.epoch == 0 && name == "c" && peer == "e" {
+                        return None;
+                    }
+                    *acknowledged.lock().unwrap().entry(key).or_default() += 1;
+                    Some(reply)
+                }
+            },
+        ));
+        assert!(scheduled.initiation.arm(
+            Arc::clone(&config),
+            0,
+            SignedDuration::from_secs(20),
+            now
+        ));
+        inboxes.insert(name.to_owned(), inbox);
+        nodes.insert(name, scheduled);
+    }
+    assert!(routes.set(inboxes).is_ok());
+
+    let relay = |node: &mut Scheduled, name, claim: Claim| {
+        let local = contact(name);
+        let message = node
+            .initiation
+            .proposal(claim, (name, &local.incarnation))
+            .unwrap();
+        let (_, neighbors) = node.contacts();
+        node.forward(
+            message.encode().unwrap().into(),
+            local.incarnation.into(),
+            neighbors(),
+            4,
+            Duration::from_secs(1),
+        );
+        node.initiation.prepared(claim.epoch, true);
+    };
+    let mut prepared = BTreeMap::<&str, Vec<i64>>::new();
+    let mut activated = BTreeMap::<&str, Vec<i64>>::new();
+    for epoch in 0..=1 {
+        let deadline = nodes["a"].initiation.next_deadline().unwrap();
+        tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
+        let source = nodes.get_mut("a").unwrap();
+        let Some(Work::Prepare(claim)) = source.initiation.tick(Instant::now()) else {
+            panic!("only the source initiates epoch {epoch}");
+        };
+        assert_eq!(claim.epoch, epoch);
+        relay(source, "a", claim);
+        prepared.entry("a").or_default().push(epoch);
+        for _ in 0..80 {
+            for (&name, node) in &mut nodes {
+                while let Ok(packet) = node.inbox.try_recv() {
+                    if let Some(claim) = node.reply(packet, name, true, false) {
+                        assert_eq!(claim.epoch, epoch);
+                        assert!(!claim.catch_up);
+                        let epochs = prepared.entry(name).or_default();
+                        assert_ne!(epochs.last(), Some(&epoch), "duplicate claim at {name}");
+                        relay(node, name, claim);
+                        epochs.push(epoch);
+                    }
+                }
+            }
+            if nodes.values().all(|node| {
+                node.forwarding
+                    .as_ref()
+                    .is_some_and(JoinHandle::is_finished)
+            }) && prepared
+                .values()
+                .all(|epochs| epochs.last() == Some(&epoch))
+                && prepared.len() == nodes.len()
+            {
+                break;
+            }
+            tokio::time::advance(Duration::from_millis(5)).await;
+        }
+        for (&name, node) in &mut nodes {
+            assert_eq!(prepared[name], (0..=epoch).collect::<Vec<_>>(), "{name}");
+            assert!(node.forwarding.take().unwrap().is_finished(), "{name}");
+            assert!(node.inbox.try_recv().is_err(), "{name}");
+            let activation = node.initiation.next_deadline().unwrap();
+            assert!(
+                node.initiation
+                    .tick(activation - Duration::from_nanos(1))
+                    .is_none()
+            );
+            assert!(
+                matches!(node.initiation.tick(activation), Some(Work::Activate(id)) if id == epoch)
+            );
+            node.activated(epoch);
+            assert!(node.initiation.tick(activation).is_none());
+            activated.entry(name).or_default().push(epoch);
+        }
+    }
+    assert_eq!(prepared, activated);
+    let attempts = attempts.lock().unwrap();
+    let acknowledged = acknowledged.lock().unwrap();
+    assert_eq!(attempts.len(), 24);
+    for (edge, packets) in attempts.iter() {
+        let retries = edge.0 == 0 && edge.1 == "c" && matches!(edge.2.as_str(), "d" | "e");
+        assert_eq!(packets.len(), if retries { 2 } else { 1 }, "{edge:?}");
+        assert!(
+            packets.iter().all(|packet| packet == &packets[0]),
+            "{edge:?}"
+        );
+        assert_eq!(acknowledged[edge], 1, "{edge:?}");
+    }
+}
+
 #[cfg(all(test, offload_one_shot))]
 #[tokio::test]
 async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
@@ -481,6 +679,10 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
         p2p_membership_sync::Member,
     };
     use serde_json::json;
+    use std::{
+        io::ErrorKind,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     let bind = "127.0.0.1:0".parse().unwrap();
     let member = |id: &str| Member {
@@ -490,6 +692,8 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
         namespace: "default".into(),
     };
     let ingress = ScheduleIngress::new();
+    let eligible = Arc::new(AtomicBool::new(true));
+    let selected = Arc::clone(&eligible);
     let receiver = MembershipService::start_with_host(
         bind,
         member("edge-b"),
@@ -497,7 +701,7 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
         8,
         None,
         Some(ApplicationResponder::new(vec![ingress.route(
-            |member| member.id == "edge-a",
+            move |member| member.id == "edge-a" && selected.load(Ordering::Acquire),
             Duration::from_secs(2),
         )])),
     )
@@ -544,7 +748,7 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
             .unwrap(),
         [0]
     );
-    let (reply, ()) = tokio::join!(ask(wire), async {
+    let (reply, ()) = tokio::join!(ask(wire.clone()), async {
         let packet = timeout(Duration::from_secs(1), inbound.recv())
             .await
             .unwrap()
@@ -559,6 +763,142 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
     let status = Message::decode(&reply.unwrap()).unwrap();
     assert_eq!(status.sender_id, "edge-b");
     assert_eq!(status.epoch, 2);
+
+    eligible.store(false, Ordering::Release);
+    assert!(
+        receiver
+            .subscribe()
+            .borrow()
+            .iter()
+            .any(|peer| peer.id == "edge-a")
+    );
+    let rejected = client
+        .request("edge-b", INITIATION_TOPIC, wire, Duration::from_millis(250))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.kind(), ErrorKind::TimedOut);
+    assert!(matches!(
+        inbound.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    eligible.store(true, Ordering::Release);
+
+    let local = PeerContact {
+        incarnation: "run-b".into(),
+        invocation_uri: None,
+    };
+    let members = Arc::new(std::collections::BTreeMap::from([(
+        "edge-a".into(),
+        PeerContact {
+            incarnation: "run-a".into(),
+            invocation_uri: None,
+        },
+    )]));
+    let attach = || {
+        let local = local.clone();
+        let members = Arc::clone(&members);
+        Scheduled::attach(ScheduleTransport::new(
+            move || Some(local.clone()),
+            move || Arc::clone(&members),
+            |_, _| std::future::ready(None),
+        ))
+    };
+    let (mut owner, inbox) = attach();
+    ingress.publish(Some(inbox.clone()));
+    let config = v2_initiation_test_snapshot();
+    let delay = SignedDuration::from_secs(20);
+    let proposal = |epoch| {
+        let mut source = Initiation::default();
+        let now = Instant::now();
+        assert!(source.arm(Arc::clone(&config), epoch, delay, now));
+        let Some(Work::Prepare(claim)) = source.tick(now) else {
+            panic!("source proposes epoch {epoch}");
+        };
+        source
+            .proposal(claim, ("edge-a", "run-a"))
+            .unwrap()
+            .encode()
+            .unwrap()
+    };
+    assert!(
+        owner
+            .initiation
+            .arm(Arc::clone(&config), 0, delay, Instant::now())
+    );
+    owner.disarm();
+
+    async fn deliver(owner: &mut Scheduled) -> Option<Claim> {
+        let packet = timeout(Duration::from_secs(1), owner.inbox.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        owner.reply(packet, "edge-b", true, false)
+    }
+
+    let (rejected, claim) = tokio::join!(ask(proposal(0)), deliver(&mut owner));
+    assert_eq!(rejected.unwrap(), [0]);
+    assert!(claim.is_none());
+    assert!(
+        owner
+            .initiation
+            .arm(Arc::clone(&config), 1, delay, Instant::now())
+    );
+    let (stale, claim) = tokio::join!(ask(proposal(0)), deliver(&mut owner));
+    assert_eq!(stale.unwrap(), [0]);
+    assert!(claim.is_none());
+
+    let current = proposal(1);
+    let mut wrong_session = Message::decode(&current).unwrap();
+    wrong_session.session_id = "other-session".into();
+    let mut old_incarnation = Message::decode(&current).unwrap();
+    old_incarnation.incarnation = "old-run".into();
+    let mut shifted_labels = Message::decode(&current).unwrap();
+    let shift = SignedDuration::from_secs(1);
+    shifted_labels.starts_at = shifted_labels.starts_at.checked_add(shift).unwrap();
+    shifted_labels.ends_at = shifted_labels.ends_at.checked_add(shift).unwrap();
+    let mut old_version = Message::decode(&current).unwrap();
+    old_version.schema_version = 1;
+    for (reason, invalid) in [
+        ("session", wrong_session),
+        ("incarnation", old_incarnation),
+        ("UTC labels", shifted_labels),
+        ("schema version", old_version),
+    ] {
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        let (rejected, claim) = tokio::join!(ask(bytes), deliver(&mut owner));
+        assert_eq!(rejected.unwrap(), [0], "{reason}");
+        assert!(claim.is_none(), "{reason}");
+    }
+
+    let (accepted, claim) = tokio::join!(ask(current.clone()), deliver(&mut owner));
+    assert_eq!(accepted.unwrap(), [1]);
+    let claim = claim.unwrap();
+    assert_eq!(claim.epoch, 1);
+    assert!(!claim.catch_up);
+    let (duplicate, claim) = tokio::join!(ask(current), deliver(&mut owner));
+    assert_eq!(duplicate.unwrap(), [1]);
+    assert!(claim.is_none());
+
+    let next = proposal(2);
+    let mut retained_reply = inbox.enqueue("edge-a", &next).unwrap();
+    assert_eq!(owner.inbox.len(), 1);
+    assert_eq!(
+        retained_reply.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+    ingress.publish(None);
+    assert_eq!(ask(next.clone()).await.unwrap(), [0]);
+    owner.disarm();
+    drop(owner);
+    let (mut successor, successor_inbox) = attach();
+    assert!(successor.initiation.arm(config, 2, delay, Instant::now()));
+    ingress.publish(Some(successor_inbox));
+    assert!(retained_reply.await.is_err());
+    assert!(inbox.enqueue("edge-a", &next).is_none());
+    assert!(successor.inbox.is_empty());
+    let (accepted, claim) = tokio::join!(ask(next), deliver(&mut successor));
+    assert_eq!(accepted.unwrap(), [1]);
+    assert_eq!(claim.unwrap().epoch, 2);
     sender.close().await.unwrap();
     receiver.close().await.unwrap();
 }

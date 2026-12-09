@@ -359,6 +359,32 @@ async fn ordinary_drain_uses_one_deadline_for_multiple_leases() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn republishing_after_drain_timeout_reopens_ordinary_admission() {
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let pool = ManagedReplicaPool::new();
+    let backend = "engine-a";
+    pool.update_backends(vec![backend.into()]);
+    pool.update_limits(1, 1).unwrap();
+    let mut active = acquire(&pool);
+    assert!(active.mark_dispatched());
+    pool.begin_drain(backend);
+    let deadline = Instant::now() + Duration::from_millis(1);
+    assert!(!pool.wait_drained(backend, deadline).await);
+
+    pool.update_backends(vec![backend.into()]);
+    assert!(
+        pool.acquire().is_none(),
+        "the original lease keeps its slot"
+    );
+    drop(active);
+    let mut next = acquire(&pool);
+    assert_eq!(next.backend(), backend);
+    assert!(next.mark_dispatched());
+}
+
 #[test]
 fn readiness_change_between_acquire_and_send_fences_dispatch() {
     let pool = ManagedReplicaPool::new();

@@ -25,12 +25,74 @@ use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, request};
 use serde_json::{Value, json};
 use std::fs;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(all(target_os = "linux", feature = "container-deployment-provider"))]
+#[tokio::test]
+async fn binary_docker_replica_target_logs_only_accepted_requests() {
+    use docker_engine_fixture::{FakeDocker, version_response};
+
+    let fake = FakeDocker::start(vec![version_response()]).await;
+    let catalog = TempCatalog::new("managed-docker-scale-logging");
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.push("--nanofaas.container-local.runtime-adapter=docker-java".into());
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let mut process = ServerProcess::spawn(
+        &args,
+        &[
+            ("DOCKER_HOST", &docker_host),
+            ("NANOFAAS_LOG_FORMAT", "json"),
+        ],
+    );
+    wait_until_ready(management).await;
+    let result = post_function(
+        api,
+        &json!({
+            "name":"scale\u{2028}target", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
+            "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3},
+        }),
+    )
+    .await;
+    assert_eq!(result.status, 201, "{result:?}");
+    for (body, status) in [
+        (br#"{"replicas":-1}"#.as_slice(), 400),
+        (br#"{"replicas":0}"#.as_slice(), 200),
+    ] {
+        let response = request(
+            api,
+            "PUT",
+            "/v1/functions/scale%E2%80%A8target/replicas",
+            &json_headers(),
+            body,
+        )
+        .await;
+        assert_eq!(response.status, status, "{response:?}");
+    }
+
+    process.sigterm();
+    let output = process.wait(WAIT).await;
+    assert!(output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(!stdout.contains('\u{2028}'));
+    let event: Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(event["level"], "INFO");
+    assert_eq!(
+        event["message"],
+        r"Set replicas for function scale\u2028target to 0"
+    );
+    assert_eq!(
+        fake.requests().len(),
+        1,
+        "an unchanged target never calls Engine"
+    );
+}
 
 #[cfg(all(
     target_os = "linux",
@@ -312,6 +374,95 @@ async fn run_binary_docker_autoscaler(fail_first_removal: bool) {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
+async fn binary_docker_routes_each_colliding_slug_to_its_own_runtime() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    let pairs: [[(String, String); 2]; 4] = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/local-provider/docker-identity-http.json"
+    ))
+    .unwrap();
+    let first = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 57], 8080))).await;
+    let second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 58], 8080))).await;
+    let invoke_counts = || {
+        [&first, &second].map(|runtime| {
+            runtime
+                .paths()
+                .iter()
+                .filter(|path| path.as_str() == "/invoke")
+                .count()
+        })
+    };
+
+    for pair in pairs {
+        let fake = FakeDocker::start(vec![
+            version_response(),
+            ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+            ResponseSpec::json(201, r#"{"Id":"first-id"}"#),
+            ResponseSpec::empty(204),
+            ResponseSpec::json(200, r#"{"status":"Pulled"}"#),
+            ResponseSpec::json(201, r#"{"Id":"second-id"}"#),
+            ResponseSpec::empty(204),
+        ])
+        .await;
+        let catalog = TempCatalog::new("docker-colliding-names");
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        args.extend([
+            "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+            "--nanofaas.container-local.network-name=probe-network".to_owned(),
+        ]);
+        let docker_host = format!("unix://{}", fake.socket().display());
+        let process = ServerProcess::spawn_binary(
+            Path::new(common::process::BINARY),
+            &args,
+            &[("DOCKER_HOST", &docker_host)],
+        );
+        wait_until_ready(management).await;
+
+        for (name, _) in &pair {
+            let registered = post_function(
+                api,
+                &json!({
+                    "name": name, "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
+                    "maxRetries":0
+                }),
+            )
+            .await;
+            assert_eq!(registered.status, 201, "{name}: {registered:?}");
+        }
+        let mut expected = invoke_counts();
+        for (index, (name, _)) in pair.iter().enumerate() {
+            let encoded: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+            let path = format!("/v1/functions/{encoded}:invoke");
+            for _ in 0..6 {
+                let invoked = request(api, "POST", &path, &json_headers(), br#"{"input":1}"#).await;
+                assert_eq!(invoked.status, 200, "{name}: {invoked:?}");
+            }
+            expected[index] += 6;
+            assert_eq!(invoke_counts(), expected, "wrong backend for {name}");
+        }
+
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 7, "{requests:?}");
+        for ((name, suffix), request) in pair.iter().zip([&requests[2], &requests[5]]) {
+            assert_eq!(request.method, "POST");
+            assert_eq!(
+                request.path,
+                format!("/v1.44/containers/create?name=nanofaas-{suffix}-r1")
+            );
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["Labels"]["io.nanofaas.function"], name.as_str());
+        }
+        stop(process).await;
+    }
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
 async fn binary_docker_runs_and_restores_a_named_network_function() {
     use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
     use http_pool_fixture::{Fixture as Runtime, Mode};
@@ -344,8 +495,15 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         ResponseSpec::empty(204),
     ])
     .await;
-    let first = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 37], 8080))).await;
-    let second = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, 38], 8080))).await;
+    let (release_invocation, response_ready) = tokio::sync::watch::channel(true);
+    let first = Runtime::start_at(
+        Mode::Hold(response_ready),
+        SocketAddr::from(([127, 0, 0, 37], 8080)),
+    )
+    .await;
+    let (release_ready, ready) = tokio::sync::watch::channel(false);
+    let second =
+        Runtime::start_at(Mode::Hold(ready), SocketAddr::from(([127, 0, 0, 38], 8080))).await;
     let catalog = TempCatalog::new("managed-docker");
     let docker_host = format!("unix://{}", fake.socket().display());
     let measurement_binary = std::env::var_os("NANOFAAS_MEASURE_DOCKER_BINARY").map(PathBuf::from);
@@ -367,17 +525,42 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
 
     let (process, api, management) = spawn();
     wait_until_ready(management).await;
-    let registered = post_function(
-        api,
-        &json!({"name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT","maxRetries":0}),
-    )
-    .await;
+    let spec = json!({
+        "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT", "maxRetries":0
+    });
+    let registered = post_function(api, &spec).await;
     assert_eq!(registered.status, 201, "{registered:?}");
     assert_eq!(registered.json()["deploymentBackend"], "container-local");
     let mut before_restore = None;
     for (count, invoke_count) in [(2, 2), (1, 1)] {
         let body = serde_json::to_vec(&json!({"replicas":count})).unwrap();
-        let scaled = request(api, "PUT", REPLICAS, &json_headers(), &body).await;
+        let scaling =
+            tokio::spawn(
+                async move { request(api, "PUT", REPLICAS, &json_headers(), &body).await },
+            );
+        if count == 2 {
+            tokio::time::timeout(WAIT, async {
+                while !second.paths().iter().any(|path| path == "/health") {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("second replica reached the held readiness probe");
+
+            let during = request(api, "GET", REPLICAS, &[], &[]).await;
+            assert_eq!(during.status, 200, "{during:?}");
+            assert_eq!(
+                during.json(),
+                json!({"name":"echo","desiredReplicas":2,"readyReplicas":1})
+            );
+            let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
+            assert_eq!(invoked.status, 200, "{invoked:?}");
+            assert!(first.paths().iter().any(|path| path == "/invoke"));
+            assert!(!second.paths().iter().any(|path| path == "/invoke"));
+            assert!(!scaling.is_finished());
+            release_ready.send_replace(true);
+        }
+        let scaled = tokio::time::timeout(WAIT, scaling).await.unwrap().unwrap();
         assert_eq!(scaled.status, 200, "{scaled:?}");
         let status = request(api, "GET", REPLICAS, &[], &[]).await;
         assert_eq!(status.status, 200, "{status:?}");
@@ -438,13 +621,70 @@ async fn binary_docker_runs_and_restores_a_named_network_function() {
         measure_managed_dispatch(&process, api, false).await;
     }
 
-    let failed = request(api, "DELETE", "/v1/functions/echo", &[], &[]).await;
+    let invokes_seen = || {
+        first
+            .paths()
+            .iter()
+            .filter(|path| path.as_str() == "/invoke")
+            .count()
+    };
+    let before_held = invokes_seen();
+    release_invocation.send_replace(false);
+    let held = tokio::spawn(async move {
+        request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await
+    });
+    let bound = Duration::from_secs(2);
+    tokio::time::timeout(bound, async {
+        while invokes_seen() == before_held {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("runtime received the held invocation");
+
+    let before_delete = fake.requests().len();
+    let delete =
+        tokio::spawn(async move { request(api, "DELETE", "/v1/functions/echo", &[], &[]).await });
+    tokio::time::timeout(bound, async {
+        loop {
+            let function = request(api, "GET", "/v1/functions/echo", &[], &[]).await;
+            if function.status == 404 {
+                break;
+            }
+            assert_eq!(function.status, 200, "{function:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("DELETE detached the function while the runtime response was held");
+    let late = request(api, "POST", INVOKE, &json_headers(), br#"{"input":3}"#).await;
+    assert_eq!(late.status, 404, "{late:?}");
+    assert_eq!(invokes_seen(), before_held + 1);
+    assert_eq!(fake.requests().len(), before_delete);
+    assert!(!delete.is_finished());
+    assert!(!held.is_finished());
+
+    release_invocation.send_replace(true);
+    let finished = tokio::time::timeout(bound, held).await.unwrap().unwrap();
+    assert_eq!(finished.status, 200, "{finished:?}");
+    let failed = tokio::time::timeout(bound, delete).await.unwrap().unwrap();
     assert_eq!(failed.status, 409, "{failed:?}");
     assert_eq!(failed.json()["error"], "FUNCTION_REMOVAL_PENDING");
     let blocked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
     assert_eq!(blocked.status, 409, "{blocked:?}");
     assert_eq!(blocked.json()["error"], "FUNCTION_REMOVAL_PENDING");
-    let pending: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    let pending_bytes = catalog.bytes();
+    let before_rejected_mutations = fake.requests().len();
+    let duplicate = post_function(api, &spec).await;
+    assert_eq!(duplicate.status, 409, "{duplicate:?}");
+    assert_eq!(duplicate.json()["error"], "FUNCTION_REMOVAL_PENDING");
+    let scale = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":4}"#).await;
+    assert_eq!(scale.status, 409, "{scale:?}");
+    assert_eq!(scale.json()["error"], "FUNCTION_REMOVAL_PENDING");
+    assert_eq!(fake.requests().len(), before_rejected_mutations);
+    assert_eq!(catalog.bytes(), pending_bytes);
+
+    let pending: Value = serde_json::from_slice(&pending_bytes).unwrap();
     assert_eq!(
         pending["functions"][0]["deploymentMetadata"]["deploymentObjects"]["containerNamePrefix"],
         PREFIX
@@ -700,9 +940,24 @@ async fn docker_loopback_publication(one_shot: bool) {
     wait_until_ready(management).await;
     let spec = json!({
         "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT",
-        "maxRetries":0, "concurrency":1,
+        "maxRetries":0, "concurrency":1, "imagePullSecrets":[],
+        "resources":{"limits":{"memoryMiB":256}},
         "env":{"NANOFAAS_ONE_SHOT_PROFILE":one_shot.to_string()}
     });
+    let mut unsupported = spec.clone();
+    unsupported["imagePullSecrets"] = json!(["registry-secret"]);
+    let engine_requests = daemon.requests().len();
+    let rejected = post_function(api, &unsupported).await;
+    assert_eq!(rejected.status, 400, "{rejected:?}");
+    let error: Value = serde_json::from_slice(&rejected.body).unwrap();
+    assert_eq!(
+        error,
+        json!({
+            "error":"BAD_REQUEST",
+            "message":"imagePullSecrets are not supported by the Docker provider"
+        })
+    );
+    assert_eq!(daemon.requests().len(), engine_requests);
     let serve_runtime = async {
         let port = tokio::time::timeout(WAIT, async {
             loop {
@@ -712,9 +967,15 @@ async fn docker_loopback_publication(one_shot: bool) {
                     .find(|request| request.path.contains("/containers/create?"))
                 {
                     let body: Value = serde_json::from_slice(&create.body).unwrap();
-                    let binding = &body["HostConfig"]["PortBindings"]["8080/tcp"][0];
+                    let host = &body["HostConfig"];
+                    let binding = &host["PortBindings"]["8080/tcp"][0];
                     assert_eq!(binding["HostIp"], bind_ip.to_string());
-                    assert!(body["HostConfig"].get("NetworkMode").is_none());
+                    assert!(host.get("NetworkMode").is_none());
+                    assert_eq!(host["Memory"], 256 * 1024 * 1024);
+                    assert!(
+                        host.get("MemorySwap").is_none(),
+                        "omitting strict-memory must leave Docker's swap policy unset"
+                    );
                     let port: u16 = binding["HostPort"].as_str().unwrap().parse().unwrap();
                     assert_ne!(port, 0);
                     break port;
@@ -731,13 +992,30 @@ async fn docker_loopback_publication(one_shot: bool) {
     };
     let (registered, (runtime, port)) = tokio::join!(post_function(api, &spec), serve_runtime);
     assert_eq!(registered.status, 201, "{registered:?}");
+    assert!(registered.json()["endpointUrl"].is_null());
+    assert!(runtime.paths().iter().any(|path| path == "/health"));
     let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await;
     assert_eq!(invoked.status, 200, "{invoked:?}");
     stop(process).await;
 
+    // Older versions accepted Docker registrations with unused pull secrets.
+    let mut existing: Value =
+        serde_json::from_slice(&std::fs::read(&catalog.path).unwrap()).unwrap();
+    existing["functions"][0]["spec"]["imagePullSecrets"] = json!(["legacy-secret"]);
+    std::fs::write(&catalog.path, serde_json::to_vec(&existing).unwrap()).unwrap();
+
+    let original_target = existing["functions"][0]["deploymentMetadata"]["deploymentObjects"]
+        ["invocationTargetInstance"].clone();
+    assert!(original_target.is_string());
+    let original_paths = runtime.paths();
+
+    let restored_runtime = OneShotRuntime::start_at(SocketAddr::from((bind_ip, 0))).await;
+    restored_runtime.allow_response();
+    restored_runtime.allow_release();
+    assert_ne!(restored_runtime.addr.port(), port);
     let running = json!([{
         "Id":"host-replica", "Names":[format!("/{PREFIX}-r1")], "State":"running",
-        "Ports":[{"IP":bind_ip.to_string(), "PrivatePort":8080, "PublicPort":port, "Type":"tcp"}]
+        "Ports":[{"IP":bind_ip.to_string(), "PrivatePort":8080, "PublicPort":restored_runtime.addr.port(), "Type":"tcp"}]
     }]);
     let daemon = FakeDocker::start(vec![
         version_response(),
@@ -751,6 +1029,17 @@ async fn docker_loopback_publication(one_shot: bool) {
     wait_until_ready(management).await;
     let invoked = request(api, "POST", INVOKE, &json_headers(), br#"{"input":2}"#).await;
     assert_eq!(invoked.status, 200, "{invoked:?}");
+    let existing: Value = serde_json::from_slice(&std::fs::read(&catalog.path).unwrap()).unwrap();
+    assert_eq!(
+        existing["functions"][0]["spec"]["imagePullSecrets"],
+        json!(["legacy-secret"])
+    );
+    let objects = &existing["functions"][0]["deploymentMetadata"]["deploymentObjects"];
+    assert_eq!(objects["containerNamePrefix"], PREFIX);
+    assert_ne!(objects["invocationTargetInstance"], original_target);
+    let restored = request(api, "GET", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(restored.status, 200);
+    assert!(restored.json()["endpointUrl"].is_null());
     assert_eq!(
         request(api, "DELETE", "/v1/functions/echo", &[], &[])
             .await
@@ -771,16 +1060,195 @@ async fn docker_loopback_publication(one_shot: bool) {
             .any(|request| request.method == "DELETE"
                 && request.path == "/v1.44/containers/host-replica?force=1")
     );
-    assert_eq!(runtime.invoke_count(), 2);
+    assert_eq!(runtime.invoke_count(), 1);
+    assert_eq!(runtime.paths(), original_paths);
+    assert_eq!(restored_runtime.invoke_count(), 1);
+    let restored_paths = restored_runtime.paths();
+    assert!(restored_paths.iter().any(|path| path == "/health"));
     if one_shot {
         assert!(
-            runtime
-                .paths()
+            restored_paths
                 .iter()
                 .any(|path| path.starts_with("/runtime/executions/"))
         );
     }
+    restored_runtime.shutdown().await;
     runtime.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the Docker provider build and isolated named-network hosts entries"]
+async fn binary_docker_partial_scaling_keeps_survivors_and_retries_only_missing_work() {
+    use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
+    use http_pool_fixture::{Fixture as Runtime, Mode};
+
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+    let pull = || ResponseSpec::json(200, r#"{"status":"Pulled"}"#);
+    let create = |id| ResponseSpec::json(201, json!({"Id":id}).to_string());
+    let done = || ResponseSpec::empty(204);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull(),
+        create("id-1"),
+        done(),
+        pull(),
+        create("id-2"),
+        done(),
+        ResponseSpec::json(500, r#"{"message":"cannot create replica 3"}"#),
+        pull(),
+        create("id-3"),
+        done(),
+        done(),
+        ResponseSpec::json(500, r#"{"message":"cannot remove replica 2"}"#),
+        done(),
+        ResponseSpec::json(500, r#"{"message":"cannot remove replica 1"}"#),
+        done(),
+    ])
+    .await;
+    let mut runtimes = Vec::new();
+    for host in 37..=39 {
+        runtimes.push(
+            Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, host], 8080))).await,
+        );
+    }
+    let invoke_counts = || {
+        runtimes
+            .iter()
+            .map(|runtime| {
+                runtime
+                    .paths()
+                    .iter()
+                    .filter(|path| path.as_str() == "/invoke")
+                    .count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let catalog = TempCatalog::new("managed-docker-partial-scale");
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.extend([
+        "--nanofaas.container-local.runtime-adapter=docker-java".to_owned(),
+        "--nanofaas.container-local.network-name=probe-network".to_owned(),
+    ]);
+    let docker_host = format!("unix://{}", fake.socket().display());
+    let process = ServerProcess::spawn_binary(
+        Path::new(common::process::BINARY),
+        &args,
+        &[("DOCKER_HOST", &docker_host)],
+    );
+    wait_until_ready(management).await;
+    let registered = post_function(
+        api,
+        &json!({
+            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT", "maxRetries":0,
+        }),
+    )
+    .await;
+    assert_eq!(registered.status, 201, "{registered:?}");
+    let metadata = || {
+        let catalog: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+        catalog["functions"][0]["deploymentMetadata"].clone()
+    };
+    let original_target = metadata()["deploymentObjects"]["invocationTargetInstance"].clone();
+    assert!(original_target.is_string());
+
+    for (desired, response_code, ready) in [
+        (3, 500, 2),
+        (3, 200, 3),
+        (1, 500, 2),
+        (1, 200, 1),
+        (0, 500, 1),
+        (0, 200, 0),
+    ] {
+        let body = serde_json::to_vec(&json!({"replicas":desired})).unwrap();
+        let scaled = request(api, "PUT", REPLICAS, &json_headers(), &body).await;
+        assert_eq!(scaled.status, response_code, "{scaled:?}");
+        if response_code == 500 {
+            assert_eq!(scaled.json()["error"], "INTERNAL_ERROR");
+        }
+        let status = request(api, "GET", REPLICAS, &[], &[]).await;
+        assert_eq!(status.status, 200, "{status:?}");
+        assert_eq!(
+            status.json(),
+            json!({"name":"echo","desiredReplicas":desired,"readyReplicas":ready})
+        );
+        let persisted = metadata();
+        assert_eq!(persisted["desiredReplicas"], desired);
+        assert_eq!(
+            persisted["deploymentObjects"]["invocationTargetInstance"],
+            original_target
+        );
+
+        if ready == 0 {
+            continue;
+        }
+        let previous = invoke_counts();
+        for _ in 0..6 {
+            let invoked = request(
+                api,
+                "POST",
+                "/v1/functions/echo:invoke",
+                &json_headers(),
+                br#"{"input":1}"#,
+            )
+            .await;
+            assert_eq!(invoked.status, 200, "{invoked:?}");
+        }
+        let current = invoke_counts();
+        for (index, (&old, &new)) in previous.iter().zip(&current).enumerate() {
+            assert_eq!(
+                new > old,
+                index < ready as usize,
+                "r{} at target {desired}",
+                index + 1
+            );
+        }
+        assert_eq!(
+            current.iter().sum::<usize>() - previous.iter().sum::<usize>(),
+            6
+        );
+    }
+
+    stop(process).await;
+    let requests = fake.requests();
+    let container_changes: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.contains("/containers/"))
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(
+        container_changes,
+        [
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r1"
+            ),
+            ("POST", "/v1.44/containers/id-1/start"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2"
+            ),
+            ("POST", "/v1.44/containers/id-2/start"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r3"
+            ),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r3"
+            ),
+            ("POST", "/v1.44/containers/id-3/start"),
+            ("DELETE", "/v1.44/containers/id-3?force=1"),
+            ("DELETE", "/v1.44/containers/id-2?force=1"),
+            ("DELETE", "/v1.44/containers/id-2?force=1"),
+            ("DELETE", "/v1.44/containers/id-1?force=1"),
+            ("DELETE", "/v1.44/containers/id-1?force=1"),
+        ]
+    );
+    for runtime in runtimes {
+        runtime.shutdown().await;
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -795,12 +1263,30 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
     const REPLICAS: &str = "/v1/functions/echo/replicas";
     let server_binary = std::env::var_os("NANOFAAS_MEASURE_DOCKER_BINARY")
         .map_or_else(|| PathBuf::from(common::process::BINARY), PathBuf::from);
+    let (respond, responses_enabled) = tokio::sync::watch::channel(true);
     let mut runtimes = Vec::new();
     for host in 37..=39 {
         runtimes.push(
-            Runtime::start_at(Mode::Normal, SocketAddr::from(([127, 0, 0, host], 8080))).await,
+            Runtime::start_at(
+                Mode::Hold(responses_enabled.clone()),
+                SocketAddr::from(([127, 0, 0, host], 8080)),
+            )
+            .await,
         );
     }
+
+    let invokes_seen = || {
+        runtimes
+            .iter()
+            .map(|runtime| {
+                runtime
+                    .paths()
+                    .iter()
+                    .filter(|path| path.as_str() == "/invoke")
+                    .count()
+            })
+            .sum::<usize>()
+    };
 
     for restart in [false, true] {
         let pull = || ResponseSpec::json(200, r#"{"status":"Pulled"}"#);
@@ -836,8 +1322,8 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
                     ])
                     .to_string(),
                 ),
-                ResponseSpec::inspected_timeout(30_000),
-                ResponseSpec::inspected_timeout(40_000),
+                ResponseSpec::inspected_timeout(500),
+                ResponseSpec::inspected_timeout(5000),
                 done(),
                 pull(),
                 create("updated-1"),
@@ -878,11 +1364,33 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
         let (process, api, management) = spawn();
         wait_until_ready(management).await;
         let registered = post_function(api, &json!({
-            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT","maxRetries":0
+            "name":"echo", "image":"nanofaas/echo:1", "executionMode":"DEPLOYMENT","maxRetries":0,"timeoutMs":500
         })).await;
         assert_eq!(registered.status, 201, "{registered:?}");
         let scaled = request(api, "PUT", REPLICAS, &json_headers(), br#"{"replicas":3}"#).await;
         assert_eq!(scaled.status, 200, "{scaled:?}");
+
+        let before_timeout = invokes_seen();
+        respond.send_replace(false);
+        let expired = tokio::time::timeout(
+            Duration::from_secs(2),
+            request(
+                api,
+                "POST",
+                "/v1/functions/echo:invoke",
+                &json_headers(),
+                br#"{"input":1}"#,
+            ),
+        )
+        .await
+        .expect("the original HTTP budget still applies after scale-up");
+        respond.send_replace(true);
+        assert!(
+            invokes_seen() > before_timeout,
+            "runtime received the timed out invocation"
+        );
+        assert_eq!(expired.status, 408, "{expired:?}");
+        assert_eq!(expired.json()["status"], "timeout");
 
         let before = fake.requests().len();
         let concurrency = request(
@@ -900,7 +1408,7 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
             "concurrency does not restart containers"
         );
 
-        let patch = br#"{"timeoutMs":40000}"#;
+        let patch = br#"{"timeoutMs":5000,"concurrency":4}"#;
         let failed = request(api, "PATCH", FUNCTION, &json_headers(), patch).await;
         assert_eq!(failed.status, 500, "{failed:?}");
         let status = request(api, "GET", REPLICAS, &[], &[]).await;
@@ -910,7 +1418,8 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
         );
         let json_before: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
         let target = &json_before["functions"][0]["deploymentMetadata"]["deploymentObjects"]["invocationTargetInstance"];
-        assert_eq!(json_before["functions"][0]["spec"]["timeoutMs"], 40_000);
+        assert_eq!(json_before["functions"][0]["spec"]["timeoutMs"], 5000);
+        assert_eq!(json_before["functions"][0]["spec"]["concurrency"], 4);
 
         let (process, api) = if restart {
             stop(process).await;
@@ -938,14 +1447,36 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
         let repeated = request(api, "PATCH", FUNCTION, &json_headers(), patch).await;
         assert_eq!(repeated.status, 200, "{repeated:?}");
         assert_eq!(fake.requests().len(), count);
-        let invoked = request(
-            api,
-            "POST",
-            "/v1/functions/echo:invoke",
-            &json_headers(),
-            br#"{"input":1}"#,
-        )
-        .await;
+        let before_invoke = invokes_seen();
+        respond.send_replace(false);
+        let mut invocation = tokio::spawn(async move {
+            request(
+                api,
+                "POST",
+                "/v1/functions/echo:invoke",
+                &json_headers(),
+                br#"{"input":1}"#,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while invokes_seen() == before_invoke {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("runtime received the invocation");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(750), &mut invocation)
+                .await
+                .is_err(),
+            "old 500 ms function budget cut the held invocation"
+        );
+        respond.send_replace(true);
+        let invoked = tokio::time::timeout(Duration::from_secs(2), invocation)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(invoked.status, 200, "{invoked:?}");
         stop(process).await;
 
@@ -978,7 +1509,7 @@ async fn binary_docker_retries_a_partial_timeout_patch_and_recovers_after_restar
                 body["Env"]
                     .as_array()
                     .unwrap()
-                    .contains(&json!("TIMEOUT_MS=40000"))
+                    .contains(&json!("TIMEOUT_MS=5000"))
             );
         }
     }
@@ -1339,6 +1870,55 @@ async fn simultaneous_distinct_registrations_both_survive_restart() {
 }
 
 #[tokio::test]
+async fn function_patch_logs_only_the_applied_update_as_one_record() {
+    let name = "first\r\nsecond\u{0085}third\u{2028}fourth\u{2029}fifth";
+    let route_name = "first%0D%0Asecond%C2%85third%E2%80%A8fourth%E2%80%A9fifth";
+    let expected = r"Updated function first\r\nsecond\u0085third\u2028fourth\u2029fifth (concurrency=2, timeoutMs=1500, maxRetries=0)";
+    for (format, persistent) in [("text", false), ("json", true)] {
+        let catalog = TempCatalog::new("function-patch-logging");
+        let (api, management) = free_addr_pair();
+        let args = if persistent {
+            persistent_args(api, management, &catalog.path)
+        } else {
+            common::process::volatile_args(api, management)
+        };
+        let mut process = ServerProcess::spawn(&args, &[("NANOFAAS_LOG_FORMAT", format)]);
+        wait_until_ready(management).await;
+        let registered = post_function(
+            api,
+            &json!({
+                "name":name, "image":"img", "executionMode":"LOCAL",
+                "timeoutMs":1500, "maxRetries":0,
+            }),
+        )
+        .await;
+        assert_eq!(registered.status, 201);
+        for (concurrency, expected_status) in [(2, 200), (2, 200), (0, 400)] {
+            let patched =
+                patch_function(api, route_name, &json!({"concurrency":concurrency})).await;
+            assert_eq!(patched.status, expected_status, "{patched:?}");
+        }
+        process.sigterm();
+        let output = process.wait(WAIT).await;
+        assert!(output.status.success());
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        assert!(!stdout.contains(['\r', '\u{0085}', '\u{2028}', '\u{2029}']));
+        if format == "json" {
+            let event: Value = serde_json::from_str(stdout).unwrap();
+            assert_eq!(event["level"], "INFO");
+            assert_eq!(
+                event["logger"],
+                "it.unimib.datai.nanofaas.controlplane.registry.FunctionService"
+            );
+            assert_eq!(event["message"], expected);
+        } else {
+            assert!(stdout.trim_end().ends_with(expected), "{stdout}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     let catalog = TempCatalog::new("restart-patch");
     let (first, api, _management) = start(&catalog).await;
@@ -1351,6 +1931,7 @@ async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     });
     let response = post_function(api, &body).await;
     assert_eq!(response.status, 201, "{}", response.text());
+    let original = fs::metadata(&catalog.path).unwrap().ino();
 
     let patched = patch_function(
         api,
@@ -1359,9 +1940,19 @@ async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     )
     .await;
     assert_eq!(patched.status, 200, "{}", patched.text());
+    let patched_file = fs::metadata(&catalog.path).unwrap().ino();
+    assert_ne!(
+        patched_file, original,
+        "a real PATCH replaces the catalog file"
+    );
     let before = catalog.bytes();
     let noop = patch_function(api, "patched", &json!({"concurrency":5})).await;
     assert_eq!(noop.status, 200, "{}", noop.text());
+    assert_eq!(
+        fs::metadata(&catalog.path).unwrap().ino(),
+        patched_file,
+        "an equal PATCH must keep the same file"
+    );
     assert_eq!(
         catalog.bytes(),
         before,
@@ -1385,6 +1976,58 @@ async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     );
     assert!(function["scalingConfig"]["concurrencyControl"]["weight"].is_null());
     stop(second).await;
+}
+
+#[tokio::test]
+async fn get_retains_degraded_function_metadata_after_catalog_save_and_restart() {
+    let catalog = TempCatalog::new("degraded-deployment");
+    let endpoint = "http://127.0.0.1:1/degraded";
+    let reason = "Provider unavailable for echo in the restored catalog";
+    catalog.write(
+        &json!({
+            "schemaVersion": 1,
+            "functions": [{
+                "spec": external_body("echo", "http://127.0.0.1:1/invoke"),
+                "deploymentMetadata": {
+                    "requestedExecutionMode": "DEPLOYMENT",
+                    "effectiveExecutionMode": "EXTERNAL",
+                    "degradationReason": reason,
+                    "effectiveEndpointUrl": endpoint,
+                    "deploymentObjects": {}
+                }
+            }]
+        })
+        .to_string(),
+    );
+
+    for rewrite_catalog in [true, false] {
+        let before_start = catalog.bytes();
+        let (server, api, _management) = start(&catalog).await;
+        let response = request(api, "GET", "/v1/functions/echo", &[], &[]).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let function = response.json();
+        assert_eq!(function["name"], "echo");
+        assert_eq!(function["requestedExecutionMode"], "DEPLOYMENT");
+        assert_eq!(function["effectiveExecutionMode"], "EXTERNAL");
+        assert_eq!(function["endpointUrl"], endpoint);
+        assert_eq!(function["degradationReason"], reason);
+        assert!(function.get("deploymentBackend").is_none());
+        assert!(function.get("deploymentObjects").is_none());
+
+        assert_eq!(
+            catalog.bytes(),
+            before_start,
+            "GET must not rewrite the catalog"
+        );
+
+        if rewrite_catalog {
+            let response = post_function(api, &external_body("unrelated", endpoint)).await;
+            assert_eq!(response.status, 201, "{}", response.text());
+            let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+            assert_eq!(saved["functions"].as_array().unwrap().len(), 2);
+        }
+        stop(server).await;
+    }
 }
 
 fn managed_catalog() -> String {
@@ -1565,9 +2208,33 @@ async fn pre_rename_failure_preserves_previous_bytes_and_visible_state() {
     let directory = catalog.directory();
     fs::set_permissions(directory, fs::Permissions::from_mode(0o555))
         .expect("make the catalog directory read-only");
-    let blocked = post_function(api, &external_body("blocked", "http://127.0.0.1:1/")).await;
-    assert_eq!(blocked.status, 503, "{}", blocked.text());
-    assert_eq!(blocked.json()["error"], "SERVICE_UNAVAILABLE");
+    let responses = [
+        post_function(api, &external_body("blocked", "http://127.0.0.1:1/")).await,
+        request(
+            api,
+            "PATCH",
+            "/v1/functions/kept",
+            &[("Content-Type".into(), "application/json".into())],
+            br#"{"concurrency":2}"#,
+        )
+        .await,
+        request(api, "DELETE", "/v1/functions/kept", &[], &[]).await,
+    ];
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+        .expect("restore the catalog directory permissions");
+    for (method, blocked) in ["POST", "PATCH", "DELETE"].into_iter().zip(responses) {
+        assert_eq!(blocked.status, 503, "{method}: {}", blocked.text());
+        assert_eq!(blocked.header("content-type"), Some("application/json"));
+        let error = blocked.json();
+        assert_eq!(error["error"], "SERVICE_UNAVAILABLE");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Function catalog could not be written: "),
+            "{method}: {error}"
+        );
+    }
     assert_eq!(
         catalog.bytes(),
         before,
@@ -1580,9 +2247,8 @@ async fn pre_rename_failure_preserves_previous_bytes_and_visible_state() {
     );
     let get_kept = request(api, "GET", "/v1/functions/kept", &[], &[]).await;
     assert_eq!(get_kept.status, 200);
+    assert_eq!(get_kept.json(), response.json());
 
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
-        .expect("restore the catalog directory permissions");
     let recovered = post_function(api, &external_body("blocked", "http://127.0.0.1:1/")).await;
     assert_eq!(recovered.status, 201, "{}", recovered.text());
     stop(process).await;
@@ -1770,6 +2436,18 @@ async fn binary_kubernetes_wake_up_uses_the_configured_deadline() {
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[tokio::test]
+async fn binary_kubernetes_wake_up_times_out_during_its_first_provider_read() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::FirstReadTimeout).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_times_out_before_a_long_poll_interval() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::LongPollTimeout).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
 async fn binary_kubernetes_autoscaler_exports_wide_ratio_and_retires_gauges() {
     run_binary_kubernetes_wake(KubernetesWakeCase::Metrics).await;
 }
@@ -1782,14 +2460,109 @@ async fn binary_kubernetes_fails_the_first_read_without_a_ready_observation() {
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_recovers_after_a_scale_write_failure() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ScaleWriteFailure).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_holds_an_always_on_deployment_until_first_readiness() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::FirstReadinessInternal).await;
+    run_binary_kubernetes_wake(KubernetesWakeCase::FirstReadinessHpa).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_skips_wake_up_for_unmanaged_functions() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::Unmanaged).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_skips_wake_up_after_removal_before_first_readiness() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::RemovedBeforeReadiness).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_warm_invocations_do_not_repeat_readiness_checks() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::WarmLoad).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_one_hundred_callers_share_the_held_wake_up() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::FanIn).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_keeps_a_concurrent_replica_target() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ConcurrentReplicaTarget).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_preserves_a_higher_provider_target() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::HigherProviderTarget).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_wake_up_requires_a_new_attempt_after_remote_target_falls_to_zero() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::RemoteTargetFallsToZero).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_delete_cancels_the_waiter_before_replacement() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ReplaceDuringReadiness).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_shutdown_closes_a_held_readiness_probe() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ShutdownDuringReadiness).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_late_scale_completion_keeps_the_wake_up_timeout() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ScaleCompletionAfterTimeout).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+#[tokio::test]
+async fn binary_kubernetes_a_removed_wake_up_cannot_scale_a_cold_replacement() {
+    run_binary_kubernetes_wake(KubernetesWakeCase::ReplaceColdTarget).await;
+}
+
+#[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KubernetesWakeCase {
     Readiness,
     RoundTrip,
     Timeout,
+    FirstReadTimeout,
+    LongPollTimeout,
     Metrics,
     InitialReadFailure,
     PreScaleReadFailure,
+    ScaleWriteFailure,
+    FirstReadinessInternal,
+    FirstReadinessHpa,
+    Unmanaged,
+    RemovedBeforeReadiness,
+    WarmLoad,
+    FanIn,
+    ConcurrentReplicaTarget,
+    HigherProviderTarget,
+    RemoteTargetFallsToZero,
+    ReplaceDuringReadiness,
+    ShutdownDuringReadiness,
+    ScaleCompletionAfterTimeout,
+    ReplaceColdTarget,
 }
 
 #[cfg(all(feature = "k8s-deployment-provider", feature = "autoscaler"))]
@@ -1806,21 +2579,62 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
     const INVOKE: &str = "/v1/functions/echo:invoke";
     let round_trip = case == KubernetesWakeCase::RoundTrip;
+    let target_falls_to_zero = case == KubernetesWakeCase::RemoteTargetFallsToZero;
+    let fan_in = case == KubernetesWakeCase::FanIn;
+    let warm_load = case == KubernetesWakeCase::WarmLoad;
+    const FAN_IN_CALLERS: usize = 100;
+    const WARM_CALLS: usize = 2_000;
     let metrics = case == KubernetesWakeCase::Metrics;
+    let first_read_timeout = case == KubernetesWakeCase::FirstReadTimeout;
+    let long_poll_timeout = case == KubernetesWakeCase::LongPollTimeout;
     let read_failure = matches!(
         case,
         KubernetesWakeCase::InitialReadFailure | KubernetesWakeCase::PreScaleReadFailure
     );
-    let initial_replicas = i32::from(case == KubernetesWakeCase::InitialReadFailure);
+    let scale_write_failure = case == KubernetesWakeCase::ScaleWriteFailure;
+    let hpa = case == KubernetesWakeCase::FirstReadinessHpa;
+    let first_readiness = hpa || case == KubernetesWakeCase::FirstReadinessInternal;
+    let removed_before_readiness = case == KubernetesWakeCase::RemovedBeforeReadiness;
+    let replace_cold_target = case == KubernetesWakeCase::ReplaceColdTarget;
+    let replace_during_readiness =
+        replace_cold_target || case == KubernetesWakeCase::ReplaceDuringReadiness;
+    let shutdown_during_readiness = case == KubernetesWakeCase::ShutdownDuringReadiness;
+    let awaiting_first_readiness = first_readiness
+        || removed_before_readiness
+        || case == KubernetesWakeCase::ReplaceDuringReadiness
+        || shutdown_during_readiness;
+    let initial_replicas =
+        i32::from(awaiting_first_readiness || case == KubernetesWakeCase::InitialReadFailure);
+    let initial_ready = if awaiting_first_readiness {
+        0
+    } else {
+        initial_replicas
+    };
 
     let [_, a, b, c] = std::process::id().to_be_bytes();
     let address_offset = match case {
         KubernetesWakeCase::Readiness => 0x80,
         KubernetesWakeCase::RoundTrip => 0x40,
         KubernetesWakeCase::Timeout => 0x20,
+        KubernetesWakeCase::FirstReadTimeout => 0x02,
+        KubernetesWakeCase::LongPollTimeout => 0x01,
         KubernetesWakeCase::Metrics => 0x10,
         KubernetesWakeCase::InitialReadFailure => 0x08,
         KubernetesWakeCase::PreScaleReadFailure => 0x04,
+        KubernetesWakeCase::ScaleWriteFailure => 0x0c,
+        KubernetesWakeCase::FirstReadinessInternal => 0x11,
+        KubernetesWakeCase::FirstReadinessHpa => 0x12,
+        KubernetesWakeCase::Unmanaged => 0x13,
+        KubernetesWakeCase::RemovedBeforeReadiness => 0x14,
+        KubernetesWakeCase::WarmLoad => 0x15,
+        KubernetesWakeCase::FanIn => 0x16,
+        KubernetesWakeCase::ConcurrentReplicaTarget => 0x17,
+        KubernetesWakeCase::HigherProviderTarget => 0x18,
+        KubernetesWakeCase::RemoteTargetFallsToZero => 0x1d,
+        KubernetesWakeCase::ReplaceDuringReadiness => 0x19,
+        KubernetesWakeCase::ShutdownDuringReadiness => 0x1a,
+        KubernetesWakeCase::ScaleCompletionAfterTimeout => 0x1b,
+        KubernetesWakeCase::ReplaceColdTarget => 0x1c,
     };
     let (release_response, response_signal) = tokio::sync::watch::channel(false);
     let runtime = Runtime::start_at(
@@ -1854,7 +2668,10 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": "fn-invalid-bounds", "namespace": "probe", "generation": 1},
             "spec": {"replicas": 1, "selector": {}, "template": {"spec": {
-                "containers": [{"name": "function", "image": "unused"}]
+                "containers": [{"name": "function", "image": "unused", "env": [
+                    {"name": "TIMEOUT_MS", "value": "1000"},
+                    {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "1000"}
+                ]}]
             }}},
             "status": {"readyReplicas": 1, "observedGeneration": 1}
         })));
@@ -1896,32 +2713,65 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         "apiVersion":"v1","kind":"Pod","metadata":{"name":"validate-echo","namespace":"probe","uid":"image-check"},
         "status":{"phase":"Running"}
     });
-    kube.push("POST", PODS, Reply::Json(201, image.clone()));
-    kube.push("GET", IMAGE_CHECK, Reply::Json(200, image));
-    kube.push("DELETE", IMAGE_CHECK, Reply::Status(200));
-    kube.push("GET", DEPLOYMENT, Reply::Status(404));
-    kube.push("GET", &format!("{SERVICES}/fn-echo"), Reply::Status(404));
-    kube.push(
-        "POST",
-        DEPLOYMENTS,
-        Reply::Json(201, deployment(1, 1, initial_replicas, initial_replicas)),
-    );
-    kube.push("POST", SERVICES, Reply::Json(201, json!({
+    let provision = |generation, ready| {
+        kube.push("POST", PODS, Reply::Json(201, image.clone()));
+        kube.push("GET", IMAGE_CHECK, Reply::Json(200, image.clone()));
+        kube.push("DELETE", IMAGE_CHECK, Reply::Status(200));
+        kube.push("GET", DEPLOYMENT, Reply::Status(404));
+        kube.push("GET", &format!("{SERVICES}/fn-echo"), Reply::Status(404));
+        kube.push(
+            "POST",
+            DEPLOYMENTS,
+            Reply::Json(
+                201,
+                deployment(generation, generation, initial_replicas, ready),
+            ),
+        );
+        kube.push("POST", SERVICES, Reply::Json(201, json!({
         "apiVersion":"v1","kind":"Service","metadata":{"name":"fn-echo","namespace":"probe"},"spec":{"clusterIP":"None"}
     })));
+    };
+    provision(1, initial_ready);
     kube.set_method_reply(
         "GET",
         DEPLOYMENT,
-        Reply::Json(200, deployment(1, 1, initial_replicas, initial_replicas)),
+        Reply::Json(200, deployment(1, 1, initial_replicas, initial_ready)),
     );
-    kube.push("GET", SCALE, Reply::Json(200, scale(0)));
+    if hpa {
+        const HPAS: &str = "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers";
+        kube.push("GET", &format!("{HPAS}/fn-echo"), Reply::Status(404));
+        kube.push("POST", HPAS, Reply::Json(201, json!({
+            "apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler",
+            "metadata":{"name":"fn-echo","namespace":"probe"},
+            "spec":{"minReplicas":1,"maxReplicas":3,
+                "scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"fn-echo"}}
+        })));
+    }
+    let provider_scale = if case == KubernetesWakeCase::HigherProviderTarget {
+        10
+    } else {
+        0
+    };
+    kube.push("GET", SCALE, Reply::Json(200, scale(provider_scale)));
+    if case == KubernetesWakeCase::HigherProviderTarget {
+        kube.push("PUT", SCALE, Reply::Status(403));
+    }
+    if scale_write_failure {
+        kube.push("PUT", SCALE, Reply::Status(403));
+        kube.push("GET", SCALE, Reply::Json(200, scale(0)));
+    }
     let gate = Arc::new(Gate::new(2));
+    let written_replicas = if case == KubernetesWakeCase::ConcurrentReplicaTarget {
+        3
+    } else {
+        1
+    };
     kube.push(
         "PUT",
         SCALE,
         Reply::Gate {
             gate: Arc::clone(&gate),
-            response: Box::new(Reply::Json(200, scale(1))),
+            response: Box::new(Reply::Json(200, scale(written_replicas))),
         },
     );
     let scale_down = Arc::new(Gate::new(2));
@@ -1973,10 +2823,25 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         _ => 60_000,
     };
     args.push(format!("--nanofaas.scaling.poll-interval-ms={poll_ms}"));
-    if case == KubernetesWakeCase::Timeout {
+    if fan_in {
+        args.extend([
+            "--nanofaas.admission.profile=DIRECT".into(),
+            "--metrics-profile=soak".into(),
+        ]);
+    }
+    if case == KubernetesWakeCase::Timeout || target_falls_to_zero {
         args.extend([
             "--nanofaas.deployment.wakeup.timeout=1500ms".into(),
             "--nanofaas.deployment.wakeup.poll-interval=25ms".into(),
+        ]);
+    }
+    if case == KubernetesWakeCase::ScaleCompletionAfterTimeout {
+        args.push("--nanofaas.deployment.wakeup.timeout=1500ms".into());
+    }
+    if first_read_timeout || long_poll_timeout {
+        args.extend([
+            "--nanofaas.deployment.wakeup.timeout=1s".into(),
+            "--nanofaas.deployment.wakeup.poll-interval=10s".into(),
         ]);
     }
     let tested_binary = std::env::var_os("NANOFAAS_TEST_K8S_AUTOSCALER_BINARY").map(PathBuf::from);
@@ -2012,21 +2877,6 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         .await
         .expect("autoscaler should observe the restored invalid record");
     }
-    let scaling = if metrics {
-        json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":1,
-            "metrics":[{"type":"in_flight","target":"0.0000004"}]})
-    } else {
-        json!({"strategy":"INTERNAL","minReplicas":initial_replicas,"maxReplicas":3})
-    };
-    let added = post_function(
-        api,
-        &json!({
-            "name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT","maxRetries":0,
-            "scalingConfig":scaling
-        }),
-    )
-    .await;
-    assert_eq!(added.status, 201, "{added:?}");
     let assert_wakeups = |waiting, protected, tracked| async move {
         let response = request(management, "GET", "/actuator/prometheus", &[], &[]).await;
         assert_eq!(response.status, 200);
@@ -2036,20 +2886,547 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             ("deployment_wakeup_tracked_generations", tracked),
         ] {
             let sample = format!("{metric} {expected}");
-            assert!(
-                response.text().lines().any(|line| line == sample),
-                "missing {sample}"
+            let metric_type = format!("# TYPE {metric} gauge");
+            let type_prefix = format!("# TYPE {metric} ");
+            let scrape = response.text();
+            assert_eq!(
+                scrape
+                    .lines()
+                    .filter(|line| line.starts_with(&type_prefix))
+                    .collect::<Vec<_>>(),
+                [metric_type.as_str()],
+            );
+            assert_eq!(
+                scrape
+                    .lines()
+                    .filter(|line| {
+                        line.strip_prefix(metric)
+                            .is_some_and(|suffix| suffix.starts_with([' ', '{']))
+                    })
+                    .collect::<Vec<_>>(),
+                [sample.as_str()],
+                "wake-up metrics must have one global sample per gauge"
             );
         }
     };
     let invoke = move || async move {
         request(api, "POST", INVOKE, &json_headers(), br#"{"input":1}"#).await
     };
-    if read_failure {
-        kube.set_method_reply("GET", DEPLOYMENT, Reply::Status(403));
+    if case == KubernetesWakeCase::Unmanaged {
+        let before = kube.requests().len();
+        let mut external = external_body("external", &runtime.url("/invoke"));
+        external["scalingConfig"] = json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3});
+        let local = json!({"name":"local","image":"unused","executionMode":"LOCAL",
+            "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3}});
+        for (name, body) in [("local", local), ("external", external)] {
+            let registered = post_function(api, &body).await;
+            assert_eq!(registered.status, 201, "{registered:?}");
+            let response = request(
+                api,
+                "POST",
+                &format!("/v1/functions/{name}:invoke"),
+                &json_headers(),
+                br#"{"input":1}"#,
+            )
+            .await;
+            assert_eq!(response.json()["status"], "success", "{response:?}");
+            assert_wakeups(0, 0, 0).await;
+        }
+        assert_eq!(runtime.paths(), ["/invoke"]);
+        assert_eq!(kube.requests().len(), before);
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    let scaling = if metrics {
+        json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":1,
+            "metrics":[{"type":"in_flight","target":"0.0000004"}]})
+    } else {
+        let strategy = if hpa { "HPA" } else { "INTERNAL" };
+        json!({"strategy":strategy,"minReplicas":initial_replicas,"maxReplicas":3})
+    };
+    let mut spec = json!({
+        "name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT","maxRetries":0,
+        "scalingConfig":scaling
+    });
+    if fan_in {
+        spec["concurrency"] = json!(FAN_IN_CALLERS);
+    }
+    let added = post_function(api, &spec).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    if removed_before_readiness {
+        const FUNCTION: &str = "/v1/functions/echo";
+        let registered = request(api, "GET", FUNCTION, &[], &[]).await;
+        assert_eq!(registered.status, 200, "{registered:?}");
+        let service = format!("{SERVICES}/fn-echo");
+        for path in [DEPLOYMENT, service.as_str()] {
+            kube.set_method_reply("DELETE", path, Reply::Status(200));
+        }
+        let removed = request(api, "DELETE", FUNCTION, &[], &[]).await;
+        assert_eq!(removed.status, 204, "{removed:?}");
+        let requests = kube.requests();
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.method == "DELETE" && r.path() == DEPLOYMENT)
+        );
+        let response = invoke().await;
+        assert_eq!(response.status, 404, "{response:?}");
+        assert!(response.body.is_empty());
+        assert!(runtime.paths().is_empty());
+        assert_wakeups(0, 0, 0).await;
+        assert_eq!(kube.requests().len(), requests.len());
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    let deployment_reads = || {
+        kube.requests()
+            .iter()
+            .filter(|request| request.method == "GET" && request.path() == DEPLOYMENT)
+            .count()
+    };
+    let scale_writes = || {
+        kube.requests()
+            .iter()
+            .filter(|r| r.method == "PUT" && r.path() == SCALE)
+            .map(|r| r.json()["spec"]["replicas"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    if case == KubernetesWakeCase::ScaleCompletionAfterTimeout {
+        let first = tokio::spawn(invoke());
+        tokio::time::timeout(WAIT, async {
+            while scale_writes().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the accepted scale request must reach Kubernetes before the wake-up times out");
+        assert_eq!(scale_writes(), [1]);
+        assert_wakeups(1, 1, 1).await;
+
+        let timed_out = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
+        let body = timed_out.json();
+        assert_eq!(body["error"]["code"], "DEPLOYMENT_WAKE_UP_FAILED");
+        assert_eq!(body["error"]["message"], "DEPLOYMENT_WAKE_UP_TIMEOUT");
+        let execution_path = format!("/v1/executions/{}", body["executionId"].as_str().unwrap());
+        let archived = request(api, "GET", &execution_path, &[], &[]).await;
+        assert_eq!(archived.status, 200, "{archived:?}");
+        assert_eq!(archived.json()["error"], body["error"]);
+        assert!(runtime.paths().is_empty());
+        assert_wakeups(0, 0, 1).await;
+
+        let before = deployment_reads();
+        kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+        tokio::time::timeout(WAIT, gate.arrive_and_wait())
+            .await
+            .expect("release the PUT after the invocation has expired");
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the catalog's scale operation continues to its verification GET");
+        let replicas = request(api, "GET", "/v1/functions/echo/replicas", &[], &[]).await;
+        assert_eq!(replicas.status, 200, "{replicas:?}");
+        assert_eq!(replicas.json()["desiredReplicas"], 1);
+        assert_eq!(replicas.json()["readyReplicas"], 1);
+        let after_scale = request(api, "GET", &execution_path, &[], &[]).await;
+        assert_eq!(after_scale.status, 200, "{after_scale:?}");
+        assert_eq!(after_scale.json(), archived.json());
+        assert!(runtime.paths().is_empty());
+        let next = invoke().await;
+        assert_eq!(next.json()["status"], "success", "{next:?}");
+        assert_eq!(runtime.paths(), ["/invoke"]);
+        assert_eq!(scale_writes(), [1]);
+        let after = request(api, "GET", &execution_path, &[], &[]).await;
+        assert_eq!(after.status, 200, "{after:?}");
+        assert_eq!(after.json(), archived.json());
+        assert_wakeups(0, 0, 0).await;
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    if replace_during_readiness || shutdown_during_readiness {
+        let late = Arc::new(Gate::new(2));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let held = if replace_cold_target {
+            Reply::Gate {
+                gate: Arc::clone(&late),
+                response: Box::new(Reply::Json(200, deployment(1, 1, 1, 1))),
+            }
+        } else {
+            Reply::HoldWithCounter(Arc::clone(&closed))
+        };
+        kube.push("GET", DEPLOYMENT, held);
+        let before = deployment_reads();
+        let old = tokio::spawn(async move {
+            common::try_request(api, "POST", INVOKE, &json_headers(), br#"{"input":"old"}"#).await
+        });
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the old generation must enter its first readiness probe");
+        assert_wakeups(1, 1, 1).await;
+        assert!(runtime.paths().is_empty());
+        assert!(!old.is_finished());
+        let wait_for_probe_close = || {
+            tokio::time::timeout(WAIT, async {
+                while closed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+        };
+
+        if shutdown_during_readiness {
+            assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 0);
+            stop(process).await;
+            wait_for_probe_close()
+                .await
+                .expect("the held Kubernetes socket must close on SIGTERM");
+            let interrupted = tokio::time::timeout(WAIT, old).await.unwrap().unwrap();
+            match interrupted {
+                Ok(response) => assert_eq!(response.status, 502, "{response:?}"),
+                Err(error) => assert!(
+                    error.kind() == std::io::ErrorKind::ConnectionReset
+                        || (error.kind() == std::io::ErrorKind::InvalidData
+                            && error.to_string() == "missing HTTP header terminator"),
+                    "expected the caller connection to close at shutdown: {error}"
+                ),
+            }
+            assert!(runtime.paths().is_empty());
+        } else {
+            const FUNCTION: &str = "/v1/functions/echo";
+            for path in [DEPLOYMENT, &format!("{SERVICES}/fn-echo")] {
+                kube.set_method_reply("DELETE", path, Reply::Status(200));
+            }
+            let removed = request(api, "DELETE", FUNCTION, &[], &[]).await;
+            assert_eq!(removed.status, 204, "{removed:?}");
+            assert_eq!(invoke().await.status, 404);
+            assert_wakeups(0, 0, 0).await;
+            let discarded = tokio::time::timeout(WAIT, old)
+                .await
+                .expect("DELETE must finish the old waiter without the held Kubernetes response")
+                .unwrap()
+                .unwrap();
+            assert_eq!(discarded.json()["status"], "error", "{discarded:?}");
+            assert_eq!(
+                discarded.json()["error"]["code"],
+                "DEPLOYMENT_WAKE_UP_FAILED"
+            );
+            assert_eq!(
+                discarded.json()["error"]["message"],
+                "DEPLOYMENT_WAKE_UP_TARGET_UNAVAILABLE"
+            );
+            if !replace_cold_target {
+                wait_for_probe_close()
+                    .await
+                    .expect("DELETE must close the held Kubernetes socket");
+            }
+
+            provision(2, initial_replicas);
+            kube.set_method_reply(
+                "GET",
+                DEPLOYMENT,
+                Reply::Json(200, deployment(2, 2, initial_replicas, initial_replicas)),
+            );
+            spec["image"] = json!("nanofaas/echo:2");
+            let replacement = post_function(api, &spec).await;
+            assert_eq!(replacement.status, 201, "{replacement:?}");
+            if !replace_cold_target {
+                let response = invoke().await;
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+                assert_eq!(runtime.paths(), ["/invoke"]);
+            }
+
+            if replace_cold_target {
+                tokio::time::timeout(WAIT, late.arrive_and_wait())
+                    .await
+                    .expect("release the old positive readiness result");
+            }
+            assert_wakeups(0, 0, 0).await;
+            let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+            assert_eq!(stored["functions"].as_array().unwrap().len(), 1);
+            assert_eq!(stored["functions"][0]["spec"]["image"], "nanofaas/echo:2");
+            assert!(scale_writes().is_empty());
+            if replace_cold_target {
+                assert_eq!(
+                    stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
+                    0
+                );
+                assert!(runtime.paths().is_empty());
+                let fresh = tokio::spawn(invoke());
+                tokio::time::timeout(WAIT, gate.arrive_and_wait())
+                    .await
+                    .expect("only the replacement invocation may issue the scale write");
+                assert!(runtime.paths().is_empty());
+                kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(3, 3, 1, 1)));
+                let response = tokio::time::timeout(WAIT, fresh).await.unwrap().unwrap();
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+                assert_eq!(scale_writes(), [1]);
+                assert_wakeups(0, 0, 0).await;
+            }
+            assert_eq!(runtime.paths(), ["/invoke"]);
+            stop(process).await;
+        }
+        if !replace_cold_target {
+            assert!(
+                kube.requests()
+                    .iter()
+                    .all(|request| request.path() != SCALE)
+            );
+        }
+        kube.shutdown().await;
+        return;
+    }
+    if matches!(
+        case,
+        KubernetesWakeCase::ConcurrentReplicaTarget
+            | KubernetesWakeCase::HigherProviderTarget
+            | KubernetesWakeCase::RemoteTargetFallsToZero
+    ) {
+        let stored_replicas = || {
+            let stored: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+            stored["functions"][0]["deploymentMetadata"]["desiredReplicas"].as_i64()
+        };
+        assert_eq!(stored_replicas(), Some(0));
+        if case == KubernetesWakeCase::ConcurrentReplicaTarget {
+            let initial = Arc::new(Gate::new(2));
+            kube.push(
+                "GET",
+                DEPLOYMENT,
+                Reply::Gate {
+                    gate: Arc::clone(&initial),
+                    response: Box::new(Reply::Json(200, deployment(1, 1, 0, 0))),
+                },
+            );
+            let before = deployment_reads();
+            let pending = tokio::spawn(invoke());
+            tokio::time::timeout(WAIT, async {
+                while deployment_reads() == before {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the wake-up should first observe the zero target");
+            assert!(scale_writes().is_empty());
+            assert!(runtime.paths().is_empty());
+            assert_wakeups(1, 1, 1).await;
+
+            let manual = tokio::spawn(async move {
+                request(
+                    api,
+                    "PUT",
+                    "/v1/functions/echo/replicas",
+                    &json_headers(),
+                    br#"{"replicas":3}"#,
+                )
+                .await
+            });
+            tokio::time::timeout(WAIT, gate.arrive_and_wait())
+                .await
+                .expect("manual update must issue the scale write before the wake-up continues");
+            kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 3, 1)));
+            let scaled = tokio::time::timeout(WAIT, manual).await.unwrap().unwrap();
+            assert_eq!(scaled.status, 200, "{scaled:?}");
+            assert_eq!(stored_replicas(), Some(3));
+            assert_eq!(scale_writes(), [3]);
+            assert!(!pending.is_finished());
+            assert!(runtime.paths().is_empty());
+
+            tokio::time::timeout(WAIT, initial.arrive_and_wait())
+                .await
+                .unwrap();
+            let response = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
+            assert_eq!(response.json()["status"], "success", "{response:?}");
+            assert_eq!(scale_writes(), [3]);
+            assert_eq!(stored_replicas(), Some(3));
+        } else {
+            let ready = Arc::new(Gate::new(2));
+            let next_status = if target_falls_to_zero {
+                deployment(3, 3, 0, 0)
+            } else {
+                deployment(2, 2, 10, 1)
+            };
+            kube.push("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 10, 0)));
+            kube.push(
+                "GET",
+                DEPLOYMENT,
+                Reply::Gate {
+                    gate: Arc::clone(&ready),
+                    response: Box::new(Reply::Json(200, next_status.clone())),
+                },
+            );
+            kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, next_status));
+            let before = deployment_reads();
+            let pending = tokio::spawn(invoke());
+            tokio::time::timeout(WAIT, async {
+                while deployment_reads() < before + 2 {
+                    assert!(
+                        !pending.is_finished(),
+                        "the invocation must wait for readiness"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(scale_writes().is_empty());
+            assert!(runtime.paths().is_empty());
+            assert_eq!(stored_replicas(), Some(0));
+            tokio::time::timeout(WAIT, ready.arrive_and_wait())
+                .await
+                .unwrap();
+            let response = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
+            assert_eq!(stored_replicas(), Some(0));
+            let writes = scale_writes();
+            assert!(
+                writes.is_empty(),
+                "the wake-up must preserve the provider target of ten; attempted writes {writes:?}; invoke returned {}",
+                response.text()
+            );
+            if target_falls_to_zero {
+                assert_eq!(
+                    response.json()["error"]["message"],
+                    "DEPLOYMENT_WAKE_UP_TIMEOUT",
+                    "{response:?}"
+                );
+                assert!(runtime.paths().is_empty());
+                let fresh = tokio::spawn(invoke());
+                tokio::time::timeout(WAIT, gate.arrive_and_wait())
+                    .await
+                    .expect("only a fresh wake-up may raise the new zero target");
+                kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(4, 4, 1, 1)));
+                let response = tokio::time::timeout(WAIT, fresh).await.unwrap().unwrap();
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+                assert_eq!(scale_writes(), [1]);
+                assert_eq!(stored_replicas(), Some(1));
+            } else {
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+            }
+        }
+        assert_eq!(runtime.paths(), ["/invoke"]);
+        assert_wakeups(0, 0, 0).await;
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    if first_readiness {
+        let ready = Arc::new(Gate::new(2));
+        kube.push("GET", DEPLOYMENT, Reply::Json(200, deployment(1, 1, 1, 0)));
+        kube.push(
+            "GET",
+            DEPLOYMENT,
+            Reply::Gate {
+                gate: Arc::clone(&ready),
+                response: Box::new(Reply::Json(200, deployment(1, 1, 1, 1))),
+            },
+        );
+        let before = kube.requests().len();
+        let initial_reads = deployment_reads();
+        let waiting = tokio::spawn(invoke());
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() < initial_reads + 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a second observation should follow not-ready");
+        assert!(!waiting.is_finished());
+        assert!(runtime.paths().is_empty());
+        assert_wakeups(1, 1, 1).await;
+        tokio::time::timeout(WAIT, ready.arrive_and_wait())
+            .await
+            .expect("release the held readiness reply");
+        let response = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+        assert_eq!(response.json()["status"], "success", "{response:?}");
+        assert_wakeups(0, 0, 0).await;
+        let response = invoke().await;
+        assert_eq!(response.json()["status"], "success", "{response:?}");
+        assert_eq!(runtime.paths(), ["/invoke", "/invoke"]);
+        assert_wakeups(0, 0, 0).await;
+        assert_eq!(deployment_reads(), initial_reads + 2);
+        assert!(kube.requests()[before..].iter().all(|r| r.path() != SCALE));
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    if first_read_timeout || long_poll_timeout {
+        let closed = Arc::new(AtomicUsize::new(0));
+        if first_read_timeout {
+            kube.push(
+                "GET",
+                DEPLOYMENT,
+                Reply::HoldWithCounter(Arc::clone(&closed)),
+            );
+        }
+        let before = kube.requests().len();
+        let invocation = tokio::spawn(invoke());
+        if long_poll_timeout {
+            tokio::time::timeout(WAIT, gate.arrive_and_wait())
+                .await
+                .expect("scale request must begin before the wake-up deadline");
+        }
+        let response = tokio::time::timeout(Duration::from_secs(3), invocation)
+            .await
+            .expect("wake-up must terminate before the poll interval")
+            .unwrap();
+        let body = response.json();
+        assert_eq!(body["error"]["code"], "DEPLOYMENT_WAKE_UP_FAILED");
+        assert_eq!(body["error"]["message"], "DEPLOYMENT_WAKE_UP_TIMEOUT");
+        assert!(runtime.paths().is_empty());
+        assert_wakeups(0, 0, 0).await;
+        let requests = kube.requests();
+        let after_invoke = &requests[before..];
+        let scale_writes: Vec<_> = after_invoke
+            .iter()
+            .filter(|r| r.method == "PUT" && r.path() == SCALE)
+            .collect();
+        let observation_reads = after_invoke
+            .iter()
+            .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT)
+            .count();
+        if first_read_timeout {
+            assert_eq!(
+                observation_reads, 1,
+                "the initial GET must reach the provider"
+            );
+            assert!(scale_writes.is_empty());
+            tokio::time::timeout(WAIT, async {
+                while closed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the timed-out provider read must close before shutdown");
+        } else {
+            assert_eq!(scale_writes.len(), 1);
+            assert_eq!(scale_writes[0].json()["spec"]["replicas"], 1);
+            let after_scale = after_invoke
+                .iter()
+                .skip_while(|r| r.method != "PUT" || r.path() != SCALE);
+            assert!(
+                after_scale
+                    .skip(1)
+                    .any(|r| r.method == "GET" && r.path() == DEPLOYMENT),
+                "wake-up must observe readiness after scaling"
+            );
+        }
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    if read_failure || scale_write_failure {
+        if read_failure {
+            kube.set_method_reply("GET", DEPLOYMENT, Reply::Status(403));
+        }
         let failed = tokio::time::timeout(Duration::from_secs(2), invoke())
             .await
-            .expect("the first read failure should end the attempt before the wake-up deadline");
+            .expect("provider rejection should end the attempt before the wake-up deadline");
         assert_eq!(
             failed.json()["error"]["code"],
             "DEPLOYMENT_WAKE_UP_FAILED",
@@ -2057,15 +3434,26 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         );
         assert_eq!(
             failed.json()["error"]["message"],
-            "DEPLOYMENT_WAKE_UP_REPLICA_STATUS_UNAVAILABLE"
+            if scale_write_failure {
+                "DEPLOYMENT_WAKE_UP_TARGET_UNAVAILABLE"
+            } else {
+                "DEPLOYMENT_WAKE_UP_REPLICA_STATUS_UNAVAILABLE"
+            }
         );
         assert!(runtime.paths().is_empty());
-        assert!(
-            !kube
-                .requests()
+        let requested_replicas = || {
+            kube.requests()
                 .iter()
-                .any(|r| r.method == "PUT" && r.path() == SCALE)
-        );
+                .filter(|r| r.method == "PUT" && r.path() == SCALE)
+                .map(|r| r.json()["spec"]["replicas"].clone())
+                .collect::<Vec<_>>()
+        };
+        let expected_replicas = if scale_write_failure {
+            vec![json!(1)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(requested_replicas(), expected_replicas);
         assert_wakeups(0, 0, 0).await;
 
         kube.set_method_reply(
@@ -2078,16 +3466,166 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             tokio::time::timeout(WAIT, gate.arrive_and_wait())
                 .await
                 .unwrap();
+            assert!(runtime.paths().is_empty());
             kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
         }
         let retried = tokio::time::timeout(WAIT, retry).await.unwrap().unwrap();
         assert_eq!(retried.json()["status"], "success", "{retried:?}");
         assert_eq!(runtime.paths(), ["/invoke"]);
+        if scale_write_failure {
+            assert_eq!(requested_replicas(), [json!(1), json!(1)]);
+        }
+        assert_wakeups(0, 0, 0).await;
         stop(process).await;
         kube.shutdown().await;
         return;
     }
+    if fan_in {
+        let readback = Arc::new(Gate::new(2));
+        let readiness = Arc::new(Gate::new(2));
+        kube.push("GET", DEPLOYMENT, Reply::Json(200, deployment(1, 1, 0, 0)));
+        kube.push(
+            "GET",
+            DEPLOYMENT,
+            Reply::Gate {
+                gate: Arc::clone(&readback),
+                response: Box::new(Reply::Json(200, deployment(2, 2, 1, 1))),
+            },
+        );
+        kube.push(
+            "GET",
+            DEPLOYMENT,
+            Reply::Gate {
+                gate: Arc::clone(&readiness),
+                response: Box::new(Reply::Json(200, deployment(2, 2, 1, 1))),
+            },
+        );
+        let before = deployment_reads();
+        let short = tokio::spawn(async move {
+            let mut headers = json_headers();
+            headers.push(("X-Timeout-Ms".into(), "5000".into()));
+            request(api, "POST", INVOKE, &headers, br#"{"input":1}"#).await
+        });
+        tokio::time::timeout(WAIT, gate.arrive_and_wait())
+            .await
+            .expect("exactly one wake-up must reach scale");
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() < before + 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the provider must reach the held GET following the scale write");
+
+        let waiters_reach = |expected| async move {
+            let mut peak = 0;
+            tokio::time::timeout(WAIT, async {
+                loop {
+                    let metrics =
+                        request(management, "GET", "/actuator/prometheus", &[], &[]).await;
+                    let waiters: usize = metrics
+                        .text()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("execution_waiters_retained "))
+                        .expect("soak metrics must expose retained waiters")
+                        .parse()
+                        .unwrap();
+                    peak = peak.max(waiters);
+                    if waiters == expected {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("expected {expected} retained waiters, observed a peak of {peak}")
+            });
+        };
+        let mut followers = tokio::task::JoinSet::new();
+        for _ in 1..FAN_IN_CALLERS {
+            followers.spawn(invoke());
+        }
+        tokio::select! {
+            () = async {
+                waiters_reach(FAN_IN_CALLERS).await;
+                assert_wakeups(1, 1, 1).await;
+                let timed_out = tokio::time::timeout(WAIT, short).await.unwrap().unwrap();
+                assert_eq!(timed_out.status, 408, "{timed_out:?}");
+                waiters_reach(FAN_IN_CALLERS - 1).await;
+            } => {}
+            ended = followers.join_next() => match ended {
+                Some(Ok(response)) => panic!(
+                    "follower ended before readiness: HTTP {} {}",
+                    response.status, response.text()
+                ),
+                other => panic!("follower ended before readiness: {other:?}"),
+            },
+        }
+        assert_eq!(deployment_reads(), before + 2);
+        assert!(runtime.paths().is_empty());
+        assert_wakeups(1, 1, 1).await;
+
+        kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 2, 1, 1)));
+        tokio::time::timeout(WAIT, readback.arrive_and_wait())
+            .await
+            .expect("the scale write must finish its readback");
+        tokio::time::timeout(WAIT, async {
+            while deployment_reads() < before + 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the waiters must reach the shared readiness probe");
+        waiters_reach(FAN_IN_CALLERS - 1).await;
+        assert!(runtime.paths().is_empty());
+        assert_eq!(deployment_reads(), before + 3);
+        tokio::time::timeout(WAIT, readiness.arrive_and_wait())
+            .await
+            .expect("release the shared readiness response");
+        tokio::time::timeout(WAIT, async {
+            while let Some(response) = followers.join_next().await {
+                let response = response.unwrap();
+                assert_eq!(response.json()["status"], "success", "{response:?}");
+            }
+            loop {
+                let sent = runtime.paths().len();
+                assert!(sent <= FAN_IN_CALLERS);
+                if sent == FAN_IN_CALLERS {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("followers and the first execution must finish dispatching");
+        assert_eq!(deployment_reads(), before + 3);
+        assert_eq!(
+            kube.requests()
+                .iter()
+                .filter(|r| r.method == "PUT" && r.path() == SCALE)
+                .count(),
+            1
+        );
+        waiters_reach(0).await;
+        assert_wakeups(0, 0, 0).await;
+        stop(process).await;
+        kube.shutdown().await;
+        return;
+    }
+    let writes_before = scale_writes().len();
     let first = tokio::spawn(invoke());
+    tokio::time::timeout(WAIT, async {
+        while scale_writes().len() == writes_before {
+            assert!(
+                !first.is_finished(),
+                "the initial zero target must trigger a scale write"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("wake-up requested one replica");
     kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment(2, 1, 1, 1)));
     tokio::time::timeout(WAIT, gate.arrive_and_wait())
         .await
@@ -2153,12 +3691,6 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
     .expect("wake-up rejected stale readiness and polled again");
     assert!(runtime.paths().is_empty());
 
-    let deployment_reads = || {
-        kube.requests()
-            .iter()
-            .filter(|request| request.method == "GET" && request.path() == DEPLOYMENT)
-            .count()
-    };
     if case == KubernetesWakeCase::Timeout {
         let before = deployment_reads();
         kube.push("GET", DEPLOYMENT, Reply::Hold);
@@ -2195,9 +3727,10 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         return;
     }
 
-    let shared_probe = if case == KubernetesWakeCase::Readiness {
+    let shared_probe = if case == KubernetesWakeCase::Readiness || warm_load {
         let held = Arc::new(Gate::new(2));
         let before = deployment_reads();
+        kube.push("GET", DEPLOYMENT, Reply::Status(403));
         kube.push(
             "GET",
             DEPLOYMENT,
@@ -2207,12 +3740,12 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             },
         );
         tokio::time::timeout(WAIT, async {
-            while deployment_reads() == before {
+            while deployment_reads() < before + 2 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the first invocation started its next readiness probe");
+        .expect("a failed readiness poll must be followed by another GET");
         Some((held, deployment_reads()))
     } else {
         None
@@ -2256,6 +3789,26 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         .collect();
     assert_eq!(puts.len(), 1);
     assert_eq!(puts[0].json()["spec"]["replicas"], 1);
+    if warm_load {
+        let before = kube.requests().len();
+        for completed in 1..=WARM_CALLS {
+            let response = invoke().await;
+            assert_eq!(
+                response.json()["status"],
+                "success",
+                "warm call {completed}: {response:?}"
+            );
+            if completed % 100 == 0 {
+                assert_wakeups(0, 0, 0).await;
+            }
+        }
+        assert_eq!(runtime.paths().len(), WARM_CALLS + 2);
+        assert!(
+            kube.requests()[before..]
+                .iter()
+                .all(|request| { request.path() != DEPLOYMENT && request.path() != SCALE })
+        );
+    }
     if round_trip {
         let started_idle = tokio::time::Instant::now();
         let reduction = tokio::time::timeout(Duration::from_secs(75), async {
@@ -2330,6 +3883,193 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         assert_eq!(invoked.json()["status"], "success", "{invoked:?}");
         assert_eq!(runtime.paths(), ["/invoke", "/invoke", "/invoke"]);
         assert_wakeups(0, 0, 0).await;
+    }
+    stop(process).await;
+    kube.shutdown().await;
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn binary_managed_lifecycle_keeps_the_api_responsive_during_provider_io() {
+    use kubernetes_http_fixture::{Fixture, Gate, Reply};
+    use std::sync::Arc;
+
+    const FUNCTIONS: &str = "/v1/functions";
+    const FUNCTION: &str = "/v1/functions/echo";
+    const REPLICAS: &str = "/v1/functions/echo/replicas";
+    const DEPLOYMENTS: &str = "/apis/apps/v1/namespaces/probe/deployments";
+    const DEPLOYMENT: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-echo";
+    const SCALE: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-echo/scale";
+    const SERVICES: &str = "/api/v1/namespaces/probe/services";
+    const SERVICE: &str = "/api/v1/namespaces/probe/services/fn-echo";
+    const PODS: &str = "/api/v1/namespaces/probe/pods";
+    const IMAGE_CHECK: &str = "/api/v1/namespaces/probe/pods/validate-echo";
+
+    let kube = Fixture::start().await;
+    let catalog = TempCatalog::new("managed-lifecycle-responsive");
+    let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+    let pod = json!({
+        "apiVersion":"v1","kind":"Pod","metadata":{"name":"validate-echo","uid":"validated"},
+        "status":{"phase":"Running"}
+    });
+    let metadata = json!({"name":"fn-echo","namespace":"probe","generation":1});
+    let deployment = json!({
+        "apiVersion":"apps/v1","kind":"Deployment","metadata":metadata,
+        "spec":{"replicas":1,"selector":{},"template":{"spec":{
+            "containers":[{"name":"function","image":"nanofaas/echo:1"}]
+        }}},
+        "status":{"readyReplicas":0,"observedGeneration":1}
+    });
+    let scale = |replicas| {
+        json!({
+            "apiVersion":"autoscaling/v1","kind":"Scale","metadata":metadata,
+            "spec":{"replicas":replicas},"status":{"replicas":0}
+        })
+    };
+    kube.push("POST", PODS, Reply::Json(201, pod.clone()));
+    kube.push("GET", IMAGE_CHECK, Reply::Json(200, pod));
+    kube.push("DELETE", IMAGE_CHECK, Reply::Status(200));
+    kube.push("GET", DEPLOYMENT, Reply::Status(404));
+    kube.push("GET", SERVICE, Reply::Status(404));
+    kube.set_method_reply("GET", DEPLOYMENT, Reply::Json(200, deployment.clone()));
+    kube.push("GET", SCALE, Reply::Json(200, scale(1)));
+    kube.push(
+        "POST",
+        SERVICES,
+        Reply::Json(
+            201,
+            json!({
+                "apiVersion":"v1","kind":"Service","metadata":metadata,"spec":{"clusterIP":"None"}
+            }),
+        ),
+    );
+    kube.set_contains(
+        "GET",
+        "endpointslices?&labelSelector",
+        Reply::Json(
+            200,
+            json!({
+                "apiVersion":"discovery.k8s.io/v1","kind":"EndpointSliceList",
+                "metadata":{"resourceVersion":"1"},"items":[]
+            }),
+        ),
+    );
+    kube.set_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: Some(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+        },
+    );
+
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.push("--nanofaas.scaling.poll-interval-ms=60000".into());
+    let process = ServerProcess::spawn(
+        &args,
+        &[
+            ("KUBECONFIG", kubeconfig.to_str().unwrap()),
+            ("NANOFAAS_K8S_NAMESPACE", "probe"),
+        ],
+    );
+    wait_until_ready(management).await;
+    let local = post_function(
+        api,
+        &json!({
+            "name":"local","image":"unused","executionMode":"LOCAL"
+        }),
+    )
+    .await;
+    assert_eq!(local.status, 201, "{local:?}");
+
+    let operations = [
+        (
+            "POST",
+            FUNCTIONS,
+            r#"{"name":"echo","image":"nanofaas/echo:1","executionMode":"DEPLOYMENT"}"#,
+            "POST",
+            DEPLOYMENTS,
+            Reply::Json(201, deployment.clone()),
+            201,
+        ),
+        (
+            "PATCH",
+            FUNCTION,
+            r#"{"timeoutMs":4000}"#,
+            "PATCH",
+            DEPLOYMENT,
+            Reply::Json(200, deployment.clone()),
+            200,
+        ),
+        (
+            "PUT",
+            REPLICAS,
+            r#"{"replicas":2}"#,
+            "PUT",
+            SCALE,
+            Reply::Json(200, scale(2)),
+            200,
+        ),
+        (
+            "GET",
+            REPLICAS,
+            "",
+            "GET",
+            DEPLOYMENT,
+            Reply::Json(200, deployment),
+            200,
+        ),
+        (
+            "DELETE",
+            FUNCTION,
+            "",
+            "DELETE",
+            DEPLOYMENT,
+            Reply::Status(200),
+            204,
+        ),
+    ];
+    for (method, path, body, provider_method, provider_path, reply, status) in operations {
+        let gate = Arc::new(Gate::new(2));
+        kube.push(
+            provider_method,
+            provider_path,
+            Reply::Gate {
+                gate: Arc::clone(&gate),
+                response: Box::new(reply),
+            },
+        );
+        let operation = tokio::spawn(async move {
+            request(api, method, path, &json_headers(), body.as_bytes()).await
+        });
+        tokio::time::timeout(WAIT, gate.wait_for_arrivals(1))
+            .await
+            .unwrap_or_else(|_| panic!("{method} {path} must reach the held provider response"));
+        let probe = tokio::time::timeout(
+            WAIT,
+            request(
+                api,
+                "POST",
+                "/v1/functions/local:invoke",
+                &json_headers(),
+                br#"{"input":"responsive"}"#,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("API blocked by {method} {path}"));
+        assert_eq!(probe.status, 200, "{probe:?}");
+        assert_eq!(probe.json()["output"], "responsive");
+        assert!(
+            !operation.is_finished(),
+            "{method} {path} ended before the provider replied"
+        );
+        gate.arrive_and_wait().await;
+        let result = tokio::time::timeout(WAIT, operation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.status, status, "{method} {path}: {result:?}");
     }
     stop(process).await;
     kube.shutdown().await;
@@ -2589,21 +4329,54 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
             stop(process).await;
             let mut scaled_deployment = deployment_object;
             scaled_deployment["spec"]["replicas"] = json!(2);
+            let mut observed_deployment = scaled_deployment.clone();
+            let env = |timeout| {
+                json!([
+                    {"name": "TIMEOUT_MS", "value": timeout},
+                    {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": timeout}
+                ])
+            };
+            scaled_deployment["spec"]["template"]["spec"]["containers"][0]["env"] = env("45000");
             if measurement_binary.is_none() {
                 scaled_deployment["metadata"]["generation"] = json!(2);
+                // Model a Deployment that still has the old env when the
+                // process loads the persisted 45000 ms catalog value.
+                observed_deployment["metadata"]["resourceVersion"] = json!("31");
+                observed_deployment["metadata"]["generation"] = json!(2);
+                observed_deployment["spec"]["template"]["spec"]["containers"][0]["env"] =
+                    env("30000");
+                scaled_deployment["metadata"]["resourceVersion"] = json!("32");
+                kube.push(
+                    "PATCH",
+                    &deployment,
+                    Reply::Json(200, scaled_deployment.clone()),
+                );
+            } else {
+                observed_deployment = scaled_deployment.clone();
             }
-            kube.set_method_reply(
-                "GET",
-                &deployment,
-                Reply::Json(200, scaled_deployment.clone()),
-            );
+            kube.set_method_reply("GET", &deployment, Reply::Json(200, observed_deployment));
             kube.set_method_reply("GET", HPA, Reply::Status(404));
+            let before_restart = kube.requests().len();
             process = ServerProcess::spawn_binary(server_binary, &args, &envs);
             wait_until_ready(management).await;
             let restored = request(api, "GET", REPLICAS, &[], b"").await;
             assert_eq!(restored.status, 200, "{restored:?}");
             assert_eq!(restored.json()["desiredReplicas"], 2);
             if measurement_binary.is_none() {
+                let requests = kube.requests();
+                let patch = requests[before_restart..]
+                    .iter()
+                    .find(|r| r.method == "PATCH" && r.path() == deployment)
+                    .expect("startup reapplies the persisted timeout")
+                    .json();
+                assert_eq!(patch["metadata"]["resourceVersion"], "31");
+                assert_eq!(
+                    patch["spec"]["template"]["spec"]["containers"][0]["env"],
+                    json!([
+                        {"name": "TIMEOUT_MS", "value": "45000", "valueFrom": null},
+                        {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "45000", "valueFrom": null}
+                    ])
+                );
                 // The EndpointSlice still advertises a reachable endpoint, while
                 // the controller has yet to observe the replacement Deployment.
                 let before = runtime.paths().len();
@@ -2660,6 +4433,198 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
         kube.shutdown().await;
     }
     runtime.shutdown().await;
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn listeners_open_only_after_managed_reconciliation_finishes() {
+    use kubernetes_http_fixture::{Fixture, Gate, Reply};
+    use std::sync::{Arc, atomic::AtomicUsize};
+
+    const DEPLOYMENT: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-managed";
+    let kube = Fixture::start().await;
+    kube.set_contains(
+        "GET",
+        "endpointslices?&labelSelector",
+        Reply::Json(
+            200,
+            json!({
+                "apiVersion":"discovery.k8s.io/v1", "kind":"EndpointSliceList",
+                "metadata":{"resourceVersion":"1"}, "items":[]
+            }),
+        ),
+    );
+    kube.set_contains(
+        "GET",
+        "watch=true",
+        Reply::Watch {
+            events: vec![],
+            hold: Some(Arc::new(AtomicUsize::new(0))),
+        },
+    );
+    let catalog = TempCatalog::new("managed-startup-fence");
+    let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+    let env = [
+        ("KUBECONFIG", kubeconfig.to_str().unwrap()),
+        ("NANOFAAS_K8S_NAMESPACE", "probe"),
+    ];
+    let mut snapshot: Value = serde_json::from_str(&managed_catalog()).unwrap();
+    snapshot["functions"][0]["deploymentMetadata"]["deploymentObjects"] = json!({
+        "namespace":"probe", "deployment":"fn-managed", "service":"fn-managed"
+    });
+    let entries = snapshot["functions"].as_array_mut().unwrap();
+    entries.push(json!({"spec":{"name":"local","image":"unused","executionMode":"LOCAL"}}));
+    entries.push(json!({"spec":external_body("external", "http://127.0.0.1:1/invoke")}));
+    catalog.write(&snapshot.to_string());
+
+    kube.push("GET", DEPLOYMENT, Reply::Status(403));
+    let (api, management) = free_addr_pair();
+    let first = ServerProcess::spawn(&persistent_args(api, management, &catalog.path), &env);
+    wait_until_ready(management).await;
+    let list = request(api, "GET", "/v1/functions", &[], &[]).await.json();
+    let names = |list: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&list), ["external", "local"]);
+    let unavailable = request(
+        api,
+        "POST",
+        "/v1/functions/managed:invoke",
+        &json_headers(),
+        br#"{"input":1}"#,
+    )
+    .await;
+    assert_eq!(unavailable.status, 409);
+    assert_eq!(unavailable.json()["error"], "FUNCTION_APPLICATION_PENDING");
+    let saved: Value = serde_json::from_slice(&catalog.bytes()).unwrap();
+    assert_eq!(saved["functions"].as_array().unwrap().len(), 3);
+    stop(first).await;
+
+    let gate = Arc::new(Gate::new(2));
+    kube.push(
+        "GET",
+        DEPLOYMENT,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(
+                200,
+                json!({
+                    "apiVersion":"apps/v1","kind":"Deployment",
+                    "metadata":{"name":"fn-managed","namespace":"probe"},
+                    "spec":{"replicas":1,"selector":{},"template":{}},
+                    "status":{"readyReplicas":1}
+                }),
+            )),
+        },
+    );
+    kube.set_method_reply(
+        "GET",
+        "/api/v1/namespaces/probe/services/fn-managed",
+        Reply::Json(
+            200,
+            json!({
+                "apiVersion":"v1","kind":"Service","metadata":{"name":"fn-managed"},
+                "spec":{"clusterIP":"None"}
+            }),
+        ),
+    );
+    kube.set_method_reply(
+        "GET",
+        "/apis/autoscaling/v2/namespaces/probe/horizontalpodautoscalers/fn-managed",
+        Reply::Status(404),
+    );
+    let previous_requests = kube.requests().len();
+    let (api, management) = free_addr_pair();
+    let second = ServerProcess::spawn(&persistent_args(api, management, &catalog.path), &env);
+    tokio::time::timeout(WAIT, async {
+        while !kube
+            .requests()
+            .iter()
+            .skip(previous_requests)
+            .any(|request| request.path() == DEPLOYMENT)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_port_closed(api).await;
+    assert_port_closed(management).await;
+    gate.arrive_and_wait().await;
+    wait_until_ready(management).await;
+    let response = request(api, "GET", "/v1/functions", &[], &[]).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let list = response.json();
+    assert_eq!(names(&list), ["external", "local", "managed"]);
+    for (record, mode, backend) in [
+        (&list[0], "EXTERNAL", None),
+        (&list[1], "LOCAL", None),
+        (&list[2], "DEPLOYMENT", Some("k8s")),
+    ] {
+        assert_eq!(record["requestedExecutionMode"], mode);
+        assert_eq!(record["effectiveExecutionMode"], mode);
+        assert_eq!(
+            record.get("deploymentBackend"),
+            backend.map(Value::from).as_ref()
+        );
+    }
+    stop(second).await;
+    kube.shutdown().await;
+}
+
+#[cfg(feature = "k8s-deployment-provider")]
+#[tokio::test]
+async fn binary_image_validation_uses_the_client_namespace_then_default() {
+    use kubernetes_http_fixture::{Fixture as Kube, Reply};
+
+    for (with_context_namespace, expected) in [(true, "client-context"), (false, "default")] {
+        let kube = Kube::start().await;
+        let catalog = TempCatalog::new("image-validation-namespace");
+        let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
+        let mut env = vec![("KUBECONFIG", kubeconfig.to_str().unwrap())];
+        if with_context_namespace {
+            env.extend([
+                ("NANOFAAS_K8S_NAMESPACE", "  "),
+                ("POD_NAMESPACE", "deployment-only"),
+            ]);
+        } else {
+            let mut config: Value =
+                serde_json::from_slice(&fs::read(&kubeconfig).unwrap()).unwrap();
+            config["contexts"][0]["context"]
+                .as_object_mut()
+                .unwrap()
+                .remove("namespace");
+            fs::write(&kubeconfig, serde_json::to_vec(&config).unwrap()).unwrap();
+        }
+
+        let path = format!("/api/v1/namespaces/{expected}/pods");
+        // A conflict stops registration at the image validation step.
+        kube.push("POST", &path, Reply::Status(409));
+        let (api, management) = free_addr_pair();
+        let args = persistent_args(api, management, &catalog.path);
+        let process = ServerProcess::spawn(&args, &env);
+        wait_until_ready(management).await;
+        let image = "nanofaas/echo:1";
+        let response = post_function(
+            api,
+            &json!({"name":"echo","image":image,"executionMode":"DEPLOYMENT"}),
+        )
+        .await;
+        assert_eq!(response.status, 500, "{response:?}");
+        let requests = kube.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path(), path);
+        let pod: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(pod["kind"], "Pod");
+        assert_eq!(pod["spec"]["containers"][0]["image"], image);
+        stop(process).await;
+        kube.shutdown().await;
+    }
 }
 
 #[cfg(feature = "k8s-deployment-provider")]

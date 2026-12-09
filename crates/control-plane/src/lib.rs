@@ -52,6 +52,7 @@ mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
 mod java_text;
+mod log_event;
 pub mod management;
 pub mod openapi;
 pub(crate) mod rate;
@@ -64,6 +65,7 @@ pub mod startup_input;
 pub mod state;
 pub(crate) mod text_charset;
 pub(crate) mod timer;
+mod utc_time;
 
 pub use api::router;
 pub use config::{Config, ConfigError};
@@ -178,6 +180,8 @@ mod p2p_membership_runtime;
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_sync;
+#[cfg(feature = "p2p-discovery")]
+pub mod p2p_messaging;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_neighbors;
 #[cfg(any(test, feature = "p2p-membership-preview"))]

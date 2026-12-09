@@ -11,6 +11,10 @@ public final class JavaLiteSdkFunction {
                 .handler(request -> {
                     var input = (Map<?, ?>) request.input();
                     var status = ((Number) input.get("status")).intValue();
+                    if (status == 201) {
+                        return new HandlerResponse("AP+A", status,
+                                Map.of("Content-Type", "application/octet-stream", "ETag", "SDK-Unchanged"), "base64");
+                    }
                     return HandlerResponse.of(Map.of(
                             "input", input,
                             "executionId", FunctionContext.getExecutionId(),

@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 
 const APP_LABEL: &str = "nanofaas";
 const FUNCTION_LABEL: &str = "function";
+pub(crate) const FUNCTION_CONTAINER_NAME: &str = "function";
 const SCALE_TO_ZERO_STABILIZATION_SECONDS: i32 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +98,7 @@ impl KubernetesResourceBuilder {
             }),
             spec: Some(PodSpec {
                 containers: vec![Container {
-                    name: FUNCTION_LABEL.to_string(),
+                    name: FUNCTION_CONTAINER_NAME.to_string(),
                     image: spec.image.clone(),
                     image_pull_policy: Some(self.image_pull_policy.clone()),
                     command: spec.command.clone().filter(|command| !command.is_empty()),

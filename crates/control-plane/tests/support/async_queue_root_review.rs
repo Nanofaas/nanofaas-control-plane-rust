@@ -42,6 +42,7 @@ async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
             capacity,
             shared: Arc::downgrade(&shared),
             control: Arc::clone(&control),
+            observation: None,
             #[cfg(feature = "sync-queue")]
             sync: None,
         }),
@@ -68,12 +69,17 @@ async fn publication_race(max_retries: i32, expected_attempt: Option<i32>) {
         engine,
         worker: tokio::sync::Mutex::new(Some(worker)),
         sequence: AtomicI64::new(0),
+        observation: None,
         #[cfg(feature = "sync-queue")]
         capacity,
         #[cfg(feature = "sync-queue")]
         sync: None,
         #[cfg(feature = "sync-queue")]
         profile: crate::config::AdmissionProfile::FunctionQueue,
+        #[cfg(feature = "sync-queue")]
+        before_fresh_admitted: OnceLock::new(),
+        #[cfg(feature = "sync-queue")]
+        retry_admission_now: OnceLock::new(),
     });
     shared.install_queue_runtime(Arc::downgrade(&runtime));
     let owner = Arc::new(

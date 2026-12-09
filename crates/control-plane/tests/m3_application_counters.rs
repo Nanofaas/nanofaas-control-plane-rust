@@ -545,6 +545,7 @@ async fn retry_publication_refusal_is_error_without_start() {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
+        metrics_profile: nanofaas_control_plane::config::MetricsProfile::Advanced,
         admission_profile: AdmissionProfile::SyncQueue,
         async_enabled: false,
         sync_queue: SyncQueueConfig {
@@ -594,6 +595,15 @@ async fn retry_publication_refusal_is_error_without_start() {
         value(&counters, "function_queue_rejected_total", "retry-refused"),
         1.0
     );
+
+    assert_eq!(upstream.request_count(), 1);
+    for (name, expected) in [
+        ("function_e2e_latency_ms_seconds_count", 1.0),
+        ("function_latency_ms_seconds_count", 0.0),
+        ("function_queue_wait_ms_seconds_count", 0.0),
+    ] {
+        assert_eq!(value(&counters, name, "retry-refused"), expected, "{name}");
+    }
 
     server.shutdown().await;
     upstream.shutdown().await;
@@ -1019,8 +1029,11 @@ async fn re_registration_fences_a_late_completion() {
         201
     );
 
-    let _ = release.send(true);
-    let _ = caller.await;
+    release.send(true).unwrap();
+    let retired = caller.await.unwrap();
+    assert_eq!(retired.status, 200, "{}", retired.text());
+    assert_eq!(retired.json()["status"], "success");
+    assert_eq!(retired.json()["output"], 1);
     wait_drained(&server).await;
     let counters = metrics(&server).await;
     for name in [
@@ -1036,8 +1049,126 @@ async fn re_registration_fences_a_late_completion() {
         );
     }
 
+    let replacement = invoke(&server, "fence", Some(5000)).await;
+    assert_eq!(replacement.status, 200, "{}", replacement.text());
+    assert_eq!(replacement.json()["status"], "success");
+    wait_drained(&server).await;
+    assert_eq!(upstream.request_count(), 2);
+    let counters = metrics(&server).await;
+    assert_eq!(value(&counters, "function_success_total", "fence"), 1.0);
+    assert_eq!(value(&counters, "function_warm_start_total", "fence"), 1.0);
+    assert_eq!(value(&counters, "function_error_total", "fence"), 0.0);
+
     server.shutdown().await;
     upstream.shutdown().await;
+}
+
+#[cfg(feature = "offload")]
+#[tokio::test]
+async fn re_registration_fences_a_late_offload_failure() {
+    let retired = re_registration_fences_a_late_offload(503, b"saturated").await;
+    assert_eq!(retired.status, 503, "{}", retired.text());
+    assert_eq!(retired.json()["error"]["code"], "OFFLOAD_FAILED");
+}
+
+#[cfg(feature = "offload")]
+#[tokio::test]
+async fn re_registration_fences_a_late_offload_success() {
+    let retired = re_registration_fences_a_late_offload(
+        200,
+        br#"{"executionId":"retired-peer","status":"success","output":"old result"}"#,
+    )
+    .await;
+    assert_eq!(retired.status, 200, "{}", retired.text());
+    assert_eq!(retired.json()["output"], "old result");
+}
+
+#[cfg(feature = "offload")]
+async fn re_registration_fences_a_late_offload(peer_status: u16, peer_body: &[u8]) -> HttpResponse {
+    let (release, gate) = watch::channel(false);
+    let peer = FakeUpstream::start(FakeUpstreamConfig {
+        status: peer_status,
+        body: peer_body.to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..direct_default()
+    })
+    .await;
+    let address = server.api_addr;
+    let register = |policy| {
+        let payload = json!({
+            "name": "fence", "image": "unused", "executionMode": "LOCAL",
+            "timeoutMs": 5000, "maxRetries": 0, "offload": policy
+        });
+        async move {
+            request(
+                address,
+                "POST",
+                "/v1/functions",
+                &json_headers(),
+                &serde_json::to_vec(&payload).unwrap(),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        register(json!({"enabled": true, "mode": "ALWAYS", "targetUrl": peer.url()}))
+            .await
+            .status,
+        201,
+    );
+    let old = tokio::spawn(async move {
+        request(
+            address,
+            "POST",
+            "/v1/functions/fence:invoke",
+            &json_headers(),
+            br#"{"input":"old"}"#,
+        )
+        .await
+    });
+    assert!(peer.wait_for_requests(1, Duration::from_secs(3)).await);
+    let attempts = sample_key(
+        "nanofaas_offload_total",
+        &[("function", "fence"), ("trigger", "eager")],
+    );
+    let failures = sample_key("nanofaas_offload_failure_total", &[("function", "fence")]);
+    let old_counters = metrics(&server).await;
+    assert_eq!(old_counters.get(&attempts), Some(&1.0));
+    assert!(!old_counters.contains_key(&failures));
+    let removed = request(server.api_addr, "DELETE", "/v1/functions/fence", &[], &[]).await;
+    assert_eq!(removed.status, 204, "{}", removed.text());
+    assert_eq!(register(serde_json::Value::Null).await.status, 201);
+
+    assert!(
+        !old.is_finished(),
+        "retirement must leave the peer exchange open"
+    );
+    release.send(true).unwrap();
+    let retired = old.await.unwrap();
+    wait_drained(&server).await;
+    let replacement = metrics(&server).await;
+    assert!(!replacement.contains_key(&attempts));
+    assert!(!replacement.contains_key(&failures));
+    assert_eq!(value(&replacement, "function_error_total", "fence"), 0.0);
+    assert_eq!(value(&replacement, "function_success_total", "fence"), 0.0);
+
+    let response = invoke(&server, "fence", Some(5000)).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["output"], 1);
+    wait_drained(&server).await;
+    let replacement = metrics(&server).await;
+    assert_eq!(value(&replacement, "function_success_total", "fence"), 1.0);
+    assert_eq!(value(&replacement, "function_error_total", "fence"), 0.0);
+    assert_eq!(peer.request_count(), 1);
+
+    server.shutdown().await;
+    peer.shutdown().await;
+    retired
 }
 
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]

@@ -460,12 +460,20 @@ async fn paginated_initial_list_publishes_complete_sorted_union() {
         "GET",
         "continue=",
         list_reply(
-            vec![slice_json(
-                "slice-b",
-                Some("svc"),
-                "IPv4",
-                vec![endpoint(&["10.0.0.1"], Some(true), None)],
-            )],
+            vec![
+                slice_json(
+                    "slice-b",
+                    Some("svc"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.1"], Some(true), None)],
+                ),
+                slice_json(
+                    "svc-extra-slice",
+                    Some("svc-extra"),
+                    "IPv4",
+                    vec![endpoint(&["10.0.0.3"], Some(true), None)],
+                ),
+            ],
             "2",
             None,
         ),
@@ -489,6 +497,10 @@ async fn paginated_initial_list_publishes_complete_sorted_union() {
         ]
     );
     assert!(has_change(&changes, "svc"));
+    assert_eq!(
+        observer.ready_backends("svc-extra"),
+        vec!["http://10.0.0.3:8080"]
+    );
 
     let requests = fixture.requests();
     let lists: Vec<_> = requests
@@ -1212,7 +1224,7 @@ async fn closed_watch_stream_with_a_message_reconnects_without_relist() {
 }
 
 #[tokio::test]
-async fn forbidden_watch_error_then_later_update_recovers() {
+async fn clean_eof_then_in_band_forbidden_recovers_on_the_same_observer() {
     let fixture = Fixture::start().await;
     fixture.push_contains(
         "GET",
@@ -1228,54 +1240,78 @@ async fn forbidden_watch_error_then_later_update_recovers() {
             None,
         ),
     );
+    let mut intermediate = slice_json(
+        "slice-a",
+        Some("svc"),
+        "IPv4",
+        vec![endpoint(&["10.0.0.2"], None, None)],
+    );
+    intermediate["metadata"]["resourceVersion"] = json!("2");
+    fixture.push_contains(
+        "GET",
+        "watch=true",
+        watch_reply(vec![watch_event("MODIFIED", intermediate)], None),
+    );
     fixture.push_contains(
         "GET",
         "watch=true",
         watch_reply(vec![error_event(403, "Forbidden")], None),
     );
     let close = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::new(2));
+    let mut recovered = slice_json(
+        "slice-a",
+        Some("svc"),
+        "IPv4",
+        vec![endpoint(&["10.0.0.3"], None, None)],
+    );
+    recovered["metadata"]["resourceVersion"] = json!("3");
     fixture.set_contains(
         "GET",
         "watch=true",
-        watch_reply(
-            vec![watch_event(
-                "MODIFIED",
-                slice_json(
-                    "slice-a",
-                    Some("svc"),
-                    "IPv4",
-                    vec![endpoint(&["10.0.0.2"], None, None)],
-                ),
-            )],
-            Some(Arc::clone(&close)),
-        ),
+        Reply::WatchGatedEvent {
+            event: watch_event("MODIFIED", recovered),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::clone(&close)),
+        },
     );
 
     let shared = shared(base_config(fixture.addr));
-    let (_changes, callback) = recorder();
+    let (changes, callback) = recorder();
     let observer = start_observer(&shared, callback).await;
 
     wait_until(Duration::from_secs(5), || {
-        observer.ready_backends("svc") == vec!["http://10.0.0.2:8080".to_string()]
+        watch_request_count(&fixture) >= 3
     })
     .await;
-    assert_eq!(
-        list_request_count(&fixture),
-        1,
-        "in-band ERROR must not relist"
-    );
-    wait_for_watch_requests(&fixture, 2).await;
-    let watch2 = fixture
+    assert_eq!(observer.ready_backends("svc"), ["http://10.0.0.2:8080"]);
+    assert_eq!(changes.lock().unwrap().as_slice(), ["svc", "svc"]);
+
+    tokio::time::timeout(Duration::from_secs(2), gate.arrive_and_wait())
+        .await
+        .expect("third watch sent its headers");
+    wait_until(Duration::from_secs(2), || {
+        change_count(&changes, "svc") >= 3
+    })
+    .await;
+    assert_eq!(observer.ready_backends("svc"), ["http://10.0.0.3:8080"]);
+    assert_eq!(changes.lock().unwrap().as_slice(), ["svc", "svc", "svc"]);
+
+    assert_eq!(list_request_count(&fixture), 1);
+    let versions: Vec<_> = fixture
         .requests()
         .into_iter()
         .filter(|request| request.target.contains("watch=true"))
-        .nth(1)
-        .expect("second watch");
-    assert!(
-        watch2.target.contains("resourceVersion=1"),
-        "ERROR 403 keeps the current version: {}",
-        watch2.target
-    );
+        .map(|request| {
+            request
+                .target
+                .split(['?', '&'])
+                .find_map(|query| query.strip_prefix("resourceVersion="))
+                .expect("watch specifies its starting version")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(versions, ["1", "2", "2"]);
 
     observer.shutdown().await;
     wait_until(Duration::from_secs(2), || close.load(Ordering::SeqCst) == 1).await;

@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout_at};
 
+const RELEASE_GRACE: Duration = Duration::from_secs(1);
+
 pub(crate) fn enabled_for(spec: &FunctionSpec) -> bool {
     spec.env
         .as_ref()
@@ -19,7 +21,10 @@ struct Dispatch {
 enum Phase {
     Idle,
     Reserved(Arc<Dispatch>),
-    Sent(Arc<Dispatch>),
+    Sent {
+        dispatch: Arc<Dispatch>,
+        release_wait_until: Option<Instant>,
+    },
 }
 
 struct State {
@@ -56,7 +61,8 @@ impl Slot {
 
     fn release(&self, dispatch: &Arc<Dispatch>) -> bool {
         let mut state = self.lock();
-        if matches!(&state.phase, Phase::Sent(current) if Arc::ptr_eq(current, dispatch)) {
+        if matches!(&state.phase, Phase::Sent { dispatch: current, .. } if Arc::ptr_eq(current, dispatch))
+        {
             state.phase = Phase::Idle;
             return true;
         }
@@ -154,7 +160,7 @@ impl OneShotReplica {
     /// The provider serializes the function-wide ownership check and acquire.
     pub(crate) fn owns_execution(&self, execution_id: &str) -> bool {
         match &self.0.lock().phase {
-            Phase::Reserved(dispatch) | Phase::Sent(dispatch) => {
+            Phase::Reserved(dispatch) | Phase::Sent { dispatch, .. } => {
                 dispatch.execution_id == execution_id
             }
             Phase::Idle => false,
@@ -165,7 +171,20 @@ impl OneShotReplica {
     /// needs a receipt poll, so idle and reserved slots are never cloned into
     /// an observation pass.
     pub(crate) fn is_sent(&self) -> bool {
-        matches!(self.0.lock().phase, Phase::Sent(_))
+        matches!(self.0.lock().phase, Phase::Sent { .. })
+    }
+
+    /// Only a sent slot whose transport owner has gone away can justify a
+    /// brief admission wait. A matching receipt still owns the idle transition.
+    pub(crate) fn release_wait_until(&self, now: Instant) -> Option<Instant> {
+        let state = self.0.lock();
+        match state.phase {
+            Phase::Sent {
+                release_wait_until: Some(deadline),
+                ..
+            } if !state.draining && now < deadline => Some(deadline),
+            _ => None,
+        }
     }
 
     /// The caller owns observation scheduling. Neither HTTP I/O nor caller
@@ -196,7 +215,7 @@ impl OneShotReplica {
         matches_dispatch: impl FnOnce(&Dispatch) -> bool,
     ) -> bool {
         let dispatch = match &self.0.lock().phase {
-            Phase::Sent(dispatch) if matches_dispatch(dispatch) => Arc::clone(dispatch),
+            Phase::Sent { dispatch, .. } if matches_dispatch(dispatch) => Arc::clone(dispatch),
             _ => return false,
         };
         matches!(
@@ -289,7 +308,10 @@ impl OneShotLease {
         {
             return false;
         }
-        state.phase = Phase::Sent(Arc::clone(&self.dispatch));
+        state.phase = Phase::Sent {
+            dispatch: Arc::clone(&self.dispatch),
+            release_wait_until: None,
+        };
         self.dispatched = true;
         // Buffered: a send that races the observer's transition to idle still
         // leaves one wake permit for the next wait.
@@ -299,7 +321,7 @@ impl OneShotLease {
 
     /// Proof for this request, which a managed caller can use after an error
     /// reply. Matching ACTIVE proves work started without freeing capacity.
-    #[cfg(test)]
+    #[cfg(any(test, offload_one_shot, feature = "ordinary-offload-preview"))]
     pub(crate) async fn execution_evidence(&self, probe: &ReadinessProbe) -> bool {
         if !self.dispatched {
             return false;
@@ -318,9 +340,17 @@ impl OneShotLease {
 impl Drop for OneShotLease {
     fn drop(&mut self) {
         let mut state = self.slot.lock();
-        if matches!(&state.phase, Phase::Reserved(current) if Arc::ptr_eq(current, &self.dispatch))
-        {
-            state.phase = Phase::Idle;
+        match &mut state.phase {
+            Phase::Reserved(current) if Arc::ptr_eq(current, &self.dispatch) => {
+                state.phase = Phase::Idle;
+            }
+            Phase::Sent {
+                dispatch,
+                release_wait_until,
+            } if Arc::ptr_eq(dispatch, &self.dispatch) => {
+                *release_wait_until = Some(Instant::now() + RELEASE_GRACE);
+            }
+            _ => {}
         }
     }
 }

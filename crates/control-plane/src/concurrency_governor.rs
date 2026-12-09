@@ -6,17 +6,22 @@ use nanofaas_protocol::ConcurrencyControlMode;
 use crate::capacity::CapacityRegistry;
 use crate::concurrency_control::{Demand, allocate};
 use crate::queue::QueueRuntime;
-use crate::registry::Registry;
+use crate::registry::{ControlSnapshot, Registry};
+use std::collections::HashMap;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
-use tokio::task::{AbortHandle, JoinHandle};
-use tokio::time::MissedTickBehavior;
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
+use tokio::time::{MissedTickBehavior, timeout};
+
+const MAX_REPLICA_OBSERVATIONS: usize = 8;
+const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// One serial fixed-rate governor owner. The task holds only registry,
-/// capacity and queue leaves; it never retains `AppState` or its owner.
+/// capacity and queue leaves plus a bounded replica observation callback.
 pub(crate) struct ConcurrencyGovernor {
     handle: TokioMutex<Option<JoinHandle<()>>>,
     abort_handle: AbortHandle,
@@ -24,14 +29,18 @@ pub(crate) struct ConcurrencyGovernor {
 }
 
 impl ConcurrencyGovernor {
-    pub(crate) fn start(
+    pub(crate) fn start<F>(
         registry: Arc<Mutex<Registry>>,
         capacity: Arc<CapacityRegistry>,
         queue: Arc<QueueRuntime>,
         poll_interval: Duration,
         default_target: i32,
         total_budget: i32,
-    ) -> Result<Arc<Self>, String> {
+        observe_replicas: impl Fn(String, u64) -> F + Send + 'static,
+    ) -> Result<Arc<Self>, String>
+    where
+        F: Future<Output = Option<i32>> + Send + 'static,
+    {
         let closed = Arc::new(AtomicBool::new(false));
         let task_closed = Arc::clone(&closed);
         let interval = if poll_interval.is_zero() {
@@ -48,6 +57,7 @@ impl ConcurrencyGovernor {
                 default_target,
                 total_budget,
                 task_closed,
+                observe_replicas,
             ))
         }))
         .map_err(|_| "failed to spawn the concurrency governor task".to_string())?;
@@ -92,7 +102,7 @@ impl Drop for ConcurrencyGovernor {
     }
 }
 
-async fn run_governor(
+async fn run_governor<F>(
     registry: Arc<Mutex<Registry>>,
     capacity: Arc<CapacityRegistry>,
     queue: Arc<QueueRuntime>,
@@ -100,7 +110,10 @@ async fn run_governor(
     default_target: i32,
     total_budget: i32,
     closed: Arc<AtomicBool>,
-) {
+    observe_replicas: impl Fn(String, u64) -> F,
+) where
+    F: Future<Output = Option<i32>> + Send + 'static,
+{
     // Java scheduleAtFixedRate starts after one full interval. The caller has
     // already applied TimeUnit.MILLISECONDS saturation to Long.MAX_VALUE nanos;
     // if a Tokio deadline still cannot represent that saturated period, park
@@ -119,37 +132,91 @@ async fn run_governor(
         if closed.load(Ordering::Acquire) {
             break;
         }
-        // A panic in one cycle must not kill the serial governor or poison the
-        // capacity authority for later cycles.
+        let snapshots = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .control_snapshot();
+        let mut targets = snapshots
+            .iter()
+            .filter(|snapshot| needs_replica_observation(snapshot));
+        let mut observations = HashMap::new();
+        let mut probes = JoinSet::new();
+        loop {
+            for target in targets
+                .by_ref()
+                .take(MAX_REPLICA_OBSERVATIONS - probes.len())
+            {
+                let generation = target.generation;
+                let read = observe_replicas(target.name.clone(), generation);
+                probes.spawn(async move { (generation, timeout(OBSERVATION_TIMEOUT, read).await) });
+            }
+            match probes.join_next().await {
+                Some(Ok((generation, Ok(Some(ready))))) => {
+                    observations.insert(generation, ready);
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        // Capacity writes keep their generation fence independently of the
+        // observation, which can finish after the registration is retired.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            govern_once(&registry, &capacity, &queue, default_target, total_budget);
+            govern_once(
+                snapshots,
+                observations,
+                &capacity,
+                &queue,
+                default_target,
+                total_budget,
+                crate::timer::wall_clock_millis,
+            );
         }));
     }
 }
 
-fn govern_once(
-    registry: &Mutex<Registry>,
+fn mode_of(snapshot: &ControlSnapshot) -> ConcurrencyControlMode {
+    snapshot
+        .control
+        .as_ref()
+        .and_then(|control| control.mode)
+        .unwrap_or(ConcurrencyControlMode::Fixed)
+}
+
+fn needs_replica_observation(snapshot: &ControlSnapshot) -> bool {
+    snapshot.managed
+        && matches!(
+            mode_of(snapshot),
+            ConcurrencyControlMode::Fixed
+                | ConcurrencyControlMode::StaticPerPod
+                | ConcurrencyControlMode::AdaptivePerPod
+        )
+}
+
+pub(super) fn govern_once(
+    snapshots: Vec<ControlSnapshot>,
+    observations: HashMap<u64, i32>,
     capacity: &CapacityRegistry,
     queue: &QueueRuntime,
     default_target: i32,
     total_budget: i32,
+    clock_millis: impl FnOnce() -> i64,
 ) {
-    let snapshots = registry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .control_snapshot();
     // One maintained engine reservation map per cycle, not a per-function
     // backlog scan. queueDepth includes pending, claimed and submitting.
     let reserved = queue.reserved_counts();
-    let now_epoch_ms = crate::timer::wall_clock_millis();
+    let now_epoch_ms = clock_millis();
     let mut budgeted: Vec<(String, u64, Demand)> = Vec::new();
 
     for snapshot in snapshots {
-        let mode = snapshot
-            .control
-            .as_ref()
-            .and_then(|control| control.mode)
-            .unwrap_or(ConcurrencyControlMode::Fixed);
+        let mode = mode_of(&snapshot);
+        let ready_replicas = if needs_replica_observation(&snapshot) {
+            let Some(ready) = observations.get(&snapshot.generation) else {
+                continue;
+            };
+            *ready
+        } else {
+            1
+        };
         let control = snapshot.control.as_ref();
         match mode {
             ConcurrencyControlMode::Fixed => {
@@ -167,7 +234,7 @@ fn govern_once(
                     snapshot.generation,
                     snapshot.concurrency,
                     control,
-                    1,
+                    ready_replicas,
                 ) {
                     notify_if_opened(capacity, &snapshot.name, opened);
                 }
@@ -183,7 +250,7 @@ fn govern_once(
                     snapshot.concurrency,
                     control,
                     default_target,
-                    1,
+                    ready_replicas,
                     metric.service.count as i64,
                     metric.service.total_millis,
                     now_epoch_ms,

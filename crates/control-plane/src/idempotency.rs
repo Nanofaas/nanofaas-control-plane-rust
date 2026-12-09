@@ -1132,6 +1132,58 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_abandon_and_expiry_return_each_key_slot_once() {
+        use std::sync::{Barrier, Mutex};
+        use std::thread;
+
+        const KEYS: usize = 8;
+        let now = Instant::now();
+        let expired_at = now + LIVE + Duration::from_secs(1);
+        let mut keys = store(KEYS);
+        let old_claims: Vec<_> = (0..KEYS)
+            .map(|index| {
+                let key = format!("old-{index}");
+                let AcquireResult::Claimed { token } = keys.acquire_or_get("fn", &key, now) else {
+                    panic!("all slots must fit");
+                };
+                (key, token)
+            })
+            .collect();
+        let keys = Mutex::new(keys);
+        let start = Barrier::new(2);
+        let released = thread::scope(|scope| {
+            let abandon = scope.spawn(|| {
+                start.wait();
+                old_claims
+                    .iter()
+                    .take(KEYS / 2)
+                    .filter(|(key, token)| {
+                        keys.lock().unwrap().abandon_claim("fn", key, token, now)
+                    })
+                    .count()
+            });
+            start.wait();
+            let swept = keys.lock().unwrap().sweep(expired_at);
+            swept + abandon.join().unwrap()
+        });
+
+        let mut keys = keys.into_inner().unwrap();
+        assert_eq!(released, KEYS);
+        assert_eq!(keys.occupied(), 0);
+        assert_eq!(keys.sweep(expired_at), 0);
+        for index in 0..KEYS {
+            assert!(matches!(
+                keys.acquire_or_get("fn", &format!("fresh-{index}"), expired_at),
+                AcquireResult::Claimed { .. }
+            ));
+        }
+        assert_eq!(
+            keys.acquire_or_get("fn", "one-too-many", expired_at),
+            AcquireResult::BudgetExhausted
+        );
+    }
+
+    #[test]
     fn caller_mutex_keeps_distinct_keys_at_the_exact_cap() {
         use std::sync::{Arc, Barrier, Mutex};
         use std::thread;

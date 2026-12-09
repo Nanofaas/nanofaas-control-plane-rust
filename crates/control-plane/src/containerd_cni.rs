@@ -886,6 +886,83 @@ exit {exit}\n",
         assert!(!error.to_string().contains("diagnostic-bytes"));
     }
 
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    #[tokio::test]
+    async fn containerd_del_retries_the_saved_attempt_without_touching_a_foreign_receipt() {
+        use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
+        use crate::containerd_cni_lifecycle::{NetworkError, NetworkRequest, release};
+
+        let fixture = TempDir::new("owned-del-retry");
+        let path = fixture.path();
+        let plugin = "fixture-cleanup";
+        let request = || NetworkRequest {
+            namespace: "owned",
+            container_id: "replica-one",
+            token: [1; 16],
+            state_directory: path,
+            receipt_directory: path,
+            plugin_directory: path,
+            config_directory: path,
+            network_name: "unused-current-network",
+            interface: "eth0",
+            timeout: Duration::from_secs(2),
+            max_conflist_bytes: 4096,
+            max_receipt_bytes: 4096,
+        };
+        let store = CniAttachmentStore::new(path, 4096);
+        let owned_key = request().attempt_key();
+        let foreign_key = "02020202020202020202020202020202";
+        let conflist = network(json!([{"type": plugin}])).effective_conflist();
+        store
+            .create(&owned_key, "owned", "replica-one", conflist.clone())
+            .unwrap();
+        store
+            .create(foreign_key, "foreign", "replica-one", conflist)
+            .unwrap();
+        let saved = json!({"cniVersion": "1.0.0", "ips": [{"address": "10.90.10.2/24"}]});
+        store
+            .update_result(&owned_key, "owned", "replica-one", saved.clone())
+            .unwrap();
+
+        write_plugin(path, plugin, &fake_plugin(path, plugin, "", "", 7));
+        assert!(matches!(
+            release(&request()).await,
+            Err(NetworkError::Del(_))
+        ));
+        assert_eq!(
+            store
+                .read_owned(&owned_key, "owned", "replica-one")
+                .unwrap()
+                .add_result,
+            Some(saved.clone())
+        );
+
+        write_plugin(path, plugin, &fake_plugin(path, plugin, "", "", 0));
+        release(&request()).await.unwrap();
+        let env = env_map(&path.join(format!("{plugin}.env")));
+        assert_eq!(env["CNI_COMMAND"], "DEL");
+        assert_eq!(env["CNI_CONTAINERID"], owned_key);
+        assert_eq!(
+            read_json(&path.join(format!("{plugin}.stdin")))["prevResult"],
+            saved
+        );
+        assert!(matches!(
+            store.read_owned(&owned_key, "owned", "replica-one"),
+            Err(CniAttachmentError::Missing)
+        ));
+        assert!(
+            store
+                .read_owned(foreign_key, "foreign", "replica-one")
+                .is_ok()
+        );
+
+        release(&request()).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("sequence")).unwrap(),
+            "fixture-cleanup\nfixture-cleanup\n"
+        );
+    }
+
     #[test]
     fn selects_cni_files_by_name_with_sorted_list_precedence_and_single_fallback() {
         let config = TempDir::new("network-config");

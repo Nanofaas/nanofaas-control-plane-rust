@@ -247,7 +247,8 @@ metadati, snapshot e lease.
 Con i plugin `bridge`, `host-local`, `firewall` e `loopback` disponibili
 nella directory indicata e `iptables` nel `PATH`, il comando avvia il test
 del control plane in un namespace Linux privato. Verifica l’IP ottenuto
-e il rilascio del lease `host-local`.
+e il rilascio del lease `host-local`. Il lock di `iptables` risiede nella
+directory temporanea della fixture.
 
 ```sh
 sh tools/containerd-transport-probe/tests/native-cni.sh /percorso/plugin-cni

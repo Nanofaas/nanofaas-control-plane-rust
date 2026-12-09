@@ -90,6 +90,7 @@ fn concurrent_dispatch_and_maintenance_preserve_counts_and_state_cap() {
             start.wait();
             for _ in 0..1_000 {
                 estimator.maintain(EpochTime::new(0, 0));
+                assert!(estimator.estimate_wait_seconds("a", 1, EpochTime::new(0, 0)) > 0.0);
             }
         });
         for job in jobs {
@@ -101,4 +102,41 @@ fn concurrent_dispatch_and_maintenance_preserve_counts_and_state_cap() {
     assert_eq!(snapshot.function_states, 2);
     assert_eq!(snapshot.global_samples, 20_000);
     assert_eq!(snapshot.per_function_samples, 10_000);
+}
+
+#[test]
+fn dispatch_racing_idle_reclamation_counts_the_new_sample_once() {
+    use std::sync::Barrier;
+
+    let estimator = WaitEstimator::with_max_states(1_000_000_000, 1, 1).unwrap();
+    estimator.record_dispatch("fn", EpochTime::new(0, 0));
+    let step = Barrier::new(3);
+    let snapshots = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=128 {
+                step.wait();
+                estimator.maintain(EpochTime::new(3 * round, 0));
+                step.wait();
+            }
+        });
+        scope.spawn(|| {
+            for round in 1..=128 {
+                step.wait();
+                estimator.record_dispatch("fn", EpochTime::new(3 * round, 0));
+                step.wait();
+            }
+        });
+        (0..128)
+            .map(|_| {
+                step.wait();
+                step.wait();
+                estimator.retention_snapshot()
+            })
+            .collect::<Vec<_>>()
+    });
+    for (round, snapshot) in snapshots.iter().enumerate() {
+        assert_eq!(snapshot.function_states, 1, "round {round}");
+        assert_eq!(snapshot.per_function_samples, 1, "round {round}");
+        assert_eq!(snapshot.global_samples, 1, "round {round}");
+    }
 }

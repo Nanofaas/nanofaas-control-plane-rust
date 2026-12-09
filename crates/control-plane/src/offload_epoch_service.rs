@@ -1,15 +1,19 @@
 //! Own the activation command across caller cancellation and share one result per epoch.
 
-use std::{collections::BTreeMap, future::Future, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    sync::{Arc, Weak},
+};
 
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 use super::route_view::LegacyRouteClock;
-use super::{LogicalEpochs, RouteView};
+use super::{LogicalEpochs, RoutePublication, RouteView};
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
@@ -45,6 +49,8 @@ mod initiation_codec;
 mod legacy_schedule;
 #[cfg(all(feature = "forecasting", offload_profiles))]
 use legacy_schedule::LegacySchedule;
+#[cfg(all(test, feature = "forecasting", offload_profiles))]
+pub(crate) use legacy_schedule::tests::legacy_timing_test_service;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_epoch_events.rs"]
@@ -114,6 +120,13 @@ struct ActivationTicket {
     outcome: watch::Receiver<Option<Outcome>>,
 }
 
+#[cfg(all(feature = "forecasting", offload_profiles))]
+impl ActivationTicket {
+    fn in_progress(&self) -> bool {
+        *self.request.borrow() && self.outcome.borrow().is_none()
+    }
+}
+
 struct ActivationSlot {
     epoch: i64,
     request: watch::Receiver<bool>,
@@ -134,6 +147,7 @@ struct Stage {
 struct Configure {
     expected: i64,
     settings: OneShotSettings,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
     reply: oneshot::Sender<Result<Arc<Snapshot>, ConfigureError>>,
 }
 
@@ -177,6 +191,7 @@ enum Command {
 pub(crate) struct LogicalEpochService {
     current: watch::Receiver<Option<ActivationTicket>>,
     routes: RouteView,
+    publication: Weak<watch::Sender<RoutePublication>>,
     commands: mpsc::Sender<Command>,
     owner: Option<JoinHandle<Result<(), ActuationError>>>,
     #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -209,6 +224,7 @@ impl LogicalEpochService {
         P: Fn() -> bool + Send + Sync + 'static,
     {
         let routes = lifecycle.route_view();
+        let publication = Arc::downgrade(&lifecycle.routes);
         let (commands, inbox) = mpsc::channel(1);
         let (published, current) = watch::channel(None);
         #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -252,6 +268,7 @@ impl LogicalEpochService {
         Self {
             current,
             routes,
+            publication,
             commands,
             owner: Some(tokio::spawn(owner.run(send, peers_current))),
             #[cfg(all(feature = "forecasting", offload_profiles))]
@@ -313,7 +330,7 @@ impl LogicalEpochService {
 
     /// One start signal and one value serve all callers of the current epoch.
     pub(crate) async fn activate(&self, session: &str, epoch: i64) -> Outcome {
-        activate(&self.current, session, epoch).await
+        activate(&self.current, session, epoch, None).await
     }
 
     /// Join after cleanup. Keep the owner available to retry a failed drain.
@@ -333,6 +350,11 @@ impl LogicalEpochService {
         let Some(owner) = self.owner.as_mut() else {
             return Ok(());
         };
+        // Close publication before waiting for the owner. It still owns and
+        // drains any provider operations it has already started.
+        if let Some(publication) = self.publication.upgrade() {
+            publication.send_replace(RoutePublication::Closing);
+        }
         let (reply, result) = oneshot::channel();
         let drained = if self
             .commands
@@ -360,6 +382,7 @@ async fn activate(
     current: &watch::Receiver<Option<ActivationTicket>>,
     session: &str,
     epoch: i64,
+    preparation: Option<&Semaphore>,
 ) -> Outcome {
     let mut ticket = current
         .borrow()
@@ -367,11 +390,22 @@ async fn activate(
         .filter(|ticket| session == ticket.session.as_ref() && ticket.epoch == epoch)
         .cloned()
         .ok_or(ActivationFailure::NotStaged)?;
+    let mut blocked = false;
     ticket.request.send_if_modified(|requested| {
-        let first = !*requested;
+        if *requested {
+            return false;
+        }
+        // HTTP prepare takes the same permit before inspecting this ticket.
+        let Ok(_permit) = preparation.map(Semaphore::try_acquire).transpose() else {
+            blocked = true;
+            return false;
+        };
         *requested = true;
-        first
+        true
     });
+    if blocked {
+        return Err(ActivationFailure::NotStaged);
+    }
     let result = ticket
         .outcome
         .wait_for(Option::is_some)
@@ -598,16 +632,20 @@ impl Owner {
             Ok(outcome)
         }
         .await;
-        let status = ready
-            .as_ref()
-            .map_or("FAILED", |report| report.status.as_str());
-        self.record_event(
-            epoch,
-            &incarnation,
-            status,
-            status != "PREPARED",
-            started.elapsed(),
-        );
+        let status = match &ready {
+            Ok(report) => report.status.as_str(),
+            Err(PrepareError::Failed("AUCTION_CANCELLED")) => "CANCELLED",
+            Err(_) => "FAILED",
+        };
+        if !matches!(&ready, Err(PrepareError::Failed("PREPARATION_STOPPED"))) {
+            self.record_event(
+                epoch,
+                &incarnation,
+                status,
+                status != "PREPARED",
+                started.elapsed(),
+            );
+        }
         self.administration.send_modify(|admin| {
             admin.busy = false;
             admin.state = status;
@@ -758,6 +796,7 @@ impl Owner {
         let Configure {
             expected,
             settings,
+            permit,
             reply,
         } = command;
         let manual = !settings.scheduled;
@@ -769,6 +808,7 @@ impl Owner {
                 self.disarm();
             }
         }
+        drop(permit);
         let _ = reply.send(result);
     }
 
@@ -868,6 +908,10 @@ impl Owner {
             )
             .await;
         if result.is_ok() {
+            let publication = self.lifecycle.routes.borrow();
+            if matches!(*publication, RoutePublication::Closing) {
+                return Err(ActuationError::Phase);
+            }
             let epoch = epoch.expect("staged a logical epoch");
             let (request, request_rx) = watch::channel(false);
             let (outcome, outcome_rx) = watch::channel(None);

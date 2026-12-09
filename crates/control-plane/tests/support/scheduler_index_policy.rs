@@ -473,6 +473,14 @@ fn ticket_id_uses_java_is_blank_not_rust_trim() {
 }
 
 #[test]
+fn generation_identity_includes_name_and_incarnation() {
+    let first = FunctionGeneration::new("echo", 1).unwrap();
+    assert_eq!(first, FunctionGeneration::new("echo", 1).unwrap());
+    assert_ne!(first, FunctionGeneration::new("echo", 2).unwrap());
+    assert_ne!(first, FunctionGeneration::new("other", 1).unwrap());
+}
+
+#[test]
 fn generation_validation_matches_the_java_record() {
     use crate::scheduler::GenerationError;
 

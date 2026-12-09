@@ -1,0 +1,65 @@
+# Quote aggregate e proprietà delle invocazioni
+
+Sono classificati 27 metodi Java di quattro classi. Il control plane
+possiede esecuzione, input e waiter, il registro di capacità possiede il
+lease fisico e il trasporto lo mantiene fino al rilascio. Il pool per
+destinazione non introduce un secondo contatore di ammissione.
+
+| Metodo Java | Invariante | Evidenza Rust |
+| --- | --- | --- |
+| `P12CrossHostAdmissionTest.perDestinationPoolsDoNotBypassP07AggregateExecutionInputOrWaiterAdmission` | Destinazioni indipendenti condividono tre quote aggregate | Portato · `aggregate_quotas_span_independent_upstream_destinations` isola una quota per esecuzione del caso. Osserva un POST e un waiter attivo sulla prima destinazione, verifica il rifiuto tipizzato della seconda a snapshot invariato, poi verifica un solo dispatch e replay con la stessa chiave |
+| `InvocationQuotaLifecycleIntegrationTest.newExecutionPublishesCanonicalInputAndTerminalStateWaitsForPhysicalDrain` | La conclusione libera l'esecuzione mentre l'input del tentativo resta addebitato | Equivalente per composizione · `callback_completes_held_caller_and_keeps_capacity_until_drain` e `administrative_expiry_releases_logical_execution_before_physical_ownership` verificano due ordini di conclusione. L'identità dell'oggetto Java è specifica di quella rappresentazione |
+| `InvocationQuotaLifecycleIntegrationTest.replayAndRetryReuseTheExistingCanonicalReservation` | Il replay e il retry non prenotano un secondo corpo canonico | Equivalente per composizione · `retry_wait_retains_logical_and_input_ownership_without_capacity` e `keyed_async_live_replay_is_202_without_duplicate_dispatch_and_settled_replays_202` |
+| `InvocationQuotaLifecycleIntegrationTest.storePublicationFailureRollsBackBothReservations` | Un fallimento di pubblicazione libera esecuzione e input | Equivalente per il rollback · `lost_key_claim_during_publication_releases_direct_admission` forza un fallimento reale di pubblicazione quando il chiamante perde la prenotazione della chiave. Record parziale, waiter, quote e lease vengono rilasciati e il nuovo claim rimane valido. Java inietta un’eccezione generica nella propria implementazione dello store |
+| `InvocationQuotaLifecycleIntegrationTest.enqueueAbandonmentRollsBackPublishedRecordReservations` | Rinunciare al lavoro in coda libera record e quote | Equivalente per composizione · `queued_initial_cap_one_returns_generic_500_and_rolls_back` e `depth_refusal_uses_live_headers_and_reuses_the_refused_key` |
+| `InvocationQuotaLifecycleIntegrationTest.nonCooperativeLocalWorkKeepsInputChargedAfterAdministrativeTerminalUntilRawDrain` | Un owner fisico trattiene l'input dopo la conclusione amministrativa | Equivalente per la proprietà · `administrative_expiry_releases_logical_execution_before_physical_ownership` trattiene separatamente input e lease. L'esecuzione Java locale non cooperativa è specifica del suo adattatore |
+| `InvocationQuotaLifecycleIntegrationTest.pendingOffloadKeepsInputChargedAfterAdministrativeTerminalUntilRemoteDrain` | Un tentativo remoto ancora aperto trattiene l'input oltre la conclusione amministrativa | Portato per il contratto di proprietà · `administrative_expiry_releases_offload_input_when_the_remote_transport_drops` attende il POST su loopback, forza la scadenza, verifica l’input ancora in carico subito dopo la conclusione logica e il rilascio dopo il drop del trasporto. Il peer osserva EOF e l’archivio conserva il timeout |
+| `InvocationQuotaLifecycleIntegrationTest.repeatedInputSaturationDoesNotGrowReservations` | Rifiuti ripetuti non accumulano input o esecuzioni | Portato · `aggregate_quotas_span_independent_upstream_destinations` verifica il rifiuto tipizzato e confronta l'intero snapshot dopo ciascuno di 1.000 tentativi |
+| `InvocationQuotaLifecycleIntegrationTest.oldGenerationPhysicalDrainCannotReleaseNewGenerationInput` | Il drenaggio del vecchio tentativo rilascia solo il proprio input | Equivalente · `old_generation_guards_still_charge_named_budgets_and_spare_replacement` e `delete_recreate_isolates_generation_concurrency_and_ownership` |
+| `InvocationQuotaLifecycleIntegrationTest.synchronousOffloadFailureClosesPhysicalAndAdmissionReservations` | Un fallimento immediato nel ramo remoto libera entrambe le classi di prenotazione | Equivalente per il rilascio delle quote · `eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_hop` controlla esecuzione, input e waiter a zero dopo la disconnessione del peer e gli altri esiti remoti. L’eccezione sincrona prima della sottoscrizione è specifica dell’adattatore Java |
+| `InvocationQuotaLifecycleIntegrationTest.administrativelySettledQueueEntryKeepsCanonicalInputUntilTheEntryIsRemoved` | Un ticket detiene ancora l'input dopo la conclusione logica finché è posseduto dalla coda | Portato · `administrative_expiry_keeps_prepared_ticket_input_until_drop` mantiene un vero ticket preparato e non ancora pubblicato, come nella fixture Java. Alla scadenza la quota di esecuzione si libera e l’input resta addebitato fino al drop del ticket. `queued_execution_expires_and_releases_every_owner` copre anche il drenaggio con l’engine reale |
+| `P07cReviewFixTest.cancellationBeforeDeploymentWakeUpKeepsPhysicalInputUntilReadinessReallyDrains` | Cancellare durante la readiness non avvia il POST e non rilascia prematuramente l'input | Portato per la proprietà dell’input · `expired_managed_invocation_releases_its_input_without_losing_the_wake_transition` sospende il GET di readiness dopo la verifica della scrittura di scale-up. Alla scadenza la quota logica è liberata mentre l’input resta addebitato fino al drop del task. Il peer osserva la chiusura e l’input del secondo chiamante resta addebitato fino al suo dispatch |
+| `P07cReviewFixTest.canceledDeploymentWaitsForANonCooperativeTransportToReallyComplete` | Un trasporto che non ha ancora terminato trattiene il proprio input | Equivalente per l'invariante · `aborting_coordinator_keeps_input_charged_until_transport_future_is_dropped` mantiene l'input fino al rilascio della future. Il publisher Java iniettato nel percorso Kubernetes resta specifico del suo adattatore |
+| `P07cReviewFixTest.canceledOffloadKeepsPhysicalInputUntilTheRawRemotePublisherCompletes` | Un tentativo remoto conserva l'input anche dopo la richiesta di cancellazione | Coperto al confine del trasporto Rust · la stessa prova verifica cancellazione e quote sul POST reale. Java può mantenere attivo il publisher remoto non cooperativo fino alla sua conclusione |
+| `P07cReviewFixTest.synchronousDispatchErrorRollsBackAdmissionAndBothQuotaDimensions` | Fallire all'avvio del tentativo non lascia prenotazioni | Equivalente per composizione · `queued_initial_cap_one_returns_generic_500_and_rolls_back` copre fallimento prima della consegna. `s5_transport_failures_and_deadlines_release_ownership` copre fallimento del trasporto diretto. Il throw Java sincrono del dispatcher resta specifico dell'adattatore |
+| `P07cReviewFixTest.lateOldGenerationOffloadDoesNotUpdateReplacementMetrics` | Un successo remoto tardivo non viene attribuito alla registrazione nuova | Portato · `re_registration_fences_a_late_offload_success` trattiene un envelope di successo oltre DELETE e nuova registrazione. Il chiamante originale riceve il risultato e i contatori della sostituta restano a zero |
+| `P07cReviewFixTest.lateOldGenerationOffloadFailureDoesNotUpdateReplacementMetrics` | Un errore remoto tardivo non viene attribuito alla registrazione nuova | Portato · `re_registration_fences_a_late_offload_failure` ritarda un 503 remoto su loopback oltre DELETE e nuova registrazione. Verifica sia i contatori di risultato sia le serie dedicate all’offload |
+| `P07cReviewFixTest.retryKeepsTheLogicalAdmissionsGenerationIdentity` | Il retry conserva la generazione logica dell'ammissione | Equivalente · `direct_admission_uses_current_name_capacity_but_retries_stay_fenced` |
+| `ReviewLifecycleGateTest.metricFailureMustNotLeaveATerminalExecutionLiveWithPendingFuture` | La telemetria non può lasciare il waiter terminale in sospeso | Specifico dell'iniezione Java nel meter. Il control plane Rust aggiorna contatori interni e l'esposizione legge snapshot. `failure_without_error_details_becomes_unspecified_error` esercita la conclusione al confine pubblico |
+| `ReviewLifecycleGateTest.lateOffloadCompletionMustUseTheAlreadySelectedResult` | Un esito remoto tardivo non sovrascrive il risultato già scelto | Portato al confine HTTP · `offload_and_callback_keep_the_first_keyed_outcome` forza entrambi gli ordini. La prova verifica un solo POST remoto, un solo esito, replay invariato e quote rilasciate. Quando la callback vince, la metrica del gateway dimostra che il 503 tardivo è stato comunque elaborato |
+| `ReviewLifecycleGateTest.newQueuedCompletionMustNotReleaseAnOldGenerationsLease` | Una conclusione rilascia solo il lease della generazione corretta | Equivalente per composizione · `a_lease_releases_only_its_own_registry_and_generation` e `delete_recreate_isolates_generation_concurrency_and_ownership` |
+| `ReviewLifecycleGateTest.directDispatchMustObserveAnUpdatedConcurrency` | Il dispatch diretto osserva la concorrenza aggiornata | Equivalente · `retry_uses_current_patch_limits_and_timeout_patch_preserves_throttle` e `direct_admission_uses_current_name_capacity_but_retries_stay_fenced` |
+| `ReviewLifecycleGateTest.administrativeExpiryMustCancelAHandlePublishedAfterTheExpiry` | Un handle tardivo non può avviare o mantenere lavoro già scaduto | Equivalente per l’ordine scadenza–aggancio · `administrative_expiry_rejects_late_attachment_before_the_task_can_start` forza la scadenza, verifica che l’aggancio rifiuti il task e osserva che la chiusura del canale di avvio lo faccia terminare. Il timeout resta in archivio. Rust abilita l’I/O dopo l’aggancio; Java cancella l’handle di un dispatch già iniziato |
+| `ReviewLifecycleGateTest.deploymentExpiryMustCancelTheUnderlyingTransportSubscription` | La scadenza chiude il trasporto già aperto | Equivalente per il confine di trasporto comune · `administrative_expiry_closes_the_held_transport_and_archives_the_error` verifica EOF reale. La prova usa EXTERNAL e isola il trasporto condiviso |
+| `ReviewLifecycleGateTest.expiryBeforeDeploymentWakeupMustNotCancelSharedReadinessOrStartHttp` | Un chiamante scaduto non avvia HTTP né interrompe un wake condiviso | Equivalente per il risveglio · `expired_managed_invocation_releases_its_input_without_losing_the_wake_transition` osserva un solo scale-up persistito e un solo POST al runtime, del chiamante ancora attivo. Il probe HTTP era del primo chiamante: Rust lo chiude e il secondo ripete il GET sullo stesso risveglio. In Java la future condivisa resta attiva |
+| `ReviewLifecycleGateTest.externalAttemptDeadlineMustDisposeItsTransport` | La scadenza del tentativo EXTERNAL libera il trasporto e segnala timeout | Equivalente · `s5_transport_failures_and_deadlines_release_ownership` |
+| `ReviewLifecycleGateTest.administrativeExpiryMustKeepCapacityUntilNonCooperativeLocalWorkEnds` | Lo slot fisico resta in carico finché termina il suo owner | Equivalente per l'invariante · `administrative_expiry_releases_logical_execution_before_physical_ownership` osserva il lease trattenuto dopo la conclusione e il suo rilascio solo al drop |
+
+## Riproduzione locale
+
+```sh
+./gradlew --offline -PjavaVersion=25 :control-plane:test \
+  --tests '*InvocationQuotaLifecycleIntegrationTest' --tests '*P07cReviewFixTest' \
+  --tests '*P12CrossHostAdmissionTest' --tests '*ReviewLifecycleGateTest'
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --test lifecycle_capacity --test idempotency_ownership_review --test retry_scheduling
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib completion_cells_count_and_fence_the_admitted_generation
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features async-queue,sync-queue --test lifecycle_capacity \
+  --test m3_async_queue --test m3_sync_queue
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,async-queue,sync-queue --lib administrative_expiry_
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,async-queue,sync-queue --test m3_application_counters \
+  re_registration_fences_a_late_offload
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features offload,async-queue,sync-queue --test retry_callback
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib administrative_expiry_
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --lib lost_key_claim_during_publication_releases_direct_admission
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features k8s-deployment-provider,autoscaler,sync-queue \
+  --lib expired_managed_invocation_releases_its_input_without_losing_the_wake_transition
+```

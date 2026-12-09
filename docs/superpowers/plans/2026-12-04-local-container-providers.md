@@ -465,6 +465,15 @@ cat /etc/hosts > "$fixture/hosts"
 printf '\n127.0.0.37 nanofaas-echo-092c79e8f80e559e-r1\n' >> "$fixture/hosts"
 printf '127.0.0.38 nanofaas-echo-092c79e8f80e559e-r2\n' >> "$fixture/hosts"
 printf '127.0.0.39 nanofaas-echo-092c79e8f80e559e-r3\n' >> "$fixture/hosts"
+python3 - >> "$fixture/hosts" <<'PYTHON'
+import json
+from pathlib import Path
+
+cases = Path("tests/fixtures/local-provider/docker-identity-http.json")
+for pair in json.loads(cases.read_text(encoding="utf-8")):
+    for address, (_, suffix) in zip(("127.0.0.57", "127.0.0.58"), pair):
+        print(f"{address} nanofaas-{suffix}-r1")
+PYTHON
 unshare --user --map-root-user --mount --propagation private --net \
   sh -eu -c '
     mount --bind "$1" /etc/hosts

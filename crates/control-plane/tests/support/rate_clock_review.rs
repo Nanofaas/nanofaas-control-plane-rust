@@ -58,3 +58,21 @@ fn constructor_window_and_later_rollover_have_distinct_zero_limit_behavior() {
         "rollover seeds count1 even when it rejects"
     );
 }
+
+#[test]
+fn lowering_and_raising_the_limit_preserves_the_count_across_rollover() {
+    let limiter = RateLimiter::new(4_000);
+    for _ in 0..5 {
+        assert!(limiter.allow_at(4_000, 5));
+    }
+    assert!(!limiter.allow_at(4_000, 5));
+    assert!(!limiter.allow_at(4_000, 2));
+
+    assert!(limiter.allow_at(4_001, 2));
+    assert!(limiter.allow_at(4_001, 2));
+    assert!(!limiter.allow_at(4_001, 2));
+
+    assert!(limiter.allow_at(4_001, 4));
+    assert!(limiter.allow_at(4_001, 4));
+    assert!(!limiter.allow_at(4_001, 4));
+}

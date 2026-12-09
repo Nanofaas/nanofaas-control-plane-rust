@@ -16,6 +16,7 @@ async fn sync_depth_offloads_once_while_the_local_lease_and_queue_remain_occupie
         "depth",
         "--sync-queue.max-depth=1",
         "--sync-queue.admission-enabled=false",
+        true,
     )
     .await;
 }
@@ -27,11 +28,29 @@ async fn sync_estimated_wait_offloads_once_while_the_local_lease_and_queue_remai
         "est_wait",
         "--sync-queue.max-depth=16",
         "--sync-queue.max-estimated-wait=2s",
+        true,
     )
     .await;
 }
 
-async fn assert_pressure_offloads(reason: &str, max_depth: &str, admission_setting: &str) {
+#[tokio::test]
+#[ignore = "requires an explicitly assembled ordinary-offload and sync-queue binary"]
+async fn declined_pressure_offload_retains_the_original_queue_refusal() {
+    assert_pressure_offloads(
+        "depth",
+        "--sync-queue.max-depth=1",
+        "--sync-queue.admission-enabled=false",
+        false,
+    )
+    .await;
+}
+
+async fn assert_pressure_offloads(
+    reason: &str,
+    max_depth: &str,
+    admission_setting: &str,
+    offload_enabled: bool,
+) {
     let binary = PathBuf::from(std::env::var_os("NANOFAAS_TEST_OFFLOAD_BINARY").unwrap());
     let (api, management) = free_addr_pair();
     let (remote_api, remote_management) = free_addr_pair();
@@ -66,7 +85,7 @@ async fn assert_pressure_offloads(reason: &str, max_depth: &str, admission_setti
         "name": "echo", "image": "unused", "executionMode": "EXTERNAL",
         "endpointUrl": local.url(), "timeoutMs": 5_000, "concurrency": 1,
         "queueSize": 10, "maxRetries": 0,
-        "offload": {"enabled": true, "targetUrl": target}
+        "offload": {"enabled": offload_enabled, "targetUrl": target}
     });
     let remote_spec = json!({
         "name": "echo", "image": "unused", "executionMode": "LOCAL", "maxRetries": 0
@@ -150,34 +169,64 @@ async fn assert_pressure_offloads(reason: &str, max_depth: &str, admission_setti
     assert_eq!(local.request_count(), 1);
     let _ = release.send(true);
 
-    assert_eq!(
-        overflow.status,
-        200,
-        "queue reason: {:?}, {}",
-        overflow.header("x-queue-reject-reason"),
-        overflow.text()
-    );
-    assert_eq!(
-        overflow.header("x-nanofaas-offloaded"),
-        Some(target.as_str())
-    );
-    assert_eq!(overflow.json()["output"], "overflow");
+    if offload_enabled {
+        assert_eq!(
+            overflow.status,
+            200,
+            "queue reason: {:?}, {}",
+            overflow.header("x-queue-reject-reason"),
+            overflow.text()
+        );
+        assert_eq!(
+            overflow.header("x-nanofaas-offloaded"),
+            Some(target.as_str())
+        );
+        assert_eq!(overflow.json()["output"], "overflow");
+        assert!(
+            overflow.json()["headers"]
+                .get("x-nanofaas-offloaded")
+                .is_none()
+        );
+        let replay = request(
+            api,
+            "POST",
+            path,
+            &invoke_headers("overflow", "1500", false),
+            input,
+        )
+        .await;
+        assert_eq!(replay.status, 200, "{}", replay.text());
+        assert!(replay.header("x-nanofaas-offloaded").is_none());
+        assert_eq!(replay.json()["executionId"], overflow.json()["executionId"]);
+    } else {
+        assert_eq!(overflow.status, hop.status, "{}", overflow.text());
+        assert_eq!(overflow.header("x-queue-reject-reason"), Some(reason));
+        assert_eq!(overflow.header("retry-after"), hop.header("retry-after"));
+        assert!(overflow.header("x-nanofaas-offloaded").is_none());
+    }
+
+    let metrics = request(management, "GET", "/actuator/prometheus", &[], &[]).await;
+    assert_eq!(metrics.status, 200);
+    if offload_enabled {
+        let expected = format!(r#"nanofaas_offload_total{{function="echo",trigger="{reason}"}} 1"#);
+        assert_eq!(
+            metrics
+                .text()
+                .lines()
+                .filter(|line| line.starts_with("nanofaas_offload_total{"))
+                .collect::<Vec<_>>(),
+            [expected],
+        );
+    } else {
+        assert!(!metrics.text().contains("nanofaas_offload_total"));
+    }
+    assert!(!metrics.text().contains("nanofaas_offload_failure_total"));
     assert!(
-        overflow.json()["headers"]
-            .get("x-nanofaas-offloaded")
-            .is_none()
+        metrics
+            .text()
+            .lines()
+            .any(|line| line == r#"function_retry_total{function="echo"} 0"#)
     );
-    let replay = request(
-        api,
-        "POST",
-        path,
-        &invoke_headers("overflow", "1500", false),
-        input,
-    )
-    .await;
-    assert_eq!(replay.status, 200, "{}", replay.text());
-    assert!(replay.header("x-nanofaas-offloaded").is_none());
-    assert_eq!(replay.json()["executionId"], overflow.json()["executionId"]);
 
     origin.sigterm();
     remote.sigterm();

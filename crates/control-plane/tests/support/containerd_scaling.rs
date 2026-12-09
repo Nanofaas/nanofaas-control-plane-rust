@@ -198,7 +198,112 @@ async fn served_by(http: &reqwest::Client, endpoints: &[String], execution_id: &
     found.expect("one verified replica owns the execution receipt")
 }
 
+async fn verify_missing_cni_address(
+    router: &axum::Router,
+    config: &ContainerdConfig,
+    catalog: &Catalog,
+    image: &str,
+) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let plugin = config.plugin_directory.join("fixture-no-address");
+    let log = config.plugin_directory.join("no-address.log");
+    fs::write(
+        &plugin,
+        r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s %s\n' "$CNI_COMMAND" "$CNI_CONTAINERID" >> "${0%/*}/no-address.log"
+if [ "$CNI_COMMAND" = ADD ]; then
+    printf '%s\n' '{"cniVersion":"1.0.0","ips":[]}'
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o700)).unwrap();
+    let conflist = config.config_directory.join("00-no-address.conflist");
+    fs::write(
+        &conflist,
+        serde_json::to_vec(&json!({
+            "name": config.network_name,
+            "cniVersion": "1.0.0",
+            "plugins": [{"type": "fixture-no-address"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let before = catalog.load(LIMITS).unwrap();
+    let (status, response) = register(
+        router,
+        json!({
+            "name": "containerd-no-address",
+            "image": image,
+            "executionMode": "DEPLOYMENT",
+            "scalingConfig": {"minReplicas": 1}
+        }),
+    )
+    .await;
+    fs::remove_file(conflist).unwrap();
+    assert_eq!(status, 500, "{response}");
+    assert_eq!(catalog.load(LIMITS).unwrap(), before);
+
+    let calls = fs::read_to_string(log).unwrap();
+    let [add, del] = calls.lines().collect::<Vec<_>>().try_into().unwrap();
+    let token = add.strip_prefix("ADD ").unwrap();
+    assert_eq!(del.strip_prefix("DEL "), Some(token));
+    let owner = u128::from_str_radix(token, 16).unwrap().to_be_bytes();
+    let id = format!("nanofaas-{token}");
+    assert!(
+        !Path::new(&config.location.state_directory)
+            .join(format!("{token}.netns"))
+            .exists()
+    );
+    assert!(
+        !Path::new(&config.location.receipt_directory)
+            .join(format!("{token}.json"))
+            .exists()
+    );
+
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    assert!(
+        ContainerRecord::new(&namespace, &id, &id, owner)
+            .unwrap()
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        Task::new(&namespace, &id)
+            .unwrap()
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>, image: &str) {
+    // Keep the fault injection plugin in the disposable fixture, alongside the
+    // real CNI binaries used by the healthy replicas.
+    let mut config = (*config).clone();
+    let plugins = fixture.join("scaling-plugins");
+    std::fs::create_dir(&plugins).unwrap();
+    for plugin in std::fs::read_dir(&config.plugin_directory).unwrap() {
+        let plugin = plugin.unwrap();
+        std::os::unix::fs::symlink(plugin.path(), plugins.join(plugin.file_name())).unwrap();
+    }
+    config.plugin_directory = plugins;
+    let config = Arc::new(config);
+
     let namespace = config.location.namespace.parse().unwrap();
     let (client, _) = connect_version(
         Path::new(&config.location.socket_path),
@@ -352,6 +457,12 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
         BTreeSet::from([0, 1]),
         "repeat invocations must use both verified endpoints"
     );
+
+    verify_missing_cni_address(&router, &config, &catalog, image).await;
+    assert_replica_counts(&router, name, 2, 2).await;
+    let (status, invocation) = invoke(&router, name, 85).await;
+    assert_eq!(status, 200, "{invocation}");
+    assert_eq!(invocation["output"], 85);
 
     // Replaying the same converged count must not reserve or launch anything.
     let (status, replayed) = put_replicas(&router, name, 2).await;

@@ -5,6 +5,20 @@ pub mod process;
 
 use nanofaas_control_plane::{AppState, Config, serve_with_shutdown};
 
+#[cfg(feature = "container-deployment-provider")]
+const CONTAINER_VERSION_PROBE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/local-provider/docker-version-only.sh"
+);
+
+#[cfg(feature = "container-deployment-provider")]
+pub fn container_version_probe_config() -> nanofaas_control_plane::config::ContainerLocalConfig {
+    nanofaas_control_plane::config::ContainerLocalConfig {
+        runtime_adapter: CONTAINER_VERSION_PROBE.to_owned(),
+        ..Default::default()
+    }
+}
+
 /// Direct-regression fixture base. The async feature derives FUNCTION_QUEUE
 /// from the registered per-function strategy; tests that assert direct
 /// saturation, compact keyless archives or the core 501 must explicitly select

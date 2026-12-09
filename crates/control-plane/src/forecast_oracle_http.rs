@@ -285,10 +285,17 @@ mod tests {
         .unwrap();
         let disabled = crate::router(state.clone());
         let res = disabled
+            .clone()
             .oneshot(Request::get(TRACE).body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let res = disabled
+            .oneshot(upload("0", payload().to_string()))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(store.summary().revision, 0);
 
         let observations = ForecastObservations::new(ForecastSettings {
             window: Duration::from_secs(10),
@@ -338,6 +345,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        let accepted = store.summary();
+        let incomplete = router
+            .clone()
+            .oneshot(upload("1", r#"{"schemaVersion":1,"revision":2}"#))
+            .await
+            .unwrap();
+        assert_eq!(incomplete.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(store.summary(), accepted);
+        for (field, invalid_value) in [
+            ("/schemaVersion", json!(2)),
+            ("/schemaVersion", json!(1.5)),
+            ("/entries/0/generation", json!(1.5)),
+        ] {
+            let mut document = payload();
+            document["revision"] = json!(2);
+            *document.pointer_mut(field).unwrap() = invalid_value;
+            let result = router
+                .clone()
+                .oneshot(upload("1", document.to_string()))
+                .await
+                .unwrap();
+            assert_eq!(result.status(), StatusCode::BAD_REQUEST, "{field}");
+            assert_eq!(store.summary(), accepted);
+        }
 
         let too_large = router
             .oneshot(upload("1", " ".repeat(8 * 1024 * 1024 + 1)))

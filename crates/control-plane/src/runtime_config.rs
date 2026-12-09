@@ -14,18 +14,25 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::invocation::{InvocationLimits, InvocationShared, format_rfc3339};
+use crate::invocation::{InvocationLimits, InvocationShared};
 use crate::spring_number::positive_json_integer;
+#[cfg(feature = "sync-queue")]
+use crate::sync_queue::SyncQueueRuntimeSettings;
 use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
+use crate::utc_time::format_rfc3339;
 #[cfg(feature = "forecasting")]
 use crate::{forecast_selection::ForecastSelection, forecasting::Forecasting};
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::{queue::QueueRuntime, scheduler_engine::StrategyKind};
 
 const CONTROL_PLANE: &str = "control-plane";
+#[cfg(feature = "sync-queue")]
+const SYNC_QUEUE: &str = "sync-queue";
 pub(crate) const METRIC_NAMESPACES: &[&str] = &[
     CONTROL_PLANE,
     "scheduler",
+    #[cfg(feature = "sync-queue")]
+    SYNC_QUEUE,
     #[cfg(feature = "forecasting")]
     "forecasting",
 ];
@@ -185,6 +192,8 @@ impl RuntimeConfig {
 
 enum Update {
     Limits(InvocationLimits),
+    #[cfg(feature = "sync-queue")]
+    SyncQueue(SyncQueueRuntimeSettings),
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     Scheduler(StrategyKind),
     #[cfg(feature = "forecasting")]
@@ -206,6 +215,11 @@ impl RuntimeState {
     fn namespace(&self, namespace: &str) -> Option<Value> {
         match namespace {
             CONTROL_PLANE => Some(limits_json(self.invocation.admission_limits())),
+            #[cfg(feature = "sync-queue")]
+            SYNC_QUEUE => self
+                .scheduler
+                .sync_module()
+                .map(|module| sync_queue_json(module.runtime_snapshot())),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             "scheduler" => Some(json!({
                 "strategy": self.scheduler.active_strategy_id(),
@@ -234,6 +248,18 @@ impl RuntimeState {
             CONTROL_PLANE => validate_limits(self.invocation.admission_limits(), values)
                 .map(Update::Limits)
                 .map_err(Validation::Invalid),
+            #[cfg(feature = "sync-queue")]
+            SYNC_QUEUE => validate_sync_queue(
+                self.scheduler
+                    .sync_module()
+                    .ok_or(Validation::Unknown)?
+                    .runtime_snapshot(),
+                values,
+            )
+            .map(Update::SyncQueue)
+            .map_err(|detail| {
+                Validation::Invalid(vec![format!("Invalid sync-queue values: {detail}")])
+            }),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             "scheduler" => scheduler_target(values, self.scheduler.registered_strategy_ids())
                 .map(Update::Scheduler)
@@ -270,6 +296,14 @@ impl RuntimeState {
         let applied: Result<(), String> = match update {
             Update::Limits(limits) => {
                 self.invocation.replace_admission_limits(limits);
+                Ok(())
+            }
+            #[cfg(feature = "sync-queue")]
+            Update::SyncQueue(settings) => {
+                self.scheduler
+                    .sync_module()
+                    .expect("validated sync-queue namespace has an owner")
+                    .replace_runtime_settings(settings);
                 Ok(())
             }
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -314,6 +348,80 @@ impl RuntimeState {
         }))
         .into_response()
     }
+}
+
+#[cfg(feature = "sync-queue")]
+fn validate_sync_queue(
+    mut settings: SyncQueueRuntimeSettings,
+    values: &Map<String, Value>,
+) -> Result<SyncQueueRuntimeSettings, &'static str> {
+    const INVALID: &str = "invalid type or non-positive value";
+    let duration = |value: &Value| {
+        value
+            .as_str()
+            .and_then(nanofaas_protocol::java_duration::parse_nanos)
+            .ok_or(INVALID)
+    };
+    for (name, value) in values {
+        match name.as_str() {
+            "enabled" => settings.enabled = value.as_bool().ok_or(INVALID)?,
+            "admissionEnabled" => settings.admission_enabled = value.as_bool().ok_or(INVALID)?,
+            "maxEstimatedWait" => settings.max_estimated_wait_nanos = duration(value)?,
+            "maxQueueWait" => settings.max_queue_wait_nanos = duration(value)?,
+            "retryAfterSeconds" => {
+                settings.retry_after_seconds = positive_json_integer(value)
+                    .and_then(|seconds| i32::try_from(seconds).ok())
+                    .ok_or(INVALID)?;
+            }
+            _ => return Err("unknown field"),
+        }
+    }
+    if settings.max_estimated_wait_nanos <= 0
+        || settings.max_queue_wait_nanos < settings.max_estimated_wait_nanos
+        || settings.retry_after_seconds <= 0
+    {
+        return Err(INVALID);
+    }
+    Ok(settings)
+}
+
+#[cfg(feature = "sync-queue")]
+fn sync_queue_json(settings: SyncQueueRuntimeSettings) -> Value {
+    json!({
+        "enabled": settings.enabled,
+        "admissionEnabled": settings.admission_enabled,
+        "maxEstimatedWait": sync_duration_text(settings.max_estimated_wait_nanos),
+        "maxQueueWait": sync_duration_text(settings.max_queue_wait_nanos),
+        "retryAfterSeconds": settings.retry_after_seconds,
+    })
+}
+
+#[cfg(feature = "sync-queue")]
+fn sync_duration_text(nanos: i128) -> String {
+    use std::fmt::Write;
+
+    let total_seconds = nanos / 1_000_000_000;
+    let fraction = (nanos % 1_000_000_000).abs();
+    let hours = total_seconds / 3_600;
+    let minutes = (total_seconds / 60) % 60;
+    let seconds = total_seconds % 60;
+    let mut text = String::from("PT");
+    if hours != 0 {
+        let _ = write!(text, "{hours}H");
+    }
+    if minutes != 0 {
+        let _ = write!(text, "{minutes}M");
+    }
+    if fraction != 0 {
+        if nanos < 0 && seconds == 0 {
+            text.push('-');
+        }
+        let fraction = format!("{fraction:09}");
+        let _ = write!(text, "{seconds}.{}S", fraction.trim_end_matches('0'));
+    } else if seconds != 0 || nanos == 0 {
+        let _ = write!(text, "{seconds}S");
+    }
+    text
 }
 
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
@@ -589,6 +697,211 @@ mod tests {
             42
         );
         assert_eq!(admin.metrics().revision, 1);
+
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    #[tokio::test]
+    async fn revision_exhaustion_refuses_scheduler_before_switch_or_timing() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            runtime_config_enabled: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let admin = state.runtime_config().unwrap();
+        admin.current.metrics().revision = i64::MAX;
+        let snapshot = admin.current.snapshot(i64::MAX);
+        let initial = state.queue().active_strategy_id();
+        let target = if initial == "per-function" {
+            "shared-queue"
+        } else {
+            "per-function"
+        };
+        assert_eq!(
+            admin.current.namespace("scheduler").unwrap()["strategy"],
+            initial
+        );
+        let response = admin
+            .submit(
+                "scheduler".to_owned(),
+                i64::MAX,
+                Map::from_iter([("strategy".to_owned(), json!(target))]),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let metrics = admin.metrics();
+        assert_eq!(metrics.revision, i64::MAX);
+        assert_eq!(metrics.timer.count, 0);
+        let scheduler_slot = METRIC_NAMESPACES
+            .iter()
+            .position(|&n| n == "scheduler")
+            .unwrap();
+        assert_eq!(metrics.updates[scheduler_slot], [0, 0]);
+        assert_eq!(admin.current.snapshot(metrics.revision), snapshot);
+        assert_eq!(state.queue().active_strategy_id(), initial);
+        assert_eq!(state.queue().switch_counts(), [0, 0, 0]);
+
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    fn scheduler_patch() -> axum::extract::Request {
+        axum::http::Request::patch("/v1/admin/runtime-config/scheduler")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                r#"{"expectedRevision":0,"values":{"strategy":"shared-queue"}}"#,
+            ))
+            .unwrap()
+    }
+
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    async fn response_json(response: Response) -> Value {
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    #[tokio::test]
+    async fn scheduler_patch_waits_for_the_engine_to_activate() {
+        use std::{
+            future::{Future, poll_fn},
+            task::Poll,
+        };
+        use tower::ServiceExt;
+
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            runtime_config_enabled: true,
+            initial_strategy: "per-function".into(),
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let admin = state.runtime_config().unwrap();
+        let (entered_tx, entered) = oneshot::channel();
+        let (release, gate) = oneshot::channel::<()>();
+        let engine = state.queue().engine_for_test();
+        *engine.before_switch.lock().unwrap() = Some(Box::new(move || {
+            let _ = entered_tx.send(());
+            let _ = gate.blocking_recv();
+        }));
+
+        let app = crate::api::router(state.clone());
+        let mut patch = std::pin::pin!(app.oneshot(scheduler_patch()));
+        assert!(
+            poll_fn(|cx| Poll::Ready(patch.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        tokio::time::timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        // Poll the real router again with the switch held before the engine gate.
+        assert!(
+            poll_fn(|cx| Poll::Ready(patch.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert_eq!(engine.active_strategy().id(), "per-function");
+        assert_eq!(engine.active_epoch(), 0);
+        assert_eq!(admin.metrics().revision, 0);
+
+        release.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(3), patch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["revision"], 1);
+        assert_eq!(
+            body["effectiveConfig"]["namespaces"]["scheduler"]["strategy"],
+            "shared-queue"
+        );
+        assert_eq!(engine.active_strategy().id(), "shared-queue");
+        assert_eq!(engine.active_epoch(), 1);
+        assert_eq!(admin.metrics().revision, 1);
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
+    #[tokio::test]
+    async fn scheduler_patch_reports_real_engine_refusal_without_publishing() {
+        use crate::config::{AdmissionProfile, SyncQueueConfig};
+        use crate::queue::QueuedTicket;
+        use crate::scheduler_engine::MAX_SWITCH_REBUILD_TICKETS;
+        use tower::ServiceExt;
+
+        let count = MAX_SWITCH_REBUILD_TICKETS + 1;
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            runtime_config_enabled: true,
+            initial_strategy: "per-function".into(),
+            admission_profile: AdmissionProfile::SyncQueue,
+            sync_queue: SyncQueueConfig {
+                max_depth: i32::try_from(count).unwrap(),
+                ..SyncQueueConfig::default()
+            },
+            executions_global: count,
+            executions_per_function: count,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let admin = state.runtime_config().unwrap();
+        let queue = state.queue();
+        let engine = queue.engine_for_test();
+        let shared = state.invocation();
+        let generation = shared.capacity().register("held", 1).unwrap();
+        let (grant, _receiver) = tokio::sync::mpsc::channel(1);
+        let not_before = Instant::now() + Duration::from_secs(60);
+        for id in 0..count {
+            let owner = Arc::new(shared.admit_execution("held", generation.id, 0).unwrap());
+            let ticket =
+                QueuedTicket::new(owner.retain_queued_input().unwrap(), owner, grant.clone());
+            assert!(
+                queue
+                    .enqueue(
+                        &format!("held-{id}"),
+                        1,
+                        generation.clone(),
+                        not_before,
+                        ticket,
+                        count
+                    )
+                    .is_ok()
+            );
+        }
+        assert_eq!(queue.reserved_total(), count);
+        let snapshot = admin.current.snapshot(0);
+
+        let response = crate::api::router(state.clone())
+            .oneshot(scheduler_patch())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response_json(response).await,
+            json!({
+                "error": "Apply failed; not committed",
+                "detail": "too much reserved work to switch scheduler",
+            })
+        );
+        assert_eq!(admin.metrics().revision, 0);
+        assert_eq!(admin.current.snapshot(0), snapshot);
+        assert_eq!(engine.active_epoch(), 0);
+        assert_eq!(queue.switch_counts(), [0, 0, 1]);
+        assert_eq!(queue.reserved_total(), count);
+        assert_eq!(queue.snapshot().pending, count);
 
         state.begin_shutdown();
         state.join_shutdown().await.unwrap();

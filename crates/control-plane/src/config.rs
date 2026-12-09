@@ -721,6 +721,7 @@ pub struct Config {
     /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
     pub metrics_profile: MetricsProfile,
+    pub logging: LoggingConfig,
     /// GLOBAL per-epoch-second admission limit for the HTTP invocation routes.
     /// A signed Java `int`; nonpositive values are valid configuration that
     /// refuses invocations. It is deliberately not a positive-capacity limit.
@@ -881,6 +882,56 @@ impl MetricsProfile {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LoggingConfig {
+    pub format: LogFormat,
+    pub level: LogLevel,
+    pub service: String,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            format: LogFormat::Text,
+            level: LogLevel::Info,
+            service: "control-plane".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum LogLevel {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+    Off,
+}
+
+impl LogLevel {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "TRACE",
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+            Self::Fatal => "FATAL",
+            Self::Off => "OFF",
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -893,6 +944,7 @@ impl Default for Config {
             catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
+            logging: LoggingConfig::default(),
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             #[cfg(feature = "runtime-config")]
             runtime_config_enabled: false,
@@ -1504,6 +1556,11 @@ mod containerd_config_tests {
             config.state_directory,
             Path::new("/home/operator/.local/share/nanofaas/containerd")
         );
+        assert_eq!(config.namespace, "nanofaas");
+        assert_eq!(config.runtime_binary, "crun");
+        assert_eq!(config.network_name, "nanofaas");
+        assert_eq!(config.registry_hosts_directory, None);
+        assert_eq!(config.cgroups_path, "user.slice");
         assert_eq!(config.availability_timeout, Duration::from_secs(3));
         assert_eq!(config.readiness_poll_interval, Duration::from_millis(250));
         assert!(config.systemd_cgroup);
@@ -1532,6 +1589,13 @@ mod containerd_config_tests {
                     ..Default::default()
                 },
                 "state-directory",
+            ),
+            (
+                ContainerdDeploymentOverrides {
+                    registry_hosts_directory: Some("relative/certs.d".into()),
+                    ..Default::default()
+                },
+                "registry-hosts-directory",
             ),
             (
                 ContainerdDeploymentOverrides {

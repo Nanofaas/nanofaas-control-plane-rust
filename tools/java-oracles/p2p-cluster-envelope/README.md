@@ -69,5 +69,5 @@ diff -u "$fixture/wire.tsv" "$scratch/wire.tsv"
 
 NANOFAAS_JAVA_CLUSTER_PROBE_CLASSPATH="$scratch/classes:$scratch/*" \
   cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
-    --lib p2p_frame::tests -- --include-ignored
+    --lib exchanges_java_application_messages_over_tcp -- --ignored
 ```

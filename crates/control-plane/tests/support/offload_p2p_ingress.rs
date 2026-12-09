@@ -19,6 +19,259 @@ fn member(id: &str) -> Member {
     }
 }
 
+#[cfg(all(feature = "forecasting", offload_profiles))]
+#[tokio::test]
+async fn offload_three_live_membership_services_finalize_a_v1_auction() {
+    let runs = run_live_v1_auction(3, [1.0; 3], ['d'; 3]).await;
+    let grants = &runs[0];
+    assert_eq!(grants.len(), 2);
+    assert_ne!(grants[0].id, grants[1].id);
+    for (seller, generation) in [("b", 7), ("c", 9)] {
+        let grant = grants.iter().find(|grant| grant.seller == seller).unwrap();
+        assert_eq!(
+            (
+                grant.buyer.as_str(),
+                grant.buyer_generation,
+                grant.seller_generation
+            ),
+            ("a", 3, generation)
+        );
+        assert_eq!(grant.quantity, 2);
+        assert!(runs[if seller == "b" { 1 } else { 2 }].contains(grant));
+    }
+}
+
+#[cfg(all(feature = "forecasting", offload_profiles))]
+#[tokio::test]
+async fn offload_live_peers_trade_with_distinct_local_demands_and_profile_hashes() {
+    let runs = run_live_v1_auction(2, [1.5, 0.5, 1.0], ['d', 'e', 'd']).await;
+    let [grant] = runs[0].as_slice() else {
+        panic!("one grant expected across the two live peers");
+    };
+    assert_eq!((grant.buyer.as_str(), grant.seller.as_str()), ("a", "b"));
+    assert_eq!((grant.buyer_generation, grant.seller_generation), (3, 7));
+    assert!(grant.quantity > 0);
+    assert_eq!(runs[1], vec![grant.clone()]);
+}
+
+#[cfg(all(feature = "forecasting", offload_profiles))]
+async fn run_live_v1_auction(
+    count: usize,
+    demands: [f64; 3],
+    profile_hashes: [char; 3],
+) -> Vec<Vec<crate::offload_auction_state::Assignment>> {
+    use crate::{
+        config::ForecastProvider,
+        generation::FunctionGeneration,
+        offload_auction_codec::Phase,
+        offload_auction_state::RoundStatus,
+        offload_configured_epoch::ConfiguredEpoch,
+        offload_coordinator::Progress,
+        offload_epoch_input::{PreparedEpoch, PreparedFunctionIdentity},
+        offload_settings::{OneShotSettings, Snapshot},
+        offload_solver::{Function, LocalProblem, Model},
+    };
+    use jiff::{SignedDuration, Timestamp};
+    use std::{collections::BTreeSet, sync::Arc};
+    use tokio::{sync::Barrier, time::Instant};
+
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let ids = &["a", "b", "c"][..count];
+    let mut services: Vec<MembershipService> = Vec::new();
+    let mut ingresses = Vec::new();
+    let request_limit = Duration::from_secs(2);
+    for &id in ids {
+        let ingress = AuctionIngress::new();
+        let seeds = services
+            .first()
+            .map(|seed| vec![seed.address().to_string()])
+            .unwrap_or_default();
+        let selected = ids
+            .iter()
+            .copied()
+            .filter(|&peer| peer != id)
+            .collect::<BTreeSet<_>>();
+        let service = MembershipService::start_with_host(
+            bind,
+            member(id),
+            seeds,
+            8,
+            None,
+            Some(ApplicationResponder::new(vec![ingress.route_for(
+                EpochTopic::LegacyAuction,
+                move |peer| selected.contains(peer.id.as_str()),
+                request_limit,
+            )])),
+        )
+        .await
+        .unwrap();
+        services.push(service);
+        ingresses.push(ingress);
+    }
+
+    timeout(Duration::from_secs(10), async {
+        for (&id, service) in ids.iter().zip(&services) {
+            let expected = ids
+                .iter()
+                .copied()
+                .filter(|&peer| peer != id)
+                .collect::<BTreeSet<_>>();
+            let _ = service
+                .subscribe()
+                .wait_for(|peers| {
+                    peers
+                        .iter()
+                        .filter(|peer| peer.id != id)
+                        .map(|peer| peer.id.as_str())
+                        .collect::<BTreeSet<_>>()
+                        == expected
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .expect("each live service discovers all other test nodes");
+
+    let utc = Timestamp::now();
+    let start = utc.checked_add(SignedDuration::from_secs(10)).unwrap();
+    let end = start.checked_add(SignedDuration::from_secs(300)).unwrap();
+    let began = Instant::now();
+    let ready = Barrier::new(count);
+    let auctions = ids
+        .iter()
+        .zip(services.iter().zip(&ingresses))
+        .enumerate()
+        .map(|(index, (&id, (service, ingress)))| {
+            let ready = &ready;
+            async move {
+                let mut settings = OneShotSettings::decode(include_bytes!(
+                    "../../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
+                ))
+                .unwrap();
+                settings.anchor = start;
+                settings.negotiation.max_rounds = 10;
+                settings.negotiation.auction_budget = SignedDuration::from_secs(3);
+                settings.negotiation.peer_timeout = SignedDuration::from_millis(200);
+                settings.negotiation.parallelism = 2;
+                settings.memory_capacity_mib = 2;
+                let generation = [3, 7, 9][index];
+                let function = settings.functions.get_mut("f").unwrap();
+                function.generation = generation;
+                let image_digest = function.image_digest.clone();
+                let snapshot = Arc::new(Snapshot {
+                    revision: 1,
+                    settings,
+                });
+                let load = if id == "a" { 7.0 } else { 0.0 };
+                let input = PreparedEpoch {
+                    configuration_revision: snapshot.revision,
+                    forecast_node: id.into(),
+                    forecast_labels: (start.as_nanosecond(), end.as_nanosecond()),
+                    profile_revision: 1,
+                    profile_hash: format!(
+                        "sha256:{}",
+                        profile_hashes[index].to_string().repeat(64)
+                    ),
+                    forecast_provider: ForecastProvider::Oracle,
+                    oracle_revision: Some(1),
+                    local_fallback: false,
+                    identities: vec![PreparedFunctionIdentity {
+                        generation: FunctionGeneration::new("f", generation as u64).unwrap(),
+                        image_digest,
+                        forecast_rate: load,
+                    }],
+                    problem: LocalProblem {
+                        model: Model::Lsp,
+                        memory_capacity_mib: 2,
+                        functions: vec![Function {
+                            id: "f".into(),
+                            load,
+                            demand_seconds: demands[index],
+                            utilization: 1.0,
+                            memory_mib: 1,
+                            alpha: 1.0,
+                            delta: 0.9,
+                            gamma: 0.1,
+                            price: 0.0,
+                            fixed_local: 0.0,
+                            fixed_offload: 0.0,
+                            inbound: 0.0,
+                        }],
+                    },
+                };
+                let peers = Arc::new(
+                    ids.iter()
+                        .copied()
+                        .filter(|&peer| peer != id)
+                        .map(|peer| (peer.to_owned(), format!("{peer}-run")))
+                        .collect::<BTreeMap<_, _>>(),
+                );
+                let mut auction = ConfiguredEpoch::begin_v1(
+                    input,
+                    &snapshot,
+                    1,
+                    format!("{id}-run"),
+                    Arc::clone(&peers),
+                    began,
+                    (utc, began),
+                )
+                .unwrap();
+                let (sender, mut inbox) = auction.inbound_channel();
+                ingress.publish(Some(sender));
+                ready.wait().await;
+                let client = service.application_client();
+                let send = |peer: String, bytes: Arc<[u8]>| {
+                    let client = client.clone();
+                    async move {
+                        client
+                            .request(
+                                &peer,
+                                EpochTopic::LegacyAuction.wire(),
+                                bytes.to_vec(),
+                                request_limit,
+                            )
+                            .await
+                            .ok()
+                    }
+                };
+                let discovered = service.subscribe();
+                let current = || {
+                    let members = discovered.borrow();
+                    let mut remote = members.iter().filter(|peer| peer.id != id);
+                    remote.clone().count() == peers.len()
+                        && remote.all(|peer| peers.contains_key(&peer.id))
+                };
+                let outcome = auction.drive(&mut inbox, &send, current, |_| {}).await;
+                ingress.publish(None);
+                assert_eq!(outcome, Progress::Completed, "{id}");
+                let (coordinator, _, _, _) = auction.into_v1_activation().unwrap();
+                assert_eq!(coordinator.position(), (9, Phase::Check), "{id}");
+                assert_eq!(
+                    coordinator.auction().status(),
+                    RoundStatus::Finalized,
+                    "{id}"
+                );
+                let grants = coordinator.auction().assignments();
+                for grant in grants {
+                    assert_eq!(grant.epoch, 1);
+                    assert_eq!(grant.version, snapshot.settings.functions["f"].image_digest);
+                }
+                grants.to_vec()
+            }
+        });
+    let results = timeout(
+        Duration::from_secs(5),
+        futures_util::future::join_all(auctions),
+    )
+    .await
+    .expect("real peer services complete the V1 auction");
+    for service in services.into_iter().rev() {
+        service.close().await.unwrap();
+    }
+    results
+}
+
 #[tokio::test]
 async fn v2_auction_receipts_cross_the_owned_p2p_services() {
     let bind = "127.0.0.1:0".parse().unwrap();
@@ -162,11 +415,38 @@ async fn v2_auction_receipts_cross_the_owned_p2p_services() {
     ingress.publish(None);
     assert_eq!(
         client
-            .request("edge-b", TOPIC, bytes, Duration::from_secs(1))
+            .request("edge-b", TOPIC, bytes.clone(), Duration::from_secs(1))
             .await
             .unwrap(),
         [0],
     );
+    assert!(matches!(
+        inbound.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    let (to_successor, mut successor) = mpsc::channel(1);
+    ingress.publish(Some(to_successor));
+    let request = client.request("edge-b", TOPIC, bytes.clone(), Duration::from_secs(2));
+    let check_successor = async {
+        let incoming = timeout(Duration::from_secs(2), successor.recv())
+            .await
+            .expect("the current owner should receive the auction request")
+            .unwrap();
+        assert_eq!(incoming.topic, EpochTopic::Auction);
+        assert_eq!(incoming.sender, "edge-a");
+        assert_eq!(incoming.bytes.as_ref(), bytes);
+        incoming
+            .reply
+            .send(crate::offload_round_inbox::Receipt::Accepted)
+            .unwrap();
+    };
+    let (reply, ()) = tokio::join!(request, check_successor);
+    assert_eq!(reply.unwrap(), [1]);
+    assert!(matches!(
+        inbound.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     sender.close().await.unwrap();
     receiver.close().await.unwrap();
 }

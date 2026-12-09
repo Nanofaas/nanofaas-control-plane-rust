@@ -3,10 +3,82 @@
 
 mod common;
 
-use common::process::{ServerProcess, free_addr, free_addr_pair, volatile_args, wait_until_ready};
-use common::request;
+use common::process::{
+    ServerProcess, free_addr, free_addr_pair,
+    volatile_args_with_container_version_probe as startup_args, wait_until_ready,
+};
+use common::{FakeUpstream, FakeUpstreamConfig, request};
 use serde_json::json;
 use std::time::Duration;
+
+#[tokio::test]
+async fn waiter_timeout_preserves_marked_text_and_replays_one_execution() {
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let backend = FakeUpstream::start(FakeUpstreamConfig {
+        status: 202,
+        headers: vec![
+            ("Content-Type".into(), "text/plain".into()),
+            ("X-NanoFaaS-Function-Status".into(), "true".into()),
+        ],
+        body: br#""hello""#.to_vec(),
+        release: Some(gate),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let (api, management) = free_addr_pair();
+    let mut server = ServerProcess::spawn(&startup_args(api, management), &[]);
+    wait_until_ready(management).await;
+    let json_headers = [("Content-Type".into(), "application/json".into())];
+    let spec = json!({
+        "name":"marked", "image":"external", "executionMode":"EXTERNAL",
+        "runtimeMode":"HTTP", "endpointUrl":backend.url(), "timeoutMs":10000,
+        "concurrency":1, "queueSize":10, "maxRetries":0
+    });
+    let registration = request(
+        api,
+        "POST",
+        "/v1/functions",
+        &json_headers,
+        &serde_json::to_vec(&spec).unwrap(),
+    )
+    .await;
+    assert_eq!(registration.status, 201, "{}", registration.text());
+    let invoke = |timeout_ms: &'static str| async move {
+        request(
+            api,
+            "POST",
+            "/v1/functions/marked:invoke",
+            &[
+                ("Content-Type".into(), "application/json".into()),
+                ("Idempotency-Key".into(), "shared-http".into()),
+                ("X-Timeout-Ms".into(), timeout_ms.into()),
+            ],
+            br#"{"input":"p"}"#,
+        )
+        .await
+    };
+    let timed_out = invoke("50").await;
+    assert_eq!(timed_out.status, 408, "{}", timed_out.text());
+    assert!(backend.wait_for_requests(1, Duration::from_secs(2)).await);
+    let timeout = timed_out.json();
+    assert_eq!(timeout["status"], "timeout");
+    assert!(timeout.get("waiterTimedOut").is_none());
+    let id = timeout["executionId"].as_str().unwrap();
+    assert!(!id.is_empty());
+    release.send(true).unwrap();
+    for _ in 0..2 {
+        let response = invoke("5000").await;
+        assert_eq!(response.status, 202, "{}", response.text());
+        let answer = response.json();
+        assert_eq!(answer["executionId"], id);
+        assert_eq!(answer["output"], "hello");
+        assert_eq!(answer["statusCode"], 202);
+    }
+    assert_eq!(backend.request_count(), 1);
+    server.sigterm();
+    assert!(server.wait(Duration::from_secs(5)).await.status.success());
+    backend.shutdown().await;
+}
 
 #[tokio::test]
 async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
@@ -21,18 +93,6 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
             b"{}",
         )
         .await
-    };
-    let startup_args = |api, management| {
-        let mut args = volatile_args(api, management);
-        // No replicas are registered. Startup only probes the CLI's exit status.
-        let probe = ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).is_file())
-            .expect("system true executable");
-        args.push(format!(
-            "--nanofaas.container-local.runtime-adapter={probe}"
-        ));
-        args
     };
     let (api, management) = free_addr_pair();
     let mut server = ServerProcess::spawn(&startup_args(api, management), &[]);

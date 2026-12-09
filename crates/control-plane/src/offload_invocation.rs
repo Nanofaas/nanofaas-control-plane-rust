@@ -7,7 +7,8 @@ use serde_json::value::RawValue;
 
 use crate::generation::FunctionGeneration;
 use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
-use crate::offload_router::Origin;
+use crate::offload_http::InboundHop;
+use crate::offload_router::{Origin, RouteError};
 use crate::offload_settings::OneShotConfigurationStore;
 use crate::p2p_endpoint::Endpoint;
 
@@ -24,6 +25,7 @@ pub(crate) struct OffloadIngress {
 #[derive(Debug)]
 pub(crate) enum RouteRefusal {
     Calibration,
+    Admission(&'static str),
     Unavailable,
 }
 
@@ -37,7 +39,9 @@ pub(crate) enum IngressRoute {
 pub struct TerminalForward {
     pub(crate) fence: RouteFence,
     pub(crate) endpoint: String,
+    pub(crate) target: String,
     pub(crate) headers: HeaderMap,
+    pub(crate) trigger: crate::capacity::OffloadTrigger,
 }
 
 #[derive(Clone)]
@@ -108,6 +112,7 @@ impl OffloadIngress {
         .any(|snapshot| snapshot.settings.functions.contains_key(name))
     }
 
+    #[cfg(test)]
     pub(crate) fn select(
         &self,
         name: &str,
@@ -115,9 +120,24 @@ impl OffloadIngress {
         input: &RawValue,
         headers: &HeaderMap,
     ) -> Result<Option<IngressRoute>, RouteRefusal> {
-        let origin = request_origin(headers)?;
+        let hop =
+            crate::offload_http::inbound_hop(headers).map_err(|()| RouteRefusal::Unavailable)?;
+        self.select_validated(name, generation, input, headers, hop)
+    }
+
+    pub(crate) fn select_validated(
+        &self,
+        name: &str,
+        generation: u64,
+        input: &RawValue,
+        headers: &HeaderMap,
+        hop: InboundHop<'_>,
+    ) -> Result<Option<IngressRoute>, RouteRefusal> {
+        let origin = route_origin(hop);
         let unmanaged = || match origin {
-            Some(Origin::Neighbor { .. }) => Err(RouteRefusal::Unavailable),
+            Some(Origin::Neighbor { .. }) => {
+                Err(RouteRefusal::Admission("no native assignment for function"))
+            }
             _ => Ok(None),
         };
         let local = (self.active_endpoint)();
@@ -137,7 +157,7 @@ impl OffloadIngress {
         {
             return Err(RouteRefusal::Calibration);
         }
-        let origin = origin.ok_or(RouteRefusal::Unavailable)?;
+        let origin = origin.ok_or(RouteRefusal::Admission("native ready assignment required"))?;
         let local = local.ok_or(RouteRefusal::Unavailable)?;
         let endpoints = (self.peer_endpoints)();
         let find_peer = |node: &str, incarnation: &str| {
@@ -152,7 +172,7 @@ impl OffloadIngress {
             } => Some(
                 find_peer(node, incarnation)
                     .cloned()
-                    .ok_or(RouteRefusal::Unavailable)?,
+                    .ok_or(RouteRefusal::Admission("native ready assignment required"))?,
             ),
         };
         let revision = snapshot.revision;
@@ -165,7 +185,16 @@ impl OffloadIngress {
             Some((revision, identity(&local))),
         );
         if peer.is_some() && !matches!(selected, Ok(Some(InvocationRoute::Local(_)))) {
-            return Err(RouteRefusal::Unavailable);
+            let reason = match selected {
+                Err(RouteError::InactiveNeighbor | RouteError::NeighborEpoch) => {
+                    "native ready assignment required"
+                }
+                Err(RouteError::AssignmentAbsent) => "inbound assignment absent",
+                Err(RouteError::NoActivePlan) => "seller has no active ready plan",
+                Err(RouteError::FunctionGeneration) => "function generation differs from plan",
+                _ => return Err(RouteRefusal::Unavailable),
+            };
+            return Err(RouteRefusal::Admission(reason));
         }
         let fence = |phase, peer: Option<Arc<Endpoint>>| RouteFence {
             routes: self.routes.clone(),
@@ -241,54 +270,22 @@ impl OffloadIngress {
     }
 }
 
-// A hop without assignment metadata belongs to the ordinary offload path.
-// Native invocations carry exactly one value for each field.
-fn request_origin(headers: &HeaderMap) -> Result<Option<Origin<'_>>, RouteRefusal> {
-    let count = headers
-        .keys()
-        .filter(|name| name.as_str().starts_with("x-nanofaas-offload-"))
-        .count();
-    match count {
-        0 => return Ok(Some(Origin::Original)),
-        1 if headers.contains_key("x-nanofaas-offload-hop") => return Ok(None),
-        5 => {}
-        _ => return Err(RouteRefusal::Unavailable),
+fn route_origin(hop: InboundHop<'_>) -> Option<Origin<'_>> {
+    match hop {
+        InboundHop::Original => Some(Origin::Original),
+        InboundHop::Legacy => None,
+        InboundHop::Native {
+            node,
+            incarnation,
+            epoch,
+            assignment,
+        } => Some(Origin::Neighbor {
+            node,
+            incarnation,
+            epoch,
+            assignment,
+        }),
     }
-    let single = |name| {
-        let values = headers.get_all(name);
-        let mut values = values.iter();
-        let value = values.next().ok_or(RouteRefusal::Unavailable)?;
-        if values.next().is_some() {
-            return Err(RouteRefusal::Unavailable);
-        }
-        std::str::from_utf8(value.as_bytes()).map_err(|_| RouteRefusal::Unavailable)
-    };
-    if single("x-nanofaas-offload-hop")? != "1" || single("x-nanofaas-offload-version")? != "1" {
-        return Err(RouteRefusal::Unavailable);
-    }
-    let sender = single("x-nanofaas-offload-origin")?;
-    let (node, incarnation) = sender.rsplit_once('@').ok_or(RouteRefusal::Unavailable)?;
-    let epoch_header = single("x-nanofaas-offload-epoch")?;
-    let assignment = single("x-nanofaas-offload-assignment")?;
-    if node.is_empty()
-        || incarnation.is_empty()
-        || sender.encode_utf16().count() > 513
-        || epoch_header.len() > 19
-        || !epoch_header.bytes().all(|byte| byte.is_ascii_digit())
-        || crate::java_text::java_is_blank(assignment)
-        || assignment.encode_utf16().count() > 256
-    {
-        return Err(RouteRefusal::Unavailable);
-    }
-    let epoch = epoch_header
-        .parse()
-        .map_err(|_| RouteRefusal::Unavailable)?;
-    Ok(Some(Origin::Neighbor {
-        node,
-        incarnation,
-        epoch,
-        assignment,
-    }))
 }
 
 fn identity(endpoint: &Endpoint) -> (&str, &str) {
@@ -329,12 +326,24 @@ impl TerminalForward {
         Some(Self {
             fence,
             endpoint: endpoint.into(),
+            target: base.trim_end_matches('/').to_owned(),
             headers,
+            trigger: crate::capacity::OffloadTrigger::Eager,
         })
     }
 }
 
 impl RouteFence {
+    pub(crate) fn local_node(&self) -> &str {
+        &self.local.node_id
+    }
+
+    pub(crate) fn remote_node(&self) -> &str {
+        self.peer
+            .as_ref()
+            .map_or("cloud", |(_, endpoint)| endpoint.node_id.as_str())
+    }
+
     pub(crate) fn admit(&self, target: &FunctionGeneration, mark: impl FnOnce() -> bool) -> bool {
         let mark = || {
             (self.active_endpoint)().is_some_and(|active| Arc::ptr_eq(&active, &self.local))
@@ -366,6 +375,59 @@ impl RouteFence {
 
 #[cfg(test)]
 use crate::offload_http::cloud_response;
+
+#[cfg(test)]
+fn request_origin(headers: &HeaderMap) -> Result<Option<Origin<'_>>, RouteRefusal> {
+    crate::offload_http::inbound_hop(headers)
+        .map(route_origin)
+        .map_err(|()| RouteRefusal::Unavailable)
+}
+
+#[test]
+fn incomplete_native_headers_cannot_select_an_original_route() {
+    let mut headers = HeaderMap::new();
+    assert!(matches!(
+        request_origin(&headers),
+        Ok(Some(Origin::Original))
+    ));
+    headers.insert("x-nanofaas-offload-version", HeaderValue::from_static("1"));
+    assert!(matches!(
+        request_origin(&headers),
+        Err(RouteRefusal::Unavailable)
+    ));
+}
+
+#[test]
+fn cloud_and_legacy_hop_headers_never_select_an_original_route() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-nanofaas-offload-hop", HeaderValue::from_static("bad"));
+    assert!(matches!(request_origin(&headers), Ok(None)));
+    for (name, value) in [
+        ("x-nanofaas-offload-hop", "1"),
+        ("x-nanofaas-offload-version", "1"),
+        ("x-nanofaas-offload-origin", "a@inc"),
+        ("x-nanofaas-offload-epoch", "2"),
+        ("x-nanofaas-offload-assignment", "cloud"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    assert!(matches!(
+        request_origin(&headers),
+        Ok(Some(Origin::Neighbor {
+            node: "a",
+            incarnation: "inc",
+            epoch: 2,
+            assignment: "cloud"
+        }))
+    ));
+
+    let mixed_case = axum::http::HeaderName::from_bytes(b"X-NanoFaaS-Offload-Hop").unwrap();
+    headers.append(mixed_case, HeaderValue::from_static("1"));
+    assert!(matches!(
+        request_origin(&headers),
+        Err(RouteRefusal::Unavailable)
+    ));
+}
 
 #[test]
 fn cloud_forward_excludes_transport_and_client_identity_headers() {
@@ -422,7 +484,7 @@ fn cloud_forward_excludes_transport_and_client_identity_headers() {
 fn cloud_distinguishes_a_marked_function_404_from_an_unregistered_function() {
     let body = br#"{"executionId":"cloud.404","status":"error","statusCode":404,"error":{"code":"NOT_FOUND","message":"function result"}}"#;
     let mut headers = HeaderMap::new();
-    let unavailable = cloud_response(404, &headers, body);
+    let unavailable = cloud_response(404, &headers, body, None);
     assert_eq!(unavailable.status_code, Some(502));
     assert_eq!(
         unavailable.error.unwrap().code.as_deref(),
@@ -430,7 +492,7 @@ fn cloud_distinguishes_a_marked_function_404_from_an_unregistered_function() {
     );
 
     headers.insert("retry-after", HeaderValue::from_static("2"));
-    let busy = cloud_response(503, &headers, b"");
+    let busy = cloud_response(503, &headers, b"", None);
     assert_eq!(busy.status_code, Some(503));
     assert_eq!(busy.headers.unwrap()["retry-after"], "2");
     assert!(busy.retry_hint.is_none());
@@ -439,7 +501,7 @@ fn cloud_distinguishes_a_marked_function_404_from_an_unregistered_function() {
         "x-nanofaas-function-status",
         HeaderValue::from_static("true"),
     );
-    let decided = cloud_response(404, &headers, body);
+    let decided = cloud_response(404, &headers, body, None);
     assert_eq!(decided.status_code, Some(404));
     assert_eq!(decided.error.unwrap().code.as_deref(), Some("NOT_FOUND"));
     assert_eq!(

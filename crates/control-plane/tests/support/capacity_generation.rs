@@ -7,7 +7,9 @@
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
 use crate::capacity::{
     CapacityError, CapacityRegistry, CapacitySnapshot, DispatchLease, GenerationPhase,
@@ -130,6 +132,53 @@ fn retiring_generation_drains_on_last_lease_release_exactly_once() {
 }
 
 #[test]
+fn concurrent_retired_releases_drain_without_reopening_the_replacement() {
+    const LEASES: usize = 16;
+    let registry = CapacityRegistry::new();
+    let old = register(&registry, "echo", LEASES as i32);
+    let releases = count();
+    let old_leases: Vec<_> = (0..LEASES)
+        .map(|_| {
+            registry
+                .try_acquire(&old, counter_callback(Arc::clone(&releases)))
+                .unwrap()
+        })
+        .collect();
+    registry.remove("echo");
+    assert_eq!(registry.retired_generation_count(), 1);
+    assert_eq!(snapshot(&registry, &old).in_flight, LEASES);
+
+    let replacement = register(&registry, "echo", 1);
+    let mut current_lease = registry.try_acquire_direct("echo", 1).unwrap();
+    let notifications = count();
+    registry.add_capacity_listener(listener_counter(Arc::clone(&notifications)));
+
+    let start = Barrier::new(LEASES);
+    std::thread::scope(|scope| {
+        for mut lease in old_leases {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                lease.release();
+                lease.release();
+            });
+        }
+    });
+
+    assert_eq!(releases.load(Ordering::SeqCst), LEASES);
+    assert!(registry.generation_state(&old).is_none());
+    assert_eq!(registry.retired_generation_count(), 0);
+    assert_eq!(registry.active_generation("echo"), Some(replacement));
+    assert_eq!(registry.in_flight("echo"), 1);
+    assert_eq!(notifications.load(Ordering::SeqCst), 0);
+    assert!(registry.try_acquire_direct("echo", 1).is_none());
+
+    current_lease.release();
+    assert_eq!(registry.in_flight("echo"), 0);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn only_the_active_generation_admits_and_old_release_does_not_touch_replacement() {
     let registry = CapacityRegistry::new();
     let old = register(&registry, "echo", 1);
@@ -230,11 +279,16 @@ fn configured_raises_follow_effective_unless_throttled() {
 
 #[test]
 fn concurrent_acquisition_never_exceeds_the_ceiling() {
+    assert_concurrent_acquisition_ceiling(4, 4);
+    assert_concurrent_acquisition_ceiling(8, 2);
+}
+
+fn assert_concurrent_acquisition_ceiling(configured: i32, effective: usize) {
     const THREADS: usize = 16;
-    const CEILING: usize = 4;
 
     let registry = Arc::new(CapacityRegistry::new());
-    let generation = register(&registry, "concurrent", CEILING as i32);
+    let generation = register(&registry, "concurrent", configured);
+    registry.set_effective_concurrency("concurrent", effective as i32);
     let barrier = Arc::new(Barrier::new(THREADS + 1));
     let leases: Arc<Mutex<Vec<DispatchLease>>> = Arc::new(Mutex::new(Vec::new()));
     let mut handles = Vec::new();
@@ -259,9 +313,9 @@ fn concurrent_acquisition_never_exceeds_the_ceiling() {
 
     {
         let held = leases.lock().expect("lease store");
-        assert_eq!(held.len(), CEILING);
-        assert_eq!(registry.in_flight("concurrent"), CEILING);
-        assert_eq!(snapshot(&registry, &generation).in_flight, CEILING);
+        assert_eq!(held.len(), effective);
+        assert_eq!(registry.in_flight("concurrent"), effective);
+        assert_eq!(snapshot(&registry, &generation).in_flight, effective);
         assert!(!snapshot(&registry, &generation).can_dispatch);
     }
 
@@ -477,38 +531,45 @@ fn idle_pause_blocks_generation_and_direct_acquisition_until_resumed() {
     let registry = Arc::new(CapacityRegistry::new());
     let generation = register(&registry, "echo", 1);
     let other = register(&registry, "other", 1);
-    let entered = Arc::new(Barrier::new(2));
-    let finish = Arc::new(Barrier::new(2));
+    let (entered_tx, entered) = mpsc::channel();
+    let (finish, finish_rx) = mpsc::channel();
     let notifications = count();
     registry.add_capacity_listener(listener_counter(Arc::clone(&notifications)));
 
     let worker = {
         let registry = Arc::clone(&registry);
         let generation = generation.clone();
-        let entered = Arc::clone(&entered);
-        let finish = Arc::clone(&finish);
         std::thread::spawn(move || {
             registry.run_if_idle(&generation, || {
-                entered.wait();
-                finish.wait();
-                true
+                entered_tx.send(()).unwrap();
+                finish_rx.recv().is_ok()
             })
         })
     };
 
-    entered.wait();
-    let paused = snapshot(&registry, &generation);
-    assert!(paused.dispatch_paused);
-    assert!(!paused.can_dispatch);
-    assert!(registry.try_acquire(&generation, || {}).is_none());
-    assert!(registry.try_acquire_direct("echo", 1).is_none());
-    assert!(!registry.run_if_idle(&generation, || panic!("overlapping idle operation")));
-
-    let mut other_lease = acquire(&registry, &other);
-    other_lease.release();
-
-    finish.wait();
+    entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (inspected_tx, inspected) = mpsc::channel();
+    let inspector = {
+        let registry = Arc::clone(&registry);
+        let generation = generation.clone();
+        std::thread::spawn(move || {
+            assert_eq!(registry.active_generation("echo"), Some(generation.clone()));
+            let paused = snapshot(&registry, &generation);
+            assert!(paused.dispatch_paused);
+            assert!(!paused.can_dispatch);
+            assert!(registry.try_acquire(&generation, || {}).is_none());
+            assert!(registry.try_acquire_direct("echo", 1).is_none());
+            assert!(!registry.run_if_idle(&generation, || panic!("overlapping idle operation")));
+            let mut other_lease = acquire(&registry, &other);
+            other_lease.release();
+            inspected_tx.send(()).unwrap();
+        })
+    };
+    let progress = inspected.recv_timeout(Duration::from_secs(3));
+    finish.send(()).unwrap();
+    inspector.join().expect("capacity reader");
     assert!(worker.join().expect("idle worker"));
+    progress.expect("reads and the other function must progress while the idle operation is held");
     let resumed_state = snapshot(&registry, &generation);
     assert!(!resumed_state.dispatch_paused);
     assert!(resumed_state.can_dispatch);
@@ -516,7 +577,11 @@ fn idle_pause_blocks_generation_and_direct_acquisition_until_resumed() {
 
     let mut resumed = acquire(&registry, &generation);
     assert!(registry.try_acquire(&generation, || {}).is_none());
+    assert!(!registry.run_if_idle(&generation, || panic!(
+        "idle operation with an active lease"
+    )));
     resumed.release();
+    assert!(registry.run_if_idle(&generation, || true));
 }
 
 #[test]
@@ -608,7 +673,7 @@ fn multiple_retired_generations_drain_independently_and_clean_up() {
     let second = register(&registry, "echo", 1);
     let mut second_lease = acquire(&registry, &second);
     registry.remove("echo");
-    let current = register(&registry, "echo", 1);
+    register(&registry, "echo", 1);
 
     assert_eq!(registry.retired_generation_count(), 2);
     assert_eq!(registry.entry_count(), 1);
@@ -624,6 +689,18 @@ fn multiple_retired_generations_drain_independently_and_clean_up() {
     assert_eq!(registry.generation_state(&second), None);
     assert_eq!(registry.entry_count(), 1);
 
+    for _ in 0..100 {
+        let retiring = registry.active_generation("echo").unwrap();
+        registry.retire_generation(&retiring);
+        assert!(registry.active_generation("echo").is_none());
+        assert_eq!(registry.entry_count(), 1);
+        assert!(!registry.application_metric_snapshot().contains_key("echo"));
+        assert_eq!(snapshot(&registry, &first).in_flight, 1);
+        register(&registry, "echo", 1);
+        assert!(registry.generation_state(&retiring).is_none());
+        assert_eq!(registry.retired_generation_count(), 1);
+    }
+    let current = registry.active_generation("echo").unwrap();
     first_lease.release();
     assert_eq!(registry.retired_generation_count(), 0);
     assert_eq!(registry.entry_count(), 1);

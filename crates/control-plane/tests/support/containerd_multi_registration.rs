@@ -71,6 +71,1450 @@ async fn shutdown(state: AppState) {
     state.join_shutdown().await.unwrap();
 }
 
+fn socket_fixture_config(directory: &Path) -> Arc<ContainerdConfig> {
+    use crate::{config::ContainerdDeploymentOverrides, containerd_lifecycle::from_settings};
+    use std::time::Duration;
+
+    let settings = ContainerdDeploymentOverrides {
+        socket_path: Some(directory.join("engine.sock")),
+        cni_plugin_directory: Some(directory.to_path_buf()),
+        cni_config_directory: Some(directory.to_path_buf()),
+        cni_cache_directory: Some(directory.join("receipts")),
+        state_directory: Some(directory.join("state")),
+        availability_timeout: Some(Duration::from_secs(2)),
+        ..Default::default()
+    }
+    .resolve(None, None)
+    .unwrap();
+    Arc::new(from_settings(settings).unwrap())
+}
+
+#[tokio::test]
+async fn local_http_registration_does_not_connect_to_configured_containerd() {
+    use std::{io::ErrorKind, os::unix::net::UnixListener, time::Duration};
+
+    let directory = std::env::temp_dir().join(format!("cd-local-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let socket = directory.join("engine.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let catalog_path = directory.join("functions.json");
+    let state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        socket_fixture_config(&directory),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(state.clone());
+    let (status, local) = register(
+        &router,
+        json!({"name": "local", "image": "local-must-not-pull:latest", "executionMode": "LOCAL"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{local}");
+    assert_eq!(local["effectiveExecutionMode"], "LOCAL");
+    assert!(local.get("deploymentBackend").is_none());
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+    let reject_daemon_call = async {
+        let (connection, _) = listener.accept().await.unwrap();
+        drop(connection);
+    };
+    let ((status, error), ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(
+            register(
+                &router,
+                json!({
+                    "name": "managed", "image": "managed-probe:latest",
+                    "executionMode": "DEPLOYMENT", "scalingConfig": {"minReplicas": 1}
+                }),
+            ),
+            reject_daemon_call,
+        )
+    })
+    .await
+    .expect("managed registration must contact the containerd listener");
+    assert_eq!(status, 503, "{error}");
+    assert_eq!(error["error"], "SERVICE_UNAVAILABLE");
+    assert_eq!(
+        error["message"],
+        "No managed deployment provider available for function 'managed'"
+    );
+    let catalog = Catalog::new(catalog_path).load(LIMITS).unwrap();
+    let [entry] = catalog.as_slice() else {
+        panic!("only the successful LOCAL registration must be saved");
+    };
+    assert_eq!(entry.spec.name.as_deref(), Some("local"));
+    shutdown(state).await;
+    drop(listener);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+const VERSION_RPC: &str = "/containerd.services.version.v1.Version/Version";
+
+fn serve_socket_fixture<F>(
+    listener: tokio::net::UnixListener,
+    reply: impl Fn(String, axum::body::Bytes) -> F + Send + Sync + 'static,
+) -> tokio::task::JoinHandle<()>
+where
+    F: std::future::Future<Output = (&'static str, Body)> + Send + 'static,
+{
+    use hyper::{server::conn::http2, service::service_fn};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use std::convert::Infallible;
+
+    let reply = Arc::new(reply);
+    tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let reply = Arc::clone(&reply);
+            connections.spawn(async move {
+                let service = service_fn(|request: Request<hyper::body::Incoming>| {
+                    let reply = Arc::clone(&reply);
+                    async move {
+                        let path = request.uri().path().to_owned();
+                        let body = axum::body::to_bytes(Body::new(request.into_body()), 4096)
+                            .await
+                            .unwrap();
+                        let (status, reply) = reply(path, body).await;
+                        Ok::<_, Infallible>(
+                            axum::http::Response::builder()
+                                .header("content-type", "application/grpc")
+                                .header("grpc-status", status)
+                                .body(reply)
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http2::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    })
+}
+
+#[tokio::test]
+async fn containerd_availability_uses_version_response_on_the_same_open_socket() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = std::env::temp_dir().join(format!("cd-version-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let config = socket_fixture_config(&directory);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let daemon = serve_socket_fixture(listener, move |path, _| {
+        assert_eq!(path, VERSION_RPC);
+        let response = match observed.fetch_add(1, Ordering::Relaxed) {
+            0 => ("14", Body::empty()),
+            1 => ("0", Body::from(vec![0; 5])),
+            _ => panic!("unexpected Version RPC"),
+        };
+        std::future::ready(response)
+    });
+
+    let unavailable = config.probe_availability().await;
+    let available = config.probe_availability().await;
+    daemon.abort();
+    let _ = daemon.await;
+    std::fs::remove_dir_all(directory).unwrap();
+
+    assert!(
+        matches!(
+            unavailable,
+            Err(crate::containerd_lifecycle::LifecycleError::Connect(_))
+        ),
+        "{unavailable:?}"
+    );
+    available.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn containerd_rejects_named_pull_secrets_before_daemon_io() {
+    use std::{fs, sync::Mutex};
+
+    const TRANSFER: &str = "/containerd.services.transfer.v1.Transfer/Transfer";
+    let directory = std::env::temp_dir().join(format!("cd-secrets-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let daemon = serve_socket_fixture(listener, move |path, _| {
+        let response = match path.as_str() {
+            VERSION_RPC => ("0", Body::from(vec![0; 5])),
+            TRANSFER => ("14", Body::empty()),
+            _ => ("12", Body::empty()),
+        };
+        recorded.lock().unwrap().push(path);
+        std::future::ready(response)
+    });
+    let catalog_path = directory.join("functions.json");
+    let config = || Config {
+        experimental_in_memory: false,
+        catalog_path: catalog_path.clone(),
+        ..Config::default()
+    };
+    let state = AppState::new_with_containerd_provider(config(), socket_fixture_config(&directory))
+        .await
+        .unwrap();
+    let router = crate::api::router(state.clone());
+    let request = |name, replicas| {
+        json!({
+            "name": name,
+            "image": "example/echo:1",
+            "executionMode": "DEPLOYMENT",
+            "scalingConfig": {"minReplicas": replicas}
+        })
+    };
+    let mut control = request("control", 0);
+    control["imagePullSecrets"] = json!([]);
+    let (status, response) = register(&router, control).await;
+    assert_eq!(status, 201, "{response}");
+    assert_eq!(response["deploymentBackend"], CONTAINERD_BACKEND_ID);
+    let before = fs::read(&catalog_path).unwrap();
+    calls.lock().unwrap().clear();
+    let mut outcomes = Vec::new();
+    for (name, replicas) in [("secret-zero", 0), ("secret-one", 1)] {
+        let mut spec = request(name, replicas);
+        spec["imagePullSecrets"] = json!(["fixture-secret"]);
+        let (status, response) = register(&router, spec).await;
+        outcomes.push((
+            status,
+            response,
+            std::mem::take(&mut *calls.lock().unwrap()),
+        ));
+    }
+    let unchanged = fs::read(&catalog_path).unwrap() == before;
+    let catalog = Catalog::new(catalog_path.clone());
+    let mut entries = catalog.load(LIMITS).unwrap();
+    let names: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry.spec.name.clone())
+        .collect();
+    shutdown(state).await;
+
+    // A previous release could save this configuration with zero replicas.
+    let legacy = entries
+        .iter_mut()
+        .find(|entry| entry.spec.name.as_deref() == Some("control"))
+        .unwrap();
+    legacy.spec.image_pull_secrets = Some(vec![Some("fixture-secret".into())]);
+    catalog.save(&entries, LIMITS).unwrap();
+    let recovered =
+        AppState::new_with_containerd_provider(config(), socket_fixture_config(&directory))
+            .await
+            .unwrap();
+    assert!(
+        recovered
+            .list_functions()
+            .iter()
+            .any(|entry| entry.name == "control")
+    );
+    let recovered_entries = catalog.load(LIMITS).unwrap();
+    assert_eq!(
+        recovered_entries
+            .iter()
+            .find(|entry| entry.spec.name.as_deref() == Some("control"))
+            .unwrap()
+            .spec
+            .image_pull_secrets
+            .as_deref(),
+        Some(&[Some("fixture-secret".to_owned())][..])
+    );
+    shutdown(recovered).await;
+    daemon.abort();
+    let _ = daemon.await;
+    fs::remove_dir_all(directory).unwrap();
+
+    assert!(
+        outcomes
+            .iter()
+            .all(|(status, response, calls)| *status == 400
+                && response["error"] == "BAD_REQUEST"
+                && response["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("imagePullSecrets"))
+                && calls.is_empty()),
+        "named pull secrets must be refused before containerd I/O: {outcomes:?}; catalog: {names:?}"
+    );
+    assert_eq!(names, ["control"]);
+    assert!(
+        unchanged,
+        "refused registrations must leave the catalog unchanged"
+    );
+}
+
+#[tokio::test]
+async fn containerd_transfer_failure_leaves_no_registration_or_attempt() {
+    use std::{sync::Mutex, time::Duration};
+
+    const TRANSFER: &str = "/containerd.services.transfer.v1.Transfer/Transfer";
+    const IMAGE: &str = "example/echo:1";
+
+    let directory = std::env::temp_dir().join(format!("cd-pull-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&requests);
+    let daemon = serve_socket_fixture(listener, move |path, body| {
+        recorded.lock().unwrap().push((path.clone(), body));
+        std::future::ready(match path.as_str() {
+            VERSION_RPC => ("0", Body::from(vec![0; 5])),
+            TRANSFER => ("14", Body::empty()),
+            _ => ("12", Body::empty()),
+        })
+    });
+    let catalog_path = directory.join("functions.json");
+    let state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        socket_fixture_config(&directory),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(state.clone());
+    let (status, failed) = tokio::time::timeout(
+        Duration::from_secs(5),
+        register(
+            &router,
+            json!({
+                "name": "echo", "image": IMAGE, "executionMode": "DEPLOYMENT",
+                "scalingConfig": {"minReplicas": 1}
+            }),
+        ),
+    )
+    .await
+    .expect("registration must reach the fake daemon and finish");
+    assert_eq!(status, 503, "{failed}");
+    assert_eq!(failed["error"], "IMAGE_REGISTRY_UNAVAILABLE");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Unable to validate image in registry: example/echo:1 (")
+    );
+    {
+        let requests = requests.lock().unwrap();
+        let paths: Vec<_> = requests.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, [VERSION_RPC, VERSION_RPC, TRANSFER]);
+        assert!(
+            requests[2]
+                .1
+                .windows(IMAGE.len())
+                .any(|value| value == IMAGE.as_bytes())
+        );
+    }
+    assert!(state.list_functions().is_empty());
+    assert!(!catalog_path.exists());
+    assert_eq!(
+        std::fs::read_dir(directory.join("state")).unwrap().count(),
+        0
+    );
+    assert_eq!(
+        std::fs::read_dir(directory.join("receipts"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let (status, _) = register(
+        &router,
+        json!({"name": "echo", "image": IMAGE, "executionMode": "LOCAL"}),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "the failed registration left the name reserved"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 3);
+
+    shutdown(state).await;
+    daemon.abort();
+    let _ = daemon.await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn containerd_delete_retains_exact_cleanup_intent_after_observation_rpc_failure() {
+    use crate::containerd_recovery::{AttemptIdentity, AttemptRecord};
+    use std::{
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
+    const TASK_GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
+    const SNAPSHOT_STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
+    const LEASE_LIST: &str = "/containerd.services.leases.v1.Leases/List";
+    let directory = std::env::temp_dir().join(format!("cd-cleanup-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let config = socket_fixture_config(&directory);
+    let unavailable = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let fault = Arc::clone(&unavailable);
+    let cleanup_gate = Arc::new(Mutex::new(
+        None::<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    ));
+    let gate = Arc::clone(&cleanup_gate);
+    let daemon = serve_socket_fixture(listener, move |path, body| {
+        recorded.lock().unwrap().push((path.clone(), body));
+        let blocked = if path == CONTAINER_GET {
+            gate.lock().unwrap().take()
+        } else {
+            None
+        };
+        let status = match path.as_str() {
+            VERSION_RPC | LEASE_LIST => "0",
+            CONTAINER_GET if fault.load(Ordering::SeqCst) => "14",
+            CONTAINER_GET | TASK_GET | SNAPSHOT_STAT => "5",
+            _ => "12",
+        };
+        async move {
+            if let Some((entered, release)) = blocked {
+                entered.send(()).unwrap();
+                release.await.unwrap();
+            }
+            let body = if status == "0" {
+                Body::from(vec![0; 5])
+            } else {
+                Body::empty()
+            };
+            (status, body)
+        }
+    });
+
+    let token = [0x2a; 16];
+    let id = format!("nanofaas-{:032x}", u128::from_be_bytes(token));
+    let identity = AttemptIdentity {
+        container_id: id.clone(),
+        snapshot_key: id.clone(),
+        lease_id: id.clone(),
+        parent_chain_id: "parent-snapshot".into(),
+        token,
+    };
+    let mut attempt = AttemptRecord::pending(config.location.clone(), identity.clone());
+    attempt.phase = AttemptPhase::Published;
+    let deployment = deployment_attempt_entry("echo", attempt, AttemptIntent::Desired);
+    let unrelated = CatalogEntry::new(
+        serde_json::from_value(
+            json!({"name": "other", "image": "example/other:1", "executionMode": "LOCAL"}),
+        )
+        .unwrap(),
+        None,
+    );
+    let catalog_path = directory.join("functions.json");
+    let catalog = Catalog::new(catalog_path.clone());
+    catalog.save(&[deployment, unrelated], LIMITS).unwrap();
+    let start = || {
+        AppState::new_with_containerd_provider(
+            Config {
+                experimental_in_memory: false,
+                catalog_path: catalog_path.clone(),
+                ..Config::default()
+            },
+            Arc::clone(&config),
+        )
+    };
+    let state = start().await.unwrap();
+    let router = crate::api::router(state.clone());
+    let delete = |router: &axum::Router| {
+        router.clone().oneshot(
+            Request::delete("/v1/functions/echo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let before = calls.lock().unwrap().len();
+    let (entered, observed) = tokio::sync::oneshot::channel();
+    let (resume, release) = tokio::sync::oneshot::channel();
+    *cleanup_gate.lock().unwrap() = Some((entered, release));
+    let deletion = tokio::spawn(delete(&router));
+    tokio::time::timeout(Duration::from_secs(2), observed)
+        .await
+        .expect("DELETE reached the daemon")
+        .unwrap();
+
+    let saved_cleanup = std::fs::read(&catalog_path).unwrap();
+    let available = state.catalog_available_admissions();
+    let scaling = router.clone().oneshot(
+        Request::put("/v1/functions/echo/replicas")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"replicas":3}"#))
+            .unwrap(),
+    );
+    tokio::pin!(scaling);
+    assert!(futures_util::poll!(&mut scaling).is_pending());
+    assert_eq!(
+        state.catalog_available_admissions() + 1,
+        available,
+        "PUT is admitted while DELETE still owns the catalog mutation"
+    );
+    assert_eq!(calls.lock().unwrap().len(), before + 2);
+    assert_eq!(std::fs::read(&catalog_path).unwrap(), saved_cleanup);
+
+    resume.send(()).unwrap();
+    let (failed, scaled) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(deletion, scaling)
+    })
+    .await
+    .expect("DELETE and waiting PUT must finish");
+    let failed = failed.unwrap().unwrap();
+    assert_eq!(failed.status(), 409);
+    let scaled = scaled.unwrap();
+    assert_eq!(scaled.status(), 409);
+    let body = axum::body::to_bytes(scaled.into_body(), 4096)
+        .await
+        .unwrap();
+    let scaled: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(scaled["error"], "FUNCTION_REMOVAL_PENDING");
+    assert_eq!(std::fs::read(&catalog_path).unwrap(), saved_cleanup);
+    let body = axum::body::to_bytes(failed.into_body(), 4096)
+        .await
+        .unwrap();
+    let failed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(failed["error"], "FUNCTION_REMOVAL_PENDING");
+    assert!(failed["message"].as_str().unwrap().contains(&id));
+    {
+        let calls = calls.lock().unwrap();
+        let [version, get] = &calls[before..] else {
+            panic!("the failed observation must stop all cleanup RPCs");
+        };
+        assert_eq!(version.0, VERSION_RPC);
+        assert_eq!(get.0, CONTAINER_GET);
+        assert!(get.1.windows(id.len()).any(|part| part == id.as_bytes()));
+    }
+    let pending = || {
+        let entry = catalog
+            .load(LIMITS)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.spec.name.as_deref() == Some("echo"))
+            .unwrap();
+        let record = read(
+            &entry.deployment_metadata.deployment_objects,
+            LIMITS.max_bytes,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(record.intent, AttemptIntent::Cleanup);
+        assert_eq!(record.attempts.len(), 1);
+        assert_eq!(record.attempts[&1].phase, AttemptPhase::Pending);
+        assert_eq!(record.attempts[&1].identity, identity);
+    };
+    pending();
+    drop(router);
+    shutdown(state).await;
+
+    let state = start().await.unwrap();
+    let router = crate::api::router(state.clone());
+    pending();
+    assert!(matches!(
+        state.dispatch_lookup("echo"),
+        DispatchLookup::RemovalPending { .. }
+    ));
+    let before = calls.lock().unwrap().len();
+    unavailable.store(false, Ordering::SeqCst);
+    let retry = tokio::time::timeout(Duration::from_secs(5), delete(&router))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.status(), 204);
+    {
+        let calls = calls.lock().unwrap();
+        let calls = &calls[before..];
+        let paths: Vec<_> = calls.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                VERSION_RPC,
+                CONTAINER_GET,
+                TASK_GET,
+                CONTAINER_GET,
+                SNAPSHOT_STAT,
+                LEASE_LIST
+            ]
+        );
+        assert!(
+            calls[1]
+                .1
+                .windows(id.len())
+                .any(|part| part == id.as_bytes())
+        );
+    }
+    let saved = catalog.load(LIMITS).unwrap();
+    let [retained] = saved.as_slice() else {
+        panic!("only the unrelated function must remain");
+    };
+    assert_eq!(retained.spec.name.as_deref(), Some("other"));
+
+    shutdown(state).await;
+    daemon.abort();
+    let _ = daemon.await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+fn deployment_attempt_entry(
+    name: &str,
+    attempt: crate::containerd_recovery::AttemptRecord,
+    intent: AttemptIntent,
+) -> CatalogEntry {
+    use crate::{
+        catalog::DeploymentMetadata,
+        containerd_recovery::{AttemptsRecord, store},
+    };
+    use nanofaas_protocol::ExecutionMode;
+    use std::collections::BTreeMap;
+
+    let mut objects = BTreeMap::new();
+    store(
+        &mut objects,
+        &AttemptsRecord::new(intent, BTreeMap::from([(1, attempt)])),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    CatalogEntry::new(
+        serde_json::from_value(json!({
+            "name": name, "image": "example/echo:1", "executionMode": "DEPLOYMENT",
+            "scalingConfig": {"minReplicas": 1}
+        }))
+        .unwrap(),
+        Some(
+            DeploymentMetadata::new(
+                Some(ExecutionMode::Deployment),
+                Some(ExecutionMode::Deployment),
+                Some(CONTAINERD_BACKEND_ID.into()),
+                None,
+                None,
+                Some(objects),
+                Some(1),
+            )
+            .unwrap(),
+        ),
+    )
+}
+
+// These small fixture fields fit in one-byte protobuf lengths.
+fn fixture_bytes_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    assert!(value.len() < 128);
+    message.extend([tag << 3 | 2, value.len() as u8]);
+    message.extend(value);
+}
+
+fn fixture_response(message: &[u8]) -> Body {
+    let mut payload = Vec::new();
+    fixture_bytes_field(&mut payload, 1, message);
+    let mut frame = vec![0];
+    frame.extend((payload.len() as u32).to_be_bytes());
+    frame.extend(payload);
+    Body::from(frame)
+}
+
+fn snapshot_stat_fixture(
+    identity: &crate::containerd_recovery::AttemptIdentity,
+    owner: &str,
+) -> Body {
+    let mut label = Vec::new();
+    fixture_bytes_field(&mut label, 1, b"io.nanofaas.snapshot-owner");
+    fixture_bytes_field(&mut label, 2, owner.as_bytes());
+    let mut info = Vec::new();
+    fixture_bytes_field(&mut info, 1, identity.snapshot_key.as_bytes());
+    fixture_bytes_field(&mut info, 2, identity.parent_chain_id.as_bytes());
+    info.extend([3 << 3, 2]); // Kind::Active
+    fixture_bytes_field(&mut info, 6, &label);
+    fixture_response(&info) // StatSnapshotResponse.info
+}
+
+fn foreign_container_fixture(identity: &crate::containerd_recovery::AttemptIdentity) -> Body {
+    container_fixture(identity, "00000000000000000000000000000000")
+}
+
+fn container_fixture(identity: &crate::containerd_recovery::AttemptIdentity, owner: &str) -> Body {
+    let mut label = Vec::new();
+    fixture_bytes_field(&mut label, 1, b"io.nanofaas.container-owner");
+    fixture_bytes_field(&mut label, 2, owner.as_bytes());
+    let mut container = Vec::new();
+    fixture_bytes_field(&mut container, 1, identity.container_id.as_bytes());
+    fixture_bytes_field(&mut container, 2, &label);
+    fixture_bytes_field(&mut container, 6, b"overlayfs");
+    fixture_bytes_field(&mut container, 7, identity.snapshot_key.as_bytes());
+    fixture_response(&container) // GetContainerResponse.container
+}
+
+#[tokio::test]
+async fn containerd_startup_observation_fault_preserves_catalog_and_extra_attempt() {
+    use std::{fs, sync::Mutex};
+
+    use crate::{
+        containerd_cni_attachment::CniAttachmentStore,
+        containerd_recovery::{AttemptIdentity, AttemptsRecord, store},
+    };
+
+    const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
+    const TASK_GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
+    let cases: [(&str, Option<&str>, &[&str], &str); 5] = [
+        (
+            "version",
+            Some(VERSION_RPC),
+            &[VERSION_RPC],
+            "cannot connect to containerd",
+        ),
+        (
+            "metadata",
+            Some(CONTAINER_GET),
+            &[VERSION_RPC, CONTAINER_GET],
+            "container RPC failed",
+        ),
+        (
+            "task",
+            Some(TASK_GET),
+            &[VERSION_RPC, CONTAINER_GET, TASK_GET],
+            "task RPC failed",
+        ),
+        (
+            "attachment",
+            None,
+            &[VERSION_RPC, CONTAINER_GET, TASK_GET],
+            "CNI attachment record is missing",
+        ),
+        (
+            "foreign",
+            None,
+            &[VERSION_RPC, CONTAINER_GET],
+            "container ownership could not be verified",
+        ),
+    ];
+    for (case, unavailable, expected, message) in cases {
+        let directory = std::env::temp_dir().join(format!("cd-obs-{case}-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+        let config = socket_fixture_config(&directory);
+        let attempt = |token| {
+            let id = format!("replica-{token}");
+            let identity = AttemptIdentity {
+                container_id: id.clone(),
+                snapshot_key: id.clone(),
+                lease_id: id,
+                parent_chain_id: "parent-snapshot".into(),
+                token: u128::to_be_bytes(token),
+            };
+            let mut attempt = crate::containerd_recovery::AttemptRecord::pending(
+                config.location.clone(),
+                identity,
+            );
+            attempt.phase = AttemptPhase::Published;
+            attempt
+        };
+        let first = attempt(42);
+        let extra = attempt(43);
+        let receipt =
+            CniAttachmentStore::new(&config.location.receipt_directory, config.max_receipt_bytes);
+        let extra_key = format!("{:032x}", u128::from_be_bytes(extra.identity.token));
+        let conflist =
+            json!({"name":"fixture", "cniVersion":"1.0.0", "plugins":[{"type":"bridge"}]});
+        receipt
+            .create(
+                &extra_key,
+                &config.location.namespace,
+                &extra.identity.container_id,
+                conflist.clone(),
+            )
+            .unwrap();
+        let extra_id = extra.identity.container_id.clone();
+
+        let mut entry = deployment_attempt_entry("echo", first.clone(), AttemptIntent::Desired);
+        let record = AttemptsRecord::new(
+            AttemptIntent::Desired,
+            [(1, first.clone()), (2, extra)].into(),
+        );
+        store(
+            &mut entry.deployment_metadata.deployment_objects,
+            &record,
+            LIMITS.max_bytes,
+        )
+        .unwrap();
+        let catalog_path = directory.join("functions.json");
+        Catalog::new(&catalog_path).save(&[entry], LIMITS).unwrap();
+        let before = fs::read(&catalog_path).unwrap();
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let id = first.identity;
+        let owner = format!("{:032x}", u128::from_be_bytes(id.token));
+        let daemon = serve_socket_fixture(listener, move |path, body| {
+            recorded.lock().unwrap().push(path.clone());
+            if matches!(path.as_str(), CONTAINER_GET | TASK_GET) {
+                assert!(
+                    body.windows(id.container_id.len())
+                        .any(|part| part == id.container_id.as_bytes()),
+                    "{case}: reconcile may only inspect the desired attempt before aborting"
+                );
+            }
+            let reply = match path.as_str() {
+                path if Some(path) == unavailable => ("14", Body::empty()),
+                VERSION_RPC => ("0", Body::from(vec![0; 5])),
+                CONTAINER_GET if case == "foreign" => ("0", foreign_container_fixture(&id)),
+                CONTAINER_GET => ("0", container_fixture(&id, &owner)),
+                TASK_GET => {
+                    let mut process = Vec::new();
+                    fixture_bytes_field(&mut process, 2, id.container_id.as_bytes());
+                    process.extend([3 << 3, 10, 4 << 3, 2]); // PID 10, Running
+                    ("0", fixture_response(&process))
+                }
+                _ => ("12", Body::empty()),
+            };
+            std::future::ready(reply)
+        });
+        let state = AppState::new_with_containerd_provider(
+            Config {
+                experimental_in_memory: false,
+                catalog_path: catalog_path.clone(),
+                ..Config::default()
+            },
+            Arc::clone(&config),
+        )
+        .await
+        .unwrap();
+        let DispatchLookup::Unavailable { reason, .. } = state.dispatch_lookup("echo") else {
+            panic!("{case}: a failed observation must fence dispatch");
+        };
+        assert!(reason.contains(message), "{case}: {reason}");
+        {
+            let calls = calls.lock().unwrap();
+            assert!(
+                calls.iter().all(|call| expected.contains(&call.as_str())),
+                "{case}: {calls:?}"
+            );
+            assert!(
+                expected
+                    .iter()
+                    .all(|expected| calls.iter().any(|call| call == expected)),
+                "{case}: {calls:?}"
+            );
+        }
+        assert_eq!(fs::read(&catalog_path).unwrap(), before, "{case}");
+        assert_eq!(
+            receipt
+                .read_owned(&extra_key, &config.location.namespace, &extra_id)
+                .unwrap()
+                .conflist,
+            conflist
+        );
+        shutdown(state).await;
+        daemon.abort();
+        let _ = daemon.await;
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn containerd_cleanup_fences_foreign_owner_then_removes_the_exact_attempt_once() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    use crate::{
+        containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore},
+        containerd_recovery::{AttemptIdentity, AttemptRecord},
+    };
+
+    const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
+    const CONTAINER_DELETE: &str = "/containerd.services.containers.v1.Containers/Delete";
+    const TASK_GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
+    const SNAPSHOT_STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
+    const LEASE_LIST: &str = "/containerd.services.leases.v1.Leases/List";
+    let directory = std::env::temp_dir().join(format!("cd-dedup-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let config = socket_fixture_config(&directory);
+    let identity = |id: &str, token| AttemptIdentity {
+        container_id: id.into(),
+        snapshot_key: id.into(),
+        lease_id: id.into(),
+        parent_chain_id: "parent-snapshot".into(),
+        token: u128::to_be_bytes(token),
+    };
+    let owned = identity("target-r1", 42);
+    let unrelated = identity("unrelated-r1", 43);
+    let token = format!("{:032x}", u128::from_be_bytes(owned.token));
+    let unrelated_token = format!("{:032x}", u128::from_be_bytes(unrelated.token));
+    let namespace = &config.location.namespace;
+    let receipts =
+        CniAttachmentStore::new(&config.location.receipt_directory, config.max_receipt_bytes);
+    let conflist =
+        json!({"name":"fixture", "cniVersion":"1.0.0", "plugins":[{"type":"fixture-del"}]});
+    for (key, attempt) in [(&token, &owned), (&unrelated_token, &unrelated)] {
+        receipts
+            .create(key, namespace, &attempt.container_id, conflist.clone())
+            .unwrap();
+    }
+    let add_result = json!({"cniVersion":"1.0.0", "ips":[{"address":"10.90.10.2/24"}]});
+    receipts
+        .update_result(&token, namespace, &owned.container_id, add_result.clone())
+        .unwrap();
+    let receipt_path = Path::new(&config.location.receipt_directory).join(format!("{token}.json"));
+    let unrelated_receipt_path =
+        Path::new(&config.location.receipt_directory).join(format!("{unrelated_token}.json"));
+    let receipt_before = fs::read(&receipt_path).unwrap();
+    let unrelated_receipt_before = fs::read(&unrelated_receipt_path).unwrap();
+    let plugin = directory.join("fixture-del");
+    fs::write(
+        &plugin,
+        r#"#!/bin/sh
+set -eu
+fixture=${0%/*}
+test "$CNI_COMMAND" = DEL
+printf '%s\n' "$CNI_CONTAINERID" >> "$fixture/del-ids"
+cat > "$fixture/del-input"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let matches_owner = Arc::new(AtomicBool::new(false));
+    let daemon_owner_matches = Arc::clone(&matches_owner);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let target = owned.clone();
+    let other = unrelated.clone();
+    let target_owner = token.clone();
+    let other_owner = unrelated_token;
+    let present = Arc::new(AtomicBool::new(true));
+    let daemon_target_present = Arc::clone(&present);
+    let daemon = serve_socket_fixture(listener, move |path, body| {
+        let is_other = body
+            .windows(other.container_id.len())
+            .any(|part| part == other.container_id.as_bytes());
+        recorded.lock().unwrap().push((path.clone(), is_other));
+        let reply = match path.as_str() {
+            VERSION_RPC | LEASE_LIST => ("0", Body::from(vec![0; 5])),
+            CONTAINER_GET if is_other => ("0", container_fixture(&other, &other_owner)),
+            CONTAINER_GET if !daemon_target_present.load(Ordering::Relaxed) => ("5", Body::empty()),
+            CONTAINER_GET if daemon_owner_matches.load(Ordering::Relaxed) => {
+                ("0", container_fixture(&target, &target_owner))
+            }
+            CONTAINER_GET => ("0", foreign_container_fixture(&target)),
+            CONTAINER_DELETE if !is_other => {
+                assert!(
+                    body.windows(target.container_id.len())
+                        .any(|part| part == target.container_id.as_bytes())
+                );
+                assert!(daemon_target_present.swap(false, Ordering::Relaxed));
+                ("0", Body::from(vec![0; 5]))
+            }
+            TASK_GET | SNAPSHOT_STAT => ("5", Body::empty()),
+            _ => ("12", Body::empty()),
+        };
+        std::future::ready(reply)
+    });
+    let catalog_path = directory.join("functions.json");
+    let catalog = Catalog::new(&catalog_path);
+    let pending = AttemptRecord::pending(config.location.clone(), owned.clone());
+    let entry = deployment_attempt_entry("echo", pending, AttemptIntent::Cleanup);
+    catalog.save(&[entry.clone()], LIMITS).unwrap();
+    let state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(state.dispatch_lookup("echo"), DispatchLookup::RemovalPending { remaining_resources, .. }
+        if remaining_resources == [owned.container_id.clone()])
+    );
+    assert!(present.load(Ordering::Relaxed));
+    assert_eq!(catalog.load(LIMITS).unwrap(), [entry]);
+    assert_eq!(fs::read(&receipt_path).unwrap(), receipt_before);
+    assert!(!directory.join("del-ids").exists());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            (VERSION_RPC.to_owned(), false),
+            (CONTAINER_GET.to_owned(), false)
+        ]
+    );
+
+    matches_owner.store(true, Ordering::Relaxed);
+    let router = crate::api::router(state.clone());
+    let response = router
+        .oneshot(
+            Request::delete("/v1/functions/echo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
+    assert!(!present.load(Ordering::Relaxed));
+    assert_eq!(
+        fs::read_to_string(directory.join("del-ids")).unwrap(),
+        format!("{token}\n")
+    );
+    let input: Value =
+        serde_json::from_slice(&fs::read(directory.join("del-input")).unwrap()).unwrap();
+    assert_eq!(input["prevResult"], add_result);
+    assert!(matches!(
+        receipts.read_owned(&token, namespace, &owned.container_id),
+        Err(CniAttachmentError::Missing)
+    ));
+    assert_eq!(
+        fs::read(unrelated_receipt_path).unwrap(),
+        unrelated_receipt_before
+    );
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(path, _)| path == CONTAINER_DELETE)
+                .count(),
+            1
+        );
+        assert!(calls.iter().all(|(path, is_other)| {
+            !is_other
+                && matches!(
+                    path.as_str(),
+                    VERSION_RPC
+                        | CONTAINER_GET
+                        | CONTAINER_DELETE
+                        | TASK_GET
+                        | SNAPSHOT_STAT
+                        | LEASE_LIST
+                )
+        }));
+    }
+    let namespace = namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let other = ContainerRecord::new(
+        &namespace,
+        &unrelated.container_id,
+        &unrelated.snapshot_key,
+        unrelated.token,
+    )
+    .unwrap();
+    assert!(
+        other
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    shutdown(state).await;
+    daemon.abort();
+    let _ = daemon.await;
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn containerd_cleanup_retries_saved_cni_del_without_daemon_metadata() {
+    use std::{fs, os::unix::fs::PermissionsExt, sync::Mutex};
+
+    use crate::{
+        containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore},
+        containerd_cni_lifecycle::NetworkError,
+        containerd_lifecycle::{LifecycleError, cleanup},
+        containerd_recovery::{AttemptIdentity, AttemptRecord},
+        containerd_replica::AttemptError,
+    };
+
+    const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
+    const TASK_GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
+    const SNAPSHOT_STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
+    const LEASE_LIST: &str = "/containerd.services.leases.v1.Leases/List";
+    const ID: &str = "owned-replica";
+    const KEY: &str = "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a";
+
+    let directory = std::env::temp_dir().join(format!("cd-del-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let config = socket_fixture_config(&directory);
+    let pending = AttemptRecord::pending(
+        config.location.clone(),
+        AttemptIdentity {
+            container_id: ID.into(),
+            snapshot_key: "owned-snapshot".into(),
+            lease_id: "owned-lease".into(),
+            parent_chain_id: "parent-snapshot".into(),
+            token: [0x4a; 16],
+        },
+    );
+    let namespace = &config.location.namespace;
+    let store =
+        CniAttachmentStore::new(&config.location.receipt_directory, config.max_receipt_bytes);
+    store.create(KEY, namespace, ID, json!({
+        "name": "recorded-network", "cniVersion": "1.0.0", "plugins": [{"type": "fixture-del"}]
+    })).unwrap();
+    let result = json!({"cniVersion": "1.0.0", "ips": [{"address": "10.90.10.2/24"}]});
+    store
+        .update_result(KEY, namespace, ID, result.clone())
+        .unwrap();
+
+    let plugin = directory.join("fixture-del");
+    fs::write(
+        &plugin,
+        r#"#!/bin/sh
+set -eu
+fixture=${0%/*}
+test "$CNI_COMMAND" = DEL
+printf '%s\n' "$CNI_CONTAINERID" >> "$fixture/del-ids"
+cat > "$fixture/del-input"
+test -f "$fixture/allow-del"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o700)).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let daemon = serve_socket_fixture(listener, move |path, _| {
+        let response = match path.as_str() {
+            VERSION_RPC | LEASE_LIST => ("0", Body::from(vec![0; 5])),
+            CONTAINER_GET | TASK_GET | SNAPSHOT_STAT => ("5", Body::empty()),
+            _ => ("12", Body::empty()),
+        };
+        recorded.lock().unwrap().push(path);
+        std::future::ready(response)
+    });
+
+    assert!(matches!(
+        cleanup(&config, &pending).await,
+        Err(LifecycleError::Attempt(AttemptError::ReleaseNetwork(
+            NetworkError::Del(_)
+        )))
+    ));
+    assert_eq!(
+        store.read_owned(KEY, namespace, ID).unwrap().add_result,
+        Some(result.clone())
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [VERSION_RPC, CONTAINER_GET, TASK_GET]
+    );
+    assert_eq!(
+        fs::read_to_string(directory.join("del-ids")).unwrap(),
+        format!("{KEY}\n")
+    );
+
+    fs::write(directory.join("allow-del"), []).unwrap();
+    cleanup(&config, &pending).await.unwrap();
+    assert!(matches!(
+        store.read_owned(KEY, namespace, ID),
+        Err(CniAttachmentError::Missing)
+    ));
+    assert_eq!(
+        fs::read_to_string(directory.join("del-ids")).unwrap(),
+        format!("{KEY}\n{KEY}\n")
+    );
+    let input: Value =
+        serde_json::from_slice(&fs::read(directory.join("del-input")).unwrap()).unwrap();
+    assert_eq!(input["name"], "recorded-network");
+    assert_eq!(input["prevResult"], result);
+    assert_eq!(
+        calls.lock().unwrap()[3..],
+        [
+            VERSION_RPC,
+            CONTAINER_GET,
+            TASK_GET,
+            CONTAINER_GET,
+            SNAPSHOT_STAT,
+            LEASE_LIST
+        ]
+    );
+
+    daemon.abort();
+    let _ = daemon.await;
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn containerd_delete_removes_only_the_owned_snapshot_when_runtime_is_absent() {
+    use crate::containerd_recovery::{AttemptIdentity, AttemptRecord};
+    use nanofaas_containerd_transport_probe::MetadataError;
+    use std::{
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
+    const CONTAINER_DELETE: &str = "/containerd.services.containers.v1.Containers/Delete";
+    const TASK_GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
+    const SNAPSHOT_STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
+    const SNAPSHOT_REMOVE: &str = "/containerd.services.snapshots.v1.Snapshots/Remove";
+    const LEASE_LIST: &str = "/containerd.services.leases.v1.Leases/List";
+
+    let directory = std::env::temp_dir().join(format!("cd-snapshot-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let config = socket_fixture_config(&directory);
+    let token = [0x2a; 16];
+    let key = format!("nanofaas-{:032x}", u128::from_be_bytes(token));
+    let identity = AttemptIdentity {
+        container_id: key.clone(),
+        snapshot_key: key.clone(),
+        lease_id: key.clone(),
+        parent_chain_id: "parent-snapshot".into(),
+        token,
+    };
+    let foreign_identity = AttemptIdentity {
+        container_id: "foreign-r1".into(),
+        snapshot_key: "foreign-snapshot".into(),
+        lease_id: "foreign-lease".into(),
+        parent_chain_id: "foreign-parent".into(),
+        token: [0x3b; 16],
+    };
+    let foreign_present = Arc::new(AtomicBool::new(true));
+    let live_foreign = Arc::clone(&foreign_present);
+    let daemon_foreign = foreign_identity.clone();
+    let correct_owner = format!("{:032x}", u128::from_be_bytes(token));
+    let snapshot = Arc::new(Mutex::new(Some("00".repeat(16))));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let residual = Arc::clone(&snapshot);
+    let daemon_identity = identity.clone();
+    let daemon = serve_socket_fixture(listener, move |path, body| {
+        let foreign = body
+            .windows(daemon_foreign.container_id.len())
+            .any(|part| part == daemon_foreign.container_id.as_bytes());
+        let reply = match path.as_str() {
+            CONTAINER_GET if foreign && live_foreign.load(Ordering::SeqCst) => {
+                ("0", foreign_container_fixture(&daemon_foreign))
+            }
+            CONTAINER_DELETE if foreign => {
+                live_foreign.store(false, Ordering::SeqCst);
+                ("0", Body::from(vec![0; 5]))
+            }
+            VERSION_RPC | LEASE_LIST => ("0", Body::from(vec![0; 5])),
+            CONTAINER_GET | TASK_GET => ("5", Body::empty()),
+            SNAPSHOT_STAT => match residual.lock().unwrap().as_deref() {
+                Some(owner) => ("0", snapshot_stat_fixture(&daemon_identity, owner)),
+                None => ("5", Body::empty()),
+            },
+            SNAPSHOT_REMOVE => {
+                if residual.lock().unwrap().take().is_some() {
+                    ("0", Body::from(vec![0; 5]))
+                } else {
+                    ("5", Body::empty())
+                }
+            }
+            _ => ("12", Body::empty()),
+        };
+        recorded.lock().unwrap().push((path, body));
+        std::future::ready(reply)
+    });
+
+    let catalog_path = directory.join("functions.json");
+    let catalog = Catalog::new(catalog_path.clone());
+    let pending = AttemptRecord::pending(config.location.clone(), identity.clone());
+    let foreign_entry = deployment_attempt_entry(
+        "other",
+        AttemptRecord::pending(config.location.clone(), foreign_identity.clone()),
+        AttemptIntent::Cleanup,
+    );
+    catalog
+        .save(
+            &[
+                deployment_attempt_entry("echo", pending.clone(), AttemptIntent::Cleanup),
+                foreign_entry.clone(),
+            ],
+            LIMITS,
+        )
+        .unwrap();
+    let state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: catalog_path.clone(),
+            ..Config::default()
+        },
+        Arc::clone(&config),
+    )
+    .await
+    .unwrap();
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let foreign_record = ContainerRecord::new(
+        &namespace,
+        &foreign_identity.container_id,
+        &foreign_identity.snapshot_key,
+        foreign_identity.token,
+    )
+    .unwrap();
+    assert!(matches!(
+        foreign_record.observe_owned(&client, config.timeout).await,
+        Err(MetadataError::OwnershipMismatch)
+    ));
+    let router = crate::api::router(state.clone());
+    let delete = || {
+        router.clone().oneshot(
+            Request::delete("/v1/functions/echo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let failed = tokio::time::timeout(Duration::from_secs(5), delete())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status(), 409);
+    let body = axum::body::to_bytes(failed.into_body(), 4096)
+        .await
+        .unwrap();
+    let failed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(failed["error"], "FUNCTION_REMOVAL_PENDING");
+    assert_eq!(
+        snapshot.lock().unwrap().as_deref(),
+        Some("00000000000000000000000000000000")
+    );
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, _)| path == SNAPSHOT_REMOVE)
+    );
+    let saved = catalog.load(LIMITS).unwrap();
+    assert_eq!(saved.len(), 2);
+    let target = saved
+        .iter()
+        .find(|entry| entry.spec.name.as_deref() == Some("echo"))
+        .unwrap();
+    let record = read(
+        &target.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.intent, AttemptIntent::Cleanup);
+    assert_eq!(record.attempts[&1], pending);
+
+    let before = calls.lock().unwrap().len();
+    *snapshot.lock().unwrap() = Some(correct_owner);
+    let retried = tokio::time::timeout(Duration::from_secs(5), delete())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.status(), 204);
+    assert!(snapshot.lock().unwrap().is_none());
+    assert_eq!(catalog.load(LIMITS).unwrap(), [foreign_entry]);
+    {
+        let calls = calls.lock().unwrap();
+        let calls = &calls[before..];
+        let paths: Vec<_> = calls.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                VERSION_RPC,
+                CONTAINER_GET,
+                TASK_GET,
+                CONTAINER_GET,
+                SNAPSHOT_STAT,
+                SNAPSHOT_REMOVE,
+                LEASE_LIST
+            ]
+        );
+        assert!(
+            calls[5]
+                .1
+                .windows(key.len())
+                .any(|part| part == key.as_bytes())
+        );
+    }
+
+    assert!(foreign_present.load(Ordering::SeqCst));
+    assert!(matches!(
+        foreign_record.observe_owned(&client, config.timeout).await,
+        Err(MetadataError::OwnershipMismatch)
+    ));
+
+    let before = calls.lock().unwrap().len();
+    let before_delete = std::fs::read(&catalog_path).unwrap();
+    let delete_foreign = router.clone().oneshot(
+        Request::delete("/v1/functions/other")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let response = tokio::time::timeout(Duration::from_secs(5), delete_foreign)
+        .await
+        .expect("DELETE of the conflicted record must finish")
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["error"], "FUNCTION_REMOVAL_PENDING");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains(&foreign_identity.container_id)
+    );
+    {
+        let calls = calls.lock().unwrap();
+        let [version, get] = &calls[before..] else {
+            panic!("ownership mismatch must stop cleanup before any task or resource operation");
+        };
+        assert_eq!(version.0, VERSION_RPC);
+        assert_eq!(get.0, CONTAINER_GET);
+        assert!(
+            get.1
+                .windows(foreign_identity.container_id.len())
+                .any(|value| value == foreign_identity.container_id.as_bytes())
+        );
+    }
+    assert!(matches!(
+        state.dispatch_lookup("other"),
+        DispatchLookup::RemovalPending { .. }
+    ));
+    assert!(foreign_present.load(Ordering::SeqCst));
+    assert_eq!(std::fs::read(&catalog_path).unwrap(), before_delete);
+
+    shutdown(state).await;
+    daemon.abort();
+    let _ = daemon.await;
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 pub(crate) async fn verify_multi_registration(
     fixture: &Path,
     config: Arc<ContainerdConfig>,

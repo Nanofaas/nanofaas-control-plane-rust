@@ -262,15 +262,350 @@ impl Owner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::{
+        Administration, ClockHealth, EventLog, LogicalEpochService, LogicalEpochs, PeerContact,
+        ScheduleTransport,
+    };
+    use super::super::{prepare_service::PrepareError, scheduled_service::Scheduled};
     use super::*;
+    use crate::service_profiles::content_hash;
+    use crate::{AppState, Config};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
     use jiff::SignedDuration;
+    use tokio::sync::{Semaphore, mpsc, watch};
+    use tower::ServiceExt;
 
     fn settings() -> OneShotSettings {
         OneShotSettings::decode(include_bytes!(
             "../../../tools/java-oracles/one-shot-settings/workflow-test-config.json"
         ))
         .unwrap()
+    }
+
+    async fn owner() -> Owner {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let raw =
+            include_bytes!("../../../tools/java-oracles/one-shot-service-profiles/profile.json");
+        state
+            .offload_profiles()
+            .replace("profile", 0, &content_hash(raw), raw)
+            .unwrap();
+        let transport =
+            ScheduleTransport::new(|| None, || Arc::new(BTreeMap::new()), |_, _| pending());
+        test_owner(
+            state,
+            ClockHealth::new(SignedDuration::ZERO, SignedDuration::from_secs(1)).unwrap(),
+            transport,
+        )
+    }
+
+    fn test_owner(state: AppState, clock: ClockHealth, transport: ScheduleTransport) -> Owner {
+        let (scheduled, _) = Scheduled::attach(transport);
+        Owner {
+            lifecycle: LogicalEpochs::unclaimed(
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+            state,
+            inbound: mpsc::channel(1).1,
+            inbox: mpsc::channel(1).1,
+            published: watch::channel(None).0,
+            slot: None,
+            administration: watch::channel(Administration {
+                state: "UNCONFIGURED",
+                busy: false,
+                automatic_armed: false,
+            })
+            .0,
+            node_id: "edge".into(),
+            clock: Arc::new(clock),
+            events: Arc::new(EventLog::new(4)),
+            last_prepared_epoch: None,
+            legacy_replay: None,
+            legacy_schedule: LegacySchedule::default(),
+            scheduled: Some(scheduled),
+        }
+    }
+
+    fn record_sample(owner: &mut Owner, snapshot: &Arc<Snapshot>) {
+        let profile = owner.state.offload_profiles().get("profile").unwrap();
+        owner.legacy_schedule.record(
+            Arc::clone(snapshot),
+            profile.content_hash.clone(),
+            Arc::new(BTreeMap::new()),
+            Duration::from_millis(1),
+        );
+    }
+
+    fn serve_owner<S, F>(mut owner: Owner, send: S) -> LogicalEpochService
+    where
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F + Send + Sync + 'static,
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
+        let (commands, inbox) = mpsc::channel(1);
+        owner.inbox = inbox;
+        LogicalEpochService {
+            current: owner.published.subscribe(),
+            routes: owner.lifecycle.route_view(),
+            publication: Arc::downgrade(&owner.lifecycle.routes),
+            commands,
+            preparation: Arc::new(Semaphore::new(1)),
+            administration: owner.administration.subscribe(),
+            state: owner.state.clone(),
+            clock: Arc::clone(&owner.clock),
+            events: Arc::clone(&owner.events),
+            initiation_inbox: None,
+            owner: Some(tokio::spawn(owner.run(send, || true))),
+        }
+    }
+
+    pub(crate) fn legacy_timing_test_service<S, F>(
+        state: AppState,
+        clock: ClockHealth,
+        transport: ScheduleTransport,
+        send: S,
+        samples: usize,
+    ) -> (LogicalEpochService, impl Fn() -> bool)
+    where
+        S: Fn(EpochTopic, String, Arc<[u8]>) -> F + Send + Sync + 'static,
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
+        let mut owner = test_owner(state, clock, transport);
+        let snapshot = owner.state.offload_inputs().snapshot().unwrap();
+        let profile = owner
+            .state
+            .offload_profiles()
+            .get(&snapshot.settings.profile_id)
+            .unwrap();
+        let (_, members) = owner.scheduled.as_ref().unwrap().contacts();
+        let peers = Arc::new(
+            members()
+                .iter()
+                .map(|(node, contact)| (node.clone(), contact.incarnation.clone()))
+                .collect(),
+        );
+        for _ in 0..samples {
+            owner.legacy_schedule.record(
+                Arc::clone(&snapshot),
+                profile.content_hash.clone(),
+                Arc::clone(&peers),
+                Duration::from_millis(1),
+            );
+        }
+        let service = serve_owner(owner, send);
+        let commands = service.commands.clone();
+        (service, move || commands.capacity() == 0)
+    }
+
+    #[tokio::test]
+    async fn failed_first_claim_keeps_the_grid_and_rejects_a_changed_revision() {
+        let mut owner = owner().await;
+        let now = Timestamp::now();
+        // The entire test fits well inside the candidature interval for epoch zero.
+        let configured = OneShotSettings {
+            scheduled: true,
+            anchor: Timestamp::from_nanosecond(now.as_nanosecond() + 60_000_000_000).unwrap(),
+            lead_time: SignedDuration::from_secs(120),
+            ..settings()
+        };
+        let published = owner
+            .state
+            .offload_inputs()
+            .replace(0, configured, true, true)
+            .unwrap();
+        let selected = &published.settings;
+        for _ in 0..MIN_SAMPLES {
+            record_sample(&mut owner, &published);
+        }
+        assert!(owner.validate_legacy_schedule(selected).is_ok());
+        assert!(owner.lifecycle.grid.is_none());
+
+        // The transport has membership but no local identity, so capture fails after the claim.
+        let clock: LegacyRouteClock = Arc::new(|| None);
+        owner
+            .run_legacy_tick(
+                &|_, _, _| async { panic!("no peer traffic expected") },
+                &|| true,
+                &clock,
+            )
+            .await;
+        assert_eq!(owner.administration.borrow().state, "FAILED");
+        assert_eq!(owner.legacy_schedule.last_epoch, Some(0));
+        assert_eq!(
+            owner.lifecycle.grid,
+            Some((selected.anchor, selected.period))
+        );
+        assert!(owner.last_prepared_epoch.is_none());
+
+        assert!(owner.drain_and_release().await);
+        assert!(owner.validate_legacy_schedule(selected).is_ok());
+        let changed = OneShotSettings {
+            scheduled: true,
+            anchor: Timestamp::from_nanosecond(selected.anchor.as_nanosecond() + 1_000_000_000)
+                .unwrap(),
+            lead_time: selected.lead_time,
+            ..settings()
+        };
+        assert!(owner.validate_legacy_schedule(&changed).is_ok());
+        expect_config_conflict(owner, &published, changed).await;
+    }
+
+    #[tokio::test]
+    async fn moving_the_grid_before_the_first_claim_cannot_bypass_the_manual_fence() {
+        let mut owner = owner().await;
+        let template = settings();
+        let period = template.period.as_nanos();
+        let start = Timestamp::now().as_nanosecond() + 60_000_000_000;
+        let scheduled = OneShotSettings {
+            scheduled: true,
+            lead_time: SignedDuration::from_secs(120),
+            anchor: Timestamp::from_nanosecond(start - 20 * period).unwrap(),
+            ..template
+        };
+        let published = owner
+            .state
+            .offload_inputs()
+            .replace(0, scheduled, true, true)
+            .unwrap();
+        for _ in 0..MIN_SAMPLES {
+            record_sample(&mut owner, &published);
+        }
+        let stale = OneShotSettings {
+            scheduled: true,
+            lead_time: published.settings.lead_time,
+            anchor: Timestamp::from_nanosecond(start - 19 * period).unwrap(),
+            ..settings()
+        };
+        assert!(owner.legacy_schedule.last_epoch.is_none());
+        assert!(owner.lifecycle.grid.is_none());
+        assert!(owner.validate_legacy_schedule(&stale).is_ok());
+        owner.last_prepared_epoch = Some(19);
+        assert!(owner.validate_legacy_schedule(&published.settings).is_ok());
+        expect_config_conflict(owner, &published, stale).await;
+    }
+
+    async fn expect_config_conflict(
+        owner: Owner,
+        published: &Arc<Snapshot>,
+        change: OneShotSettings,
+    ) {
+        let mut service = serve_owner(owner, |_, _, _| pending());
+        let app = service
+            .administrative_routes_with_active_endpoint(|| Arc::new(BTreeMap::new()), || None);
+        let request = Request::put("/v1/admin/offload/one-shot/config")
+            .header("Content-Type", "application/json")
+            .header("If-Match", published.revision.to_string())
+            .body(Body::from(serde_json::to_vec(&change).unwrap()))
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), app.oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "ONE_SHOT_CONFLICT");
+        assert!(Arc::ptr_eq(
+            published,
+            &service.state.offload_inputs().snapshot().unwrap()
+        ));
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn qualification_excludes_closed_windows_and_respects_the_manual_fence() {
+        let mut owner = owner().await;
+        let manual = OneShotSettings {
+            lead_time: SignedDuration::from_secs(120),
+            ..settings()
+        };
+        let now = Timestamp::now().as_nanosecond();
+        let period = manual.period.as_nanos();
+        let start = now + manual.lead_time.as_nanos() / 2;
+        let anchor = Timestamp::from_nanosecond(start - 19 * period).unwrap();
+        let published = owner
+            .state
+            .offload_inputs()
+            .replace(0, OneShotSettings { anchor, ..manual }, true, true)
+            .unwrap();
+        for _ in 1..MIN_SAMPLES {
+            record_sample(&mut owner, &published);
+        }
+        let mut settings = OneShotSettings {
+            scheduled: true,
+            anchor,
+            lead_time: published.settings.lead_time,
+            ..settings()
+        };
+        assert!(matches!(
+            owner.validate_legacy_schedule(&settings),
+            Err(ConfigureError::Invalid(message)) if message.contains("20 complete timing samples")
+        ));
+        let window = window_at(&settings, 19).unwrap();
+        let expires_at = window.starts_at;
+        let Ok(work) = LegacyPreparation::capture(
+            19,
+            window,
+            Arc::new(|| {
+                Some(PeerContact {
+                    incarnation: "edge-run".into(),
+                    invocation_uri: None,
+                })
+            }),
+            Arc::new(|| Arc::new(BTreeMap::new())),
+            None,
+        ) else {
+            panic!("local identity permits the preparation to start");
+        };
+        let clock: LegacyRouteClock = Arc::new(move || Some(expires_at));
+        let result = owner
+            .prepare_legacy_work(
+                work,
+                Arc::clone(&published),
+                &|_, _, _| async { panic!("expired preparation cannot contact peers") },
+                &|| true,
+                &clock,
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(PrepareError::Failed("INVALID_WINDOW_OR_CLOCK"))
+        ));
+        let page = owner.events.page(19, 0, 4);
+        assert_eq!(page.len(), 1);
+        assert_eq!(&*page[0].sample.status, "FAILED");
+        assert!(page[0].sample.censored);
+        assert!(matches!(
+            owner.validate_legacy_schedule(&settings),
+            Err(ConfigureError::Invalid(message)) if message.contains("20 complete timing samples")
+        ));
+        record_sample(&mut owner, &published);
+        assert!(owner.validate_legacy_schedule(&settings).is_ok());
+
+        owner.last_prepared_epoch = Some(19);
+        for epoch in [18, 19, 20] {
+            settings.anchor = Timestamp::from_nanosecond(start - epoch * period).unwrap();
+            let result = owner.validate_legacy_schedule(&settings);
+            if epoch <= 19 {
+                assert!(matches!(result, Err(ConfigureError::Conflict)), "{epoch}");
+            } else {
+                assert!(result.is_ok(), "{epoch}");
+            }
+        }
+        assert!(Arc::ptr_eq(
+            &published,
+            &owner.state.offload_inputs().snapshot().unwrap()
+        ));
     }
 
     #[test]
@@ -299,6 +634,46 @@ mod tests {
             first_future_epoch(&settings, Timestamp::UNIX_EPOCH),
             Some(1)
         );
+    }
+
+    #[test]
+    fn fractional_windows_stay_contiguous_beyond_i64_nanoseconds() {
+        let mut settings = settings();
+        let anchor = 123_456;
+        let period = 300_000_500_000;
+        settings.anchor = Timestamp::from_nanosecond(anchor).unwrap();
+        settings.period = SignedDuration::from_nanos(period as i64);
+        settings.lead_time = SignedDuration::from_secs(20);
+
+        for epoch in [0_i64, 1, 500_000_000] {
+            let start = anchor + i128::from(epoch) * period;
+            let claim = start - settings.lead_time.as_nanos();
+            let (selected, window) =
+                next_window(&settings, Timestamp::from_nanosecond(claim).unwrap()).unwrap();
+            assert_eq!(selected, epoch);
+            assert_eq!(window.starts_at.as_nanosecond(), start);
+            assert_eq!(window.ends_at.as_nanosecond(), start + period);
+            assert_eq!(
+                window_at(&settings, epoch + 1).unwrap().starts_at,
+                window.ends_at
+            );
+            assert!(
+                next_window(&settings, Timestamp::from_nanosecond(claim - 1).unwrap()).is_none()
+            );
+            assert!(next_window(&settings, window.starts_at).is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_windows_reject_unrepresentable_epochs_and_endpoints() {
+        let mut settings = settings();
+        settings.period = SignedDuration::from_nanos(1);
+        settings.anchor = Timestamp::UNIX_EPOCH;
+        assert!(grid_floor(&settings, Timestamp::MAX.as_nanosecond()).is_none());
+
+        settings.period = SignedDuration::from_secs(2);
+        settings.anchor = Timestamp::from_nanosecond(Timestamp::MAX.as_nanosecond() - 1).unwrap();
+        assert!(window_at(&settings, 0).is_none());
     }
 
     #[test]
@@ -350,6 +725,30 @@ mod tests {
         assert!(retained.iter().all(|sample| *sample == 1_000_000));
         let members = Arc::new(BTreeMap::new());
         assert!(schedule.qualified(&snapshot.settings, "profile", &members));
+        for changed in [
+            OneShotSettings {
+                max_solver_states: snapshot.settings.max_solver_states + 1,
+                ..settings()
+            },
+            OneShotSettings {
+                max_solver_bytes: snapshot.settings.max_solver_bytes + 1,
+                ..settings()
+            },
+            OneShotSettings {
+                preparation_budget: snapshot.settings.preparation_budget
+                    + SignedDuration::from_millis(1),
+                ..settings()
+            },
+            OneShotSettings {
+                negotiation: crate::offload_settings::EpochSettings {
+                    max_rounds: snapshot.settings.negotiation.max_rounds + 1,
+                    ..settings().negotiation
+                },
+                ..settings()
+            },
+        ] {
+            assert!(!schedule.qualified(&changed, "profile", &members));
+        }
         assert!(!schedule.qualified(&snapshot.settings, "other profile", &members));
         let changed = Arc::new(BTreeMap::from([(
             "peer".into(),

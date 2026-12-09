@@ -177,7 +177,8 @@ def retry_proxy(function_port, *, record_limit=32):
 
 
 def verify_process(server_binary, sdk_name, function_process, *, callbacks=False,
-                   retries=False, idempotency=False, verifies_metadata=False):
+                   retries=False, idempotency=False, verifies_metadata=False,
+                   binary_envelope=False):
     if idempotency and not retries:
         raise ValueError("idempotency probe requires retries to count physical dispatches")
     function_name = f'{sdk_name}-sdk-probe'
@@ -218,7 +219,9 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
         if status != 201:
             raise AssertionError((status, response))
         results = []
-        for selected_status in (200, 404, 500):
+        cases = (200, 404, 500, 201) if binary_envelope else (200, 404, 500)
+        for selected_status in cases:
+            binary = selected_status == 201
             input_value = {'status': selected_status, 'MixedCase': 'kept'}
             status, response = request(api, 'POST', invoke_path, {
                 'input': input_value, 'metadata': {'source': 'SDK unchanged'},
@@ -228,16 +231,22 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
             if status != selected_status or response['status'] != 'success':
                 raise AssertionError((status, response))
             output = response['output']
-            for key, expected in (
-                ('input', input_value), ('executionId', response['executionId']),
-                ('traceId', trace),
-            ):
-                if output.get(key) != expected:
+            if binary:
+                if (output != 'AP+A' or response.get('encoding') != 'base64'
+                        or response.get('statusCode') != selected_status
+                        or response['headers'].get('content-type') != 'application/octet-stream'):
+                    raise AssertionError(('binary result', response))
+            else:
+                for key, expected in (
+                    ('input', input_value), ('executionId', response['executionId']),
+                    ('traceId', trace),
+                ):
+                    if output.get(key) != expected:
+                        raise AssertionError(output)
+                if verifies_metadata and output.get('metadata') != {'source': 'SDK unchanged'}:
                     raise AssertionError(output)
-            if verifies_metadata and output.get('metadata') != {'source': 'SDK unchanged'}:
-                raise AssertionError(output)
-            if output['headers'].get('x-check') != 'transport' or 'x-execution-id' in output['headers']:
-                raise AssertionError(output['headers'])
+                if output['headers'].get('x-check') != 'transport' or 'x-execution-id' in output['headers']:
+                    raise AssertionError(output['headers'])
             if response['headers'].get('etag') != 'SDK-Unchanged' or any(
                 key != key.lower() for key in response['headers']
             ):
@@ -269,6 +278,12 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
                         or record['body'].get('output') != output
                         or record['body'].get('statusCode') != selected_status):
                     raise AssertionError(record)
+                if binary:
+                    headers = {key.lower(): value for key, value in record['body']['headers'].items()}
+                    if (record['body'].get('encoding') != 'base64'
+                            or headers.get('content-type') != 'application/octet-stream'):
+                        raise AssertionError(('binary callback', record))
+                    result['encoding'] = 'base64'
                 result['callbackStatus'] = record['status']
                 result['dispatchAttempt'] = record['attempt']
             if idempotency:

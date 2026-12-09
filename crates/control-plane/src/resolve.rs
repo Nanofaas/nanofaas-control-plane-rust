@@ -444,6 +444,124 @@ mod tests {
     }
 
     #[test]
+    fn resolver_carries_every_explicit_field_into_the_catalog_spec() {
+        let spec: FunctionSpec = serde_json::from_value(json!({
+            "name":"fn", "image":"img:latest", "command":["java"], "env":{"K":"V"},
+            "resources":{"requests":{"cpu":0.05,"memoryMiB":128},"limits":{"cpu":1,"memoryMiB":256}},
+            "timeoutMs":5000, "concurrency":2, "queueSize":50, "maxRetries":1,
+            "endpointUrl":"http://svc", "executionMode":"EXTERNAL", "runtimeMode":"STDIO",
+            "runtimeCommand":"cmd", "scalingConfig":{"strategy":"INTERNAL","minReplicas":1,"maxReplicas":10,"metrics":[]},
+            "imagePullSecrets":["pull-secret"], "offload":{"enabled":true,"targetUrl":"http://cloud:8080","mode":"always"}
+        })).unwrap();
+        for (field, value) in serde_json::to_value(&spec).unwrap().as_object().unwrap() {
+            assert!(!value.is_null(), "the fixture must populate {field}");
+        }
+        let resolved = resolve(spec.clone(), defaults(), Duration::from_secs(30 * 60)).unwrap();
+        assert_eq!(resolved.to_function_spec(), spec);
+    }
+
+    #[cfg(feature = "autoscaler")]
+    #[test]
+    fn deployment_autoscaler_requires_explicit_internal_strategy() {
+        use crate::catalog::CatalogEntry;
+        use crate::registry::Registry;
+
+        for (mode, scaling, target_count) in [
+            ("DEPLOYMENT", serde_json::Value::Null, 0),
+            ("DEPLOYMENT", json!({"maxReplicas":5}), 0),
+            ("DEPLOYMENT", json!({"strategy":"HPA"}), 0),
+            ("DEPLOYMENT", json!({"strategy":"NONE"}), 0),
+            (
+                "DEPLOYMENT",
+                json!({"strategy":"INTERNAL","maxReplicas":5}),
+                1,
+            ),
+            ("LOCAL", json!({"strategy":"INTERNAL","maxReplicas":5}), 0),
+        ] {
+            let input: FunctionSpec = serde_json::from_value(json!({
+                "name":"fn", "image":"img:latest", "executionMode":mode, "scalingConfig":scaling
+            }))
+            .unwrap();
+            let expected = input.scaling_config.clone();
+            let spec = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
+            let mut registry = Registry::new();
+            let response = registry
+                .register_entry(CatalogEntry::new(spec.to_function_spec(), None), 1, 1 << 20)
+                .unwrap();
+            assert_eq!(response.scaling_config, expected);
+            assert_eq!(
+                registry.autoscale_targets().len(),
+                target_count,
+                "{mode} {scaling}"
+            );
+        }
+    }
+
+    #[test]
+    fn deployment_static_per_pod_uses_unresolved_targets() {
+        use crate::concurrency_control::static_effective_concurrency;
+
+        for (control, ready, effective) in [
+            (json!({"mode":"STATIC_PER_POD"}), 4, 4),
+            (
+                json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":2}),
+                4,
+                8,
+            ),
+            (
+                json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":50,"minTargetInFlightPerPod":10,"maxTargetInFlightPerPod":3}),
+                2,
+                12,
+            ),
+            (
+                json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":3,"minTargetInFlightPerPod":3,"maxTargetInFlightPerPod":3}),
+                2,
+                6,
+            ),
+        ] {
+            let input: FunctionSpec = serde_json::from_value(json!({
+                "name":"fn", "image":"img:latest", "executionMode":"DEPLOYMENT", "concurrency":12,
+                "scalingConfig":{"strategy":"INTERNAL","minReplicas":1,"maxReplicas":5,"concurrencyControl":control}
+            })).unwrap();
+            let expected = input.scaling_config.clone();
+            let resolved = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
+            assert_eq!(resolved.scaling_config, expected);
+            assert_eq!(
+                static_effective_concurrency(&resolved.to_function_spec(), ready),
+                effective
+            );
+        }
+    }
+
+    #[test]
+    fn resolver_rejects_invalid_replica_bounds_and_unsupported_metrics() {
+        for (scaling, message) in [
+            (
+                json!({"strategy":"INTERNAL","minReplicas":6,"maxReplicas":5}),
+                "minReplicas must be <= maxReplicas",
+            ),
+            (
+                json!({"strategy":"INTERNAL","minReplicas":-1,"maxReplicas":5}),
+                "minReplicas must be >= 0",
+            ),
+            (
+                json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":0}),
+                "maxReplicas must be >= 1",
+            ),
+            (
+                json!({"strategy":"INTERNAL","minReplicas":1,"maxReplicas":5,"metrics":[{"type":"cpu","target":"80"}]}),
+                "Unsupported INTERNAL scaling metric: cpu",
+            ),
+        ] {
+            let spec = serde_json::from_value(json!({
+                "name":"fn", "image":"img:latest", "executionMode":"DEPLOYMENT", "scalingConfig":scaling
+            })).unwrap();
+            let result = resolve(spec, defaults(), Duration::from_secs(30 * 60));
+            assert_eq!(result.unwrap_err().message, message);
+        }
+    }
+
+    #[test]
     fn omitted_fields_use_the_configured_defaults_and_explicit_fields_win() {
         let configured = FunctionDefaults {
             timeout_ms: 4321,
@@ -455,11 +573,15 @@ mod tests {
 
         let omitted: FunctionSpec = serde_json::from_value(json!({
             "name": "omitted",
-            "image": "unused",
-            "executionMode": "LOCAL"
+            "image": "unused"
         }))
         .expect("spec JSON");
         let resolved = resolve(omitted.clone(), configured, lifetime).expect("valid spec");
+        assert_eq!(resolved.name, "omitted");
+        assert_eq!(resolved.execution_mode, ExecutionMode::Deployment);
+        assert!(resolved.runtime_mode.is_none());
+        assert!(resolved.env.is_empty());
+        assert!(resolved.command.is_empty());
         assert_eq!(resolved.timeout_ms, 4321);
         assert_eq!(resolved.concurrency, 6);
         assert_eq!(resolved.queue_size, 12);

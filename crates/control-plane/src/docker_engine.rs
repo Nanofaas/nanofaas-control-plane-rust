@@ -348,6 +348,74 @@ impl DockerEngineClient {
         format!("{}{suffix}", self.api_prefix)
     }
 
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
+    pub(crate) async fn image_inventory(
+        &self,
+        timeout: Duration,
+        max_entries: usize,
+    ) -> Result<
+        Vec<crate::deployment_result::NodeImage>,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        use crate::deployment_result::{
+            DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError, NodeImage,
+        };
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct ImageSummary {
+            id: Option<String>,
+            repo_tags: Option<Vec<String>>,
+            repo_digests: Option<Vec<String>>,
+        }
+
+        if timeout.is_zero() {
+            return Err(ImageInventoryError::Timeout);
+        }
+        let path = self.operation_path("/images/json?all=1");
+        let (status, body) = tokio::time::timeout(
+            timeout,
+            self.send(
+                reqwest::Method::GET,
+                &path,
+                None,
+                DOCKER_IMAGE_INVENTORY_BYTES,
+            ),
+        )
+        .await
+        .map_err(|_| ImageInventoryError::Timeout)?
+        .map_err(|error| match error {
+            DockerEngineError::ResponseTooLarge => ImageInventoryError::LimitExceeded,
+            DockerEngineError::Transport(error) if error.is_timeout() => {
+                ImageInventoryError::Timeout
+            }
+            _ => ImageInventoryError::Backend,
+        })?;
+        if !status.is_success() {
+            return Err(ImageInventoryError::Backend);
+        }
+        let images: Vec<ImageSummary> =
+            serde_json::from_slice(&body).map_err(|_| ImageInventoryError::Backend)?;
+        if images.len() > max_entries {
+            return Err(ImageInventoryError::LimitExceeded);
+        }
+        images
+            .into_iter()
+            .map(|image| {
+                let references = image
+                    .repo_tags
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|tag| tag != "<none>:<none>")
+                    .collect();
+                let digest = image
+                    .repo_digests
+                    .and_then(|values| values.into_iter().next());
+                NodeImage::local(references, digest, image.id)
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) async fn ping(&self) -> Result<(), DockerEngineError> {
         let (status, body) = self
@@ -601,7 +669,9 @@ impl DockerEngineClient {
         let status = response.status();
         if status != 200 {
             let body = read_bounded(response, MAX_RESPONSE_BYTES).await?;
-            return Err(status_error(status, body));
+            return Err(DockerEngineError::PullFailed(
+                status_error(status, body).to_string(),
+            ));
         }
         consume_pull_progress(response).await
     }

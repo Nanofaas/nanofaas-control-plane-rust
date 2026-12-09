@@ -262,6 +262,13 @@ lifecycle, failure detection and gossip scheduling.
 With the pinned sources, jars and classes compiled as above, leave
 `TRACE_MEMBERSHIP` unset for the build and run the test in a loopback-only
 namespace. The directory containing JDK 25's `java` must be on `PATH`.
+The probe reserves stdout for its protocol events. If the classpath uses
+the Gradle runtime and includes Logback, put this setting in the first
+temporary class directory before starting the probes.
+
+```sh
+printf '%s\n' '<configuration><root level="OFF"/></configuration>' > "$scratch/classes/logback.xml"
+```
 
 ```sh
 export NANOFAAS_JAVA_MEMBERSHIP_PROBE_CLASSPATH="$scratch/classes:$JARS/*"

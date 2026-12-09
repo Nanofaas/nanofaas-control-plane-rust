@@ -90,6 +90,36 @@ accepts an optional root path and
 individual rules through the library API. Exit status is `1` for violations,
 fatal extraction or rule-selection conditions, or a failed project load.
 
+## Dichiarazioni HTTP e OpenAPI
+
+Il test `openapi_route_declarations` usa il parser sintattico Rust già disponibile
+negli strumenti di architettura. Scorre i file Rust direttamente in
+`crates/control-plane/src` e confronta le chiamate `.route(path, methods)`
+riconoscibili con l'unione dei frammenti versionati in `src/openapi`.
+Accetta path letterali e costanti stringa dello stesso file, legge le catene
+esplicite dei verbi e confronta la struttura degli URL ignorando solo il nome
+dei parametri. Le esclusioni riguardano il prefisso interno, il documento
+OpenAPI stesso e le route Actuator del listener di management.
+
+La scansione include le dichiarazioni sorgente dei moduli opzionali ed esclude
+i moduli marcati direttamente con `#[cfg(test)]`. I test dei profili compilati
+verificano quali route sono attive e cosa restituisce il documento composto.
+La scansione lascia fuori le espansioni di macro, il codice generato, i file
+fuori dalla cartella indicata e le registrazioni tramite API diverse da
+`.route`. Non risolve la composizione di router o il dispatch dentro gli
+handler. I due suffissi `:invoke` e `:enqueue` sono l'unica corrispondenza
+esplicita per il POST condiviso e hanno prove HTTP dedicate.
+
+La fixture negativa controlla una route senza voce OpenAPI, un verbo aggiunto
+a una route documentata e due dichiarazioni presenti in forme che il test
+non può risolvere.
+
+```sh
+cargo test --manifest-path tools/architecture/Cargo.toml --locked --offline --test openapi_route_declarations
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
+  --features build-metadata,runtime-config --test openapi_routes
+```
+
 ## Diagnostics policy
 
 The checker fails on:

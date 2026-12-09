@@ -20,6 +20,13 @@ pub(crate) enum Mode {
     Normal,
     /// Withhold each response until the watch value becomes true.
     Hold(watch::Receiver<bool>),
+    /// Return a chunked HTTP 500 for /error, gating the last chunk.
+    ChunkedError(watch::Receiver<bool>),
+    /// Drain the request and optionally write a response head, but no body.
+    StallResponse {
+        status: Option<u16>,
+        stalled: watch::Sender<bool>,
+    },
     /// Answer once, then close the connection.
     CloseAfterResponse,
     /// Answer once, then close when the signal becomes true.
@@ -30,12 +37,18 @@ pub(crate) enum Mode {
     HoldNoResponse,
 }
 
+#[derive(Default)]
+struct PeerDisconnects {
+    eofs: AtomicUsize,
+    resets: AtomicUsize,
+}
+
 pub(crate) struct Fixture {
     pub addr: SocketAddr,
     accepts: Arc<AtomicUsize>,
     paths: Arc<Mutex<Vec<String>>>,
     connection_paths: Arc<Mutex<Vec<Vec<String>>>>,
-    eofs: Arc<AtomicUsize>,
+    disconnects: Arc<PeerDisconnects>,
     closes: Arc<AtomicUsize>,
     shutdown: Option<oneshot::Sender<()>>,
     handle: Option<JoinHandle<()>>,
@@ -52,14 +65,14 @@ impl Fixture {
         let accepts = Arc::new(AtomicUsize::new(0));
         let paths = Arc::new(Mutex::new(Vec::new()));
         let connection_paths = Arc::new(Mutex::new(Vec::new()));
-        let eofs = Arc::new(AtomicUsize::new(0));
+        let disconnects = Arc::new(PeerDisconnects::default());
         let closes = Arc::new(AtomicUsize::new(0));
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
         let task_accepts = Arc::clone(&accepts);
         let task_paths = Arc::clone(&paths);
         let task_connection_paths = Arc::clone(&connection_paths);
-        let task_eofs = Arc::clone(&eofs);
+        let task_disconnects = Arc::clone(&disconnects);
         let task_closes = Arc::clone(&closes);
         let handle = tokio::spawn(async move {
             let mut connections = JoinSet::new();
@@ -79,7 +92,7 @@ impl Fixture {
                             all.push(Vec::new());
                             all.len() - 1
                         };
-                        let eofs = Arc::clone(&task_eofs);
+                        let disconnects = Arc::clone(&task_disconnects);
                         let closes = Arc::clone(&task_closes);
                         connections.spawn(async move {
                             let _ = handle_connection(
@@ -88,7 +101,7 @@ impl Fixture {
                                 paths,
                                 connection_paths,
                                 connection_id,
-                                eofs,
+                                disconnects,
                                 closes,
                             )
                             .await;
@@ -105,7 +118,7 @@ impl Fixture {
             accepts,
             paths,
             connection_paths,
-            eofs,
+            disconnects,
             closes,
             shutdown: Some(shutdown_tx),
             handle: Some(handle),
@@ -121,7 +134,11 @@ impl Fixture {
     }
 
     pub fn eofs(&self) -> usize {
-        self.eofs.load(Ordering::SeqCst)
+        self.disconnects.eofs.load(Ordering::SeqCst)
+    }
+
+    pub fn peer_disconnects(&self) -> usize {
+        self.eofs() + self.disconnects.resets.load(Ordering::SeqCst)
     }
 
     pub fn closes(&self) -> usize {
@@ -169,14 +186,22 @@ async fn handle_connection(
     paths: Arc<Mutex<Vec<String>>>,
     connection_paths: Arc<Mutex<Vec<Vec<String>>>>,
     connection_id: usize,
-    eofs: Arc<AtomicUsize>,
+    disconnects: Arc<PeerDisconnects>,
     closes: Arc<AtomicUsize>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     loop {
-        let Some((path, content_length)) = read_request(&mut reader).await? else {
-            eofs.fetch_add(1, Ordering::SeqCst);
-            return Ok(());
+        let (path, content_length) = match read_request(&mut reader).await {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                disconnects.eofs.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                disconnects.resets.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
         };
         paths
             .lock()
@@ -187,7 +212,7 @@ async fn handle_connection(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get_mut(connection_id)
         {
-            connection.push(path);
+            connection.push(path.clone());
         }
 
         match mode {
@@ -203,6 +228,42 @@ async fn handle_connection(
                     }
                 }
                 write_ok(&mut reader).await?;
+            }
+            Mode::ChunkedError(ref mut release) => {
+                read_body(&mut reader, content_length).await?;
+                if path == "/error" {
+                    let stream = reader.get_mut();
+                    let chunk = [b'x'; 8192];
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 500 Error\r\nTransfer-Encoding: chunked\r\n\r\n2000\r\n",
+                        )
+                        .await?;
+                    stream.write_all(&chunk).await?;
+                    stream.write_all(b"\r\n").await?;
+                    if release.wait_for(|done| *done).await.is_err() {
+                        return Ok(());
+                    }
+                    stream.write_all(b"2000\r\n").await?;
+                    stream.write_all(&chunk).await?;
+                    stream.write_all(b"\r\n0\r\n\r\n").await?;
+                } else {
+                    write_ok(&mut reader).await?;
+                }
+            }
+            Mode::StallResponse {
+                status,
+                ref stalled,
+            } => {
+                read_body(&mut reader, content_length).await?;
+                if let Some(status) = status {
+                    let head = format!(
+                        "HTTP/1.1 {status} Stalled\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+                    );
+                    reader.get_mut().write_all(head.as_bytes()).await?;
+                }
+                stalled.send_replace(true);
+                // The next read observes the client closing this incomplete exchange.
             }
             Mode::CloseAfterResponse => {
                 read_body(&mut reader, content_length).await?;
@@ -232,7 +293,7 @@ async fn handle_connection(
                 loop {
                     match reader.read(&mut buf).await {
                         Ok(0) => {
-                            eofs.fetch_add(1, Ordering::SeqCst);
+                            disconnects.eofs.fetch_add(1, Ordering::SeqCst);
                             return Ok(());
                         }
                         Ok(_) => {}

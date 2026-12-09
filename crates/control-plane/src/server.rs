@@ -66,6 +66,8 @@ pub async fn serve_with_shutdown(
         Some(runtime) => application.merge(runtime.admin_routes()),
         None => application,
     };
+    let application =
+        application.method_not_allowed_fallback(crate::api::router_method_not_allowed);
     let api = run_server(api_listener, application, api_permits, shutdown_rx.clone());
     let management = run_server(
         management_listener,

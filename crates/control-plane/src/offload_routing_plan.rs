@@ -268,3 +268,51 @@ impl RoutingPlan {
         (self.local.start..self.local.end).contains(&now)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_accepts_nearest_quantum_rounding_and_rejects_excess_rate() {
+        let mut plan = RoutingPlan {
+            local: RoundEnvelope {
+                sender: "a".into(),
+                incarnation: "run".into(),
+                target: String::new(),
+                round: 0,
+                message: String::new(),
+                epoch: 1,
+                start: 0,
+                end: 60,
+                revision: 1,
+            },
+            quantum: 0.05,
+            functions: BTreeMap::from([(
+                "f".into(),
+                FunctionPlan {
+                    version: "v".into(),
+                    generation: 3,
+                    ready_replicas: 1,
+                    local_rate: 0.25,
+                    cloud_rate: 0.0,
+                    forecast_rate: 0.24,
+                    memory_mib: 1,
+                    demand_seconds: 1.0,
+                    utilization: 1.0,
+                    inbound: Vec::new(),
+                    outbound: Vec::new(),
+                },
+            )]),
+        };
+        assert_eq!(plan.recalculate(), Ok(()));
+        assert_eq!(plan.functions["f"].local_rate, 0.25);
+        assert_eq!(plan.functions["f"].cloud_rate, 0.0);
+
+        plan.functions.get_mut("f").unwrap().local_rate = 0.27;
+        assert_eq!(
+            plan.recalculate(),
+            Err(RoutingError::Infeasible("f".into()))
+        );
+    }
+}

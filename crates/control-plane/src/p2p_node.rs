@@ -92,6 +92,10 @@ mod tests {
 
         assert!(!node.record_pong(&stale, elapsed, &reply, fallback));
         assert!(!node.record_pong(&current, elapsed, &reply[..31], fallback));
+        for coordinate in [[f64::NAN, 0.0, 0.0], [1e300; 3]] {
+            let invalid = p2p_latency::encode(coordinate, 0.5);
+            assert!(!node.record_pong(&current, elapsed, &invalid, fallback));
+        }
         assert_eq!(fallback_calls.get(), 0);
         assert_eq!(node.peers.snapshot()[0].rtt_ms, None);
         assert_eq!(
@@ -106,6 +110,31 @@ mod tests {
             p2p_latency::decode(&node.ping_payload()),
             Some(([5.0, 0.0, 0.0], 1.0))
         );
+    }
+
+    #[test]
+    fn p2p_node_repeated_timeouts_replace_a_fast_median_without_moving_coordinates() {
+        let mut node = node();
+        let target = node.peers.ping_target("peer").unwrap();
+        let reply = p2p_latency::encode([3.0, 2.0, 1.0], 0.25);
+        for _ in 0..9 {
+            assert!(node.record_pong(
+                &target,
+                Duration::from_millis(20),
+                &reply,
+                || unreachable!()
+            ));
+        }
+        let local = node.ping_payload();
+        for _ in 0..4 {
+            assert!(node.record_timeout(&target, Duration::from_secs(1)));
+        }
+        assert_eq!(node.peers.snapshot()[0].rtt_ms, Some(20.0));
+        assert!(node.peers.snapshot()[0].decision.active());
+        assert!(node.record_timeout(&target, Duration::from_secs(1)));
+        assert_eq!(node.peers.snapshot()[0].rtt_ms, Some(1000.0));
+        assert!(!node.peers.snapshot()[0].decision.active());
+        assert_eq!(node.ping_payload(), local);
     }
 
     #[test]

@@ -233,6 +233,57 @@ mod tests {
     }
 
     #[test]
+    fn p2p_sharing_switches_are_independent_atomic_and_resettable() {
+        let (_, base) = settings().effective();
+        let mut settings = settings();
+        for mask in 0..8 {
+            let expected = Sharing {
+                functions: mask & 1 != 0,
+                images: mask & 2 != 0,
+                resources: mask & 4 != 0,
+            };
+            let changes = Map::from_iter([
+                ("shareFunctions".into(), json!(expected.functions)),
+                ("shareImages".into(), json!(expected.images)),
+                ("shareResources".into(), json!(expected.resources)),
+            ]);
+            settings.patch(&changes).unwrap();
+            assert_eq!(settings.effective().1, expected);
+        }
+        let saved = settings.overrides();
+        assert_eq!(
+            settings.patch(&patch(r#"{"shareFunctions":false,"shareImages":"yes"}"#)),
+            Err(SettingsError::Sharing("shareImages"))
+        );
+        assert_eq!(settings.overrides(), saved);
+        settings.clear_overrides();
+        assert_eq!(settings.effective().1, base);
+    }
+
+    #[test]
+    fn p2p_base_and_patch_validate_neighbor_limits() {
+        for (neighbors, latency, error) in [
+            (
+                Some(i32::MAX as usize + 1),
+                None,
+                SettingsError::MaxNeighbors,
+            ),
+            (None, Some(0.0), SettingsError::MaxLatency),
+        ] {
+            let base = NeighborSettings {
+                max_neighbors: neighbors,
+                max_latency_ms: latency,
+            };
+            assert!(
+                matches!(P2pSettings::new(base, Sharing::default()), Err(actual) if actual == error)
+            );
+        }
+        let mut settings = settings();
+        settings.patch(&patch(r#"{"maxNeighbors":0}"#)).unwrap();
+        assert_eq!(settings.effective().0.max_neighbors, Some(0));
+    }
+
+    #[test]
     fn p2p_overrides_keep_nulls_explicit_and_restore_base() {
         let mut settings = settings();
         settings.patch(&patch(
@@ -279,6 +330,7 @@ mod tests {
                 SettingsError::MaxNeighbors,
             ),
             (r#"{"maxNeighbors":3.5}"#, SettingsError::MaxNeighbors),
+            (r#"{"maxNeighbors":-1}"#, SettingsError::MaxNeighbors),
             (
                 r#"{"maxNeighbors":3,"shareResources":null}"#,
                 SettingsError::Sharing("shareResources"),

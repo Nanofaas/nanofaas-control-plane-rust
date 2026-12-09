@@ -210,6 +210,7 @@ impl Harness {
     ) -> Result<(), PendingEntry<Arc<Payload>>> {
         self.engine
             .enqueue(PendingEntry::new(ticket, self.payload()), 10_000)
+            .map(drop)
     }
 
     fn worker(&self) -> SchedulerWorker<Payload> {

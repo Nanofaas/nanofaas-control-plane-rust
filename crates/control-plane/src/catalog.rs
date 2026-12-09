@@ -937,6 +937,8 @@ mod tests {
         assert_eq!(loaded[1], external_entry("zulu", "http://z/invoke"));
 
         let first = fs::read(&path).unwrap();
+        let document: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        assert_eq!(document["schemaVersion"], 1);
         catalog.save(&loaded, limits(8, 16 * 1024)).unwrap();
         let second = fs::read(&path).unwrap();
         assert_eq!(first, second);
@@ -1082,6 +1084,38 @@ mod tests {
     }
 
     #[test]
+    fn invalid_function_on_save_preserves_the_previous_catalog() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        let catalog = Catalog::new(&path);
+        let limits = limits(8, 4096);
+        let original = [external_entry("kept", "http://kept/invoke")];
+        catalog.save(&original, limits).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let invalid = external_entry("", "http://invalid/invoke");
+        assert!(matches!(
+            catalog.save(&[invalid], limits),
+            Err(CatalogSaveError::Rejected(CatalogRejection::InvalidFunction { name, .. }))
+                if name.is_empty()
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(catalog.load(limits).unwrap(), original);
+    }
+
+    #[test]
+    fn unreadable_catalog_path_is_an_io_failure() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            Catalog::new(&path).load(limits(8, 4096)),
+            Err(CatalogLoadError::Io(_))
+        ));
+        assert!(path.is_dir());
+    }
+
+    #[test]
     fn malformed_null_or_missing_required_data_fails_without_changing_the_file() {
         let dir = TestDir::new();
         let path = dir.join("functions.json");
@@ -1105,6 +1139,7 @@ mod tests {
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"a","image":"x","resources":{"requests":{"cpu":-1}}}}]}"#,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"a","image":"x","resources":{"requests":{"cpu":2},"limits":{"cpu":1}}}}]}"#,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"a","image":"x","resources":{"limits":{"cpu":0.0001}}}}]}"#,
+            r#"{"schemaVersion":1,"functions":[{"spec":{"name":"unknown","image":"example:latest","resources":{"requests":{"cpu":0.05,"memoryMiB":128},"limit":{}}}}]}"#,
             r#"{"schemaVersion":1,"functions":[],"bogus":true}"#,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"a","image":"x"},"bogus":1}]}"#,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"a","image":"x"},"deploymentMetadata":{"bogus":1}}]}"#,
@@ -1519,6 +1554,8 @@ mod tests {
         let encoded = fs::read_to_string(&path).unwrap();
         assert!(encoded.contains("0.050"));
         assert!(!encoded.contains("requestWithinLimit"));
+        let restarted = Catalog::new(&path).load(limits(8, 4096)).unwrap();
+        assert_eq!(restarted, loaded);
     }
 
     #[test]

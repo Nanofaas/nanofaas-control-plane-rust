@@ -7,6 +7,8 @@
 
 mod common;
 
+#[cfg(unix)]
+use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
 use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, request};
 use nanofaas_control_plane::Config;
 use serde_json::{Value, json};
@@ -84,6 +86,79 @@ fn execution_id(response: &HttpResponse) -> String {
         .as_str()
         .expect("executionId must be a string")
         .to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_dispatch_logs_use_the_current_invocation_context() {
+    let service = "edge-test\u{2028}second";
+    let (api, management) = free_addr_pair();
+    let mut server = ServerProcess::spawn(
+        &volatile_args(api, management),
+        &[
+            ("NANOFAAS_LOG_FORMAT", "json"),
+            ("NANOFAAS_LOG_LEVEL", "DEBUG"),
+            ("NANOFAAS_LOG_SERVICE", service),
+        ],
+    );
+    wait_until_ready(management).await;
+    let registration = request(
+        api,
+        "POST",
+        "/v1/functions",
+        &json_headers(),
+        br#"{"name":"identity","image":"img:latest","executionMode":"LOCAL","maxRetries":0}"#,
+    )
+    .await;
+    assert_eq!(registration.status, 201);
+
+    let mut headers = json_headers();
+    headers.push(("X-Trace-Id".to_string(), "trace-first".to_string()));
+    let input = br#"{"input":{"private":"must not appear in logs"}}"#;
+    let first = request(
+        api,
+        "POST",
+        "/v1/functions/identity:invoke",
+        &headers,
+        input,
+    )
+    .await;
+    let second = request(
+        api,
+        "POST",
+        "/v1/functions/identity:invoke",
+        &json_headers(),
+        input,
+    )
+    .await;
+    assert_eq!((first.status, second.status), (200, 200));
+    let (first_id, second_id) = (execution_id(&first), execution_id(&second));
+    assert_ne!(first_id, second_id);
+
+    server.sigterm();
+    let output = server.wait(Duration::from_secs(5)).await;
+    assert!(output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(!stdout.contains("must not appear in logs"));
+    assert!(!stdout.contains('\u{2028}'));
+    let events: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per log line"))
+        .collect();
+    assert_eq!(events.len(), 2, "{stdout}");
+    for (event, expected_id) in events.iter().zip([first_id, second_id]) {
+        assert_eq!(event["schemaVersion"], 1);
+        assert_eq!(event["service"], service);
+        assert_eq!(event["level"], "DEBUG");
+        assert_eq!(event["event"], "dispatch-local");
+        assert_eq!(event["message"], "dispatch-local");
+        assert_eq!(event["executionId"], expected_id);
+        assert_eq!(event["functionName"], "identity");
+        assert_eq!(event["attempt"], 1);
+        assert!(event["timestamp"].as_str().unwrap().ends_with('Z'));
+    }
+    assert_eq!(events[0]["traceId"], "trace-first");
+    assert!(events[1].get("traceId").is_none());
 }
 
 #[tokio::test]
@@ -225,6 +300,51 @@ async fn local_keyed_replay_keeps_one_outcome_and_original_output() {
     assert_eq!(status["coldStart"], false);
     assert_eq!(status["initDurationMs"], Value::Null);
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn readable_raw_outcomes_are_bounded_by_bytes_for_deep_and_wide_json() {
+    let server = TestServer::start(Config {
+        outcome_bytes: 4096,
+        ..in_memory_config()
+    })
+    .await;
+    assert_eq!(register_local(&server, "identity").await.status, 201);
+
+    let small = json!([[[[[["fits"]]]]]]);
+    let small_body = serde_json::to_vec(&json!({"input": small})).unwrap();
+    let first = invoke(&server, "identity", Some("small"), &small_body).await;
+    assert_eq!(first.status, 200);
+    let small_id = execution_id(&first);
+    let baseline = server.state.invocation_snapshot();
+    assert_eq!(baseline.outcomes, 1);
+    assert!(baseline.outcome_bytes >= small.to_string().len());
+
+    let large = "x".repeat(8192);
+    let deep = json!([[[[[[large]]]]]]);
+    let mut wide = vec![Value::Null; 256];
+    wide.push(json!(large));
+    for (key, payload) in [("deep", deep), ("wide", Value::Array(wide))] {
+        let body = serde_json::to_vec(&json!({"input": payload})).unwrap();
+        let first = invoke(&server, "identity", Some(key), &body).await;
+        assert_eq!(first.status, 200, "{}", first.text());
+        assert_eq!(first.json()["output"], payload);
+        let id = execution_id(&first);
+        assert_eq!(get_status(&server, &id).await.status, 404);
+        let replay = invoke(&server, "identity", Some(key), br#"{"input":0}"#).await;
+        assert_eq!(replay.status, 410, "{}", replay.text());
+        assert_eq!(replay.header("x-execution-id"), Some(id.as_str()));
+        assert_eq!(
+            server.state.invocation_snapshot().outcome_bytes,
+            baseline.outcome_bytes
+        );
+    }
+
+    let status = get_status(&server, &small_id).await;
+    assert_eq!(status.status, 200);
+    assert_eq!(status.json()["output"], small);
+    assert_eq!(server.state.invocation_snapshot().outcomes, 1);
     server.shutdown().await;
 }
 
@@ -400,15 +520,24 @@ async fn local_validation_and_quota_admission_are_not_bypassed() {
 
 #[tokio::test]
 async fn repeated_local_invocations_return_every_ownership_slot_to_zero() {
-    let server = TestServer::start(in_memory_config()).await;
+    let server = TestServer::start(Config {
+        rate_max_per_second: 100_000,
+        ..in_memory_config()
+    })
+    .await;
     assert_eq!(register_local(&server, "identity").await.status, 201);
 
-    for value in 0..40 {
+    for _ in 0..100 {
+        let response = invoke(&server, "identity", None, br#"{"input":"warmup"}"#).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+    }
+    for value in 0..1_000 {
         let body = format!(r#"{{"input":{{"n":{value}}}}}"#);
         let response = invoke(&server, "identity", None, body.as_bytes()).await;
         assert_eq!(response.status, 200, "{}", response.text());
         assert_eq!(response.json()["output"]["n"], value);
     }
+    assert_eq!(server.state.invocation_snapshot().idempotency_keys_held, 0);
     for key in 0..20 {
         let body = format!(r#"{{"input":{{"n":{key}}}}}"#);
         let response = invoke(

@@ -109,6 +109,7 @@ async fn exact_key_capacity_serves_replays_at_saturation() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
         max_keys: 1,
+        ingress_body_bytes: 256,
         ..Config::default()
     })
     .await;
@@ -125,6 +126,12 @@ async fn exact_key_capacity_serves_replays_at_saturation() {
         refused.body.is_empty(),
         "the key budget refusal has no body"
     );
+    assert_eq!(upstream.request_count(), 1);
+
+    let oversized = format!(r#"{{"input":"{}"}}"#, "x".repeat(256));
+    let refused = invoke(&server, "fn", Some("k1"), &oversized, None).await;
+    assert_eq!(refused.status, 413, "{}", refused.text());
+    assert!(refused.body.is_empty());
     assert_eq!(upstream.request_count(), 1);
 
     let replay = invoke(&server, "fn", Some("k1"), r#"{"input":999}"#, None).await;
@@ -223,7 +230,7 @@ async fn waiter_quota_failure_abandons_the_claim() {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        max_keys: 1,
+        max_keys: 2,
         waiters_global: 1,
         waiters_per_function: 1,
         ..Config::default()
@@ -232,10 +239,9 @@ async fn waiter_quota_failure_abandons_the_claim() {
     register(&server, &upstream, "fn", 5000, 0).await;
     let address = server.api_addr;
 
-    let first =
-        tokio::spawn(
-            async move { invoke_at(address, "fn", None, r#"{"input":0}"#, Some(5000)).await },
-        );
+    let first = tokio::spawn(async move {
+        invoke_at(address, "fn", Some("shared"), r#"{"input":0}"#, Some(5000)).await
+    });
     assert!(upstream.wait_for_requests(1, Duration::from_secs(2)).await);
     assert!(
         wait_for_snapshot(
@@ -246,18 +252,33 @@ async fn waiter_quota_failure_abandons_the_claim() {
         .await
     );
 
-    let refused = invoke(&server, "fn", Some("k"), r#"{"input":1}"#, None).await;
-    assert_eq!(refused.status, 429, "{}", refused.text());
-    assert_eq!(refused.json()["resource"], "waiter");
-    assert_eq!(upstream.request_count(), 1);
-    assert_eq!(
-        server.state.invocation_snapshot().idempotency_keys_held,
-        0,
-        "a waiter-quota failure must abandon the fresh claim"
-    );
+    let before = server.state.invocation_snapshot();
+    assert_eq!(before.executions_global, 1);
+    assert_eq!(before.idempotency_keys_held, 1);
+    assert!(before.input_bytes_global > 0);
+    for key in ["shared", "k"] {
+        let refused = invoke(&server, "fn", Some(key), r#"{"input":1}"#, None).await;
+        assert_eq!(refused.status, 429, "{}", refused.text());
+        assert_eq!(refused.header("Retry-After"), Some("1"));
+        let error = refused.json();
+        assert_eq!(error["resource"], "waiter");
+        assert_eq!(error["error"], "INVOCATION_QUOTA_EXCEEDED");
+        assert_eq!(error["message"], "Invocation waiter quota exhausted");
+        assert_eq!(server.state.invocation_snapshot(), before, "key {key}");
+        assert_eq!(upstream.request_count(), 1);
+    }
 
     release.send(true).unwrap();
-    assert_eq!(first.await.unwrap().status, 200);
+    let first = first.await.unwrap();
+    assert_eq!(first.status, 200);
+    let replay = invoke(&server, "fn", Some("shared"), r#"{"input":2}"#, None).await;
+    assert_eq!(replay.status, 200);
+    assert_eq!(
+        replay.header("X-Execution-Id"),
+        first.header("X-Execution-Id")
+    );
+    assert_eq!(replay.json(), first.json());
+    assert_eq!(upstream.request_count(), 1);
     let accepted = invoke(&server, "fn", Some("k"), r#"{"input":1}"#, None).await;
     assert_eq!(accepted.status, 200, "{}", accepted.text());
     assert_eq!(upstream.request_count(), 2);
@@ -368,6 +389,73 @@ async fn caller_timeout_only_drops_its_waiter_and_the_keyed_replay_survives() {
     upstream.shutdown().await;
 }
 
+#[tokio::test]
+async fn backend_error_reaches_the_long_waiter_and_replay_after_a_short_timeout() {
+    let (release, gate) = watch::channel(false);
+    let upstream = FakeUpstream::start(FakeUpstreamConfig {
+        release: Some(gate),
+        status: 503,
+        headers: vec![("Retry-After".into(), "2".into())],
+        body: b"backend unavailable".to_vec(),
+        ..FakeUpstreamConfig::default()
+    })
+    .await;
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    })
+    .await;
+    register(&server, &upstream, "fn", 5000, 0).await;
+    let key = Some("shared-failure");
+    let addr = server.api_addr;
+    let owner =
+        tokio::spawn(
+            async move { invoke_at(addr, "fn", key, r#"{"input":"long"}"#, Some(5000)).await },
+        );
+    let bound = Duration::from_secs(2);
+    assert!(upstream.wait_for_requests(1, bound).await);
+    let id = upstream.requests()[0]
+        .header("x-execution-id")
+        .unwrap()
+        .to_owned();
+
+    let short = invoke(&server, "fn", key, r#"{"input":"short"}"#, Some(50)).await;
+    assert_eq!(short.status, 408, "{}", short.text());
+    assert_eq!(short.header("x-execution-id"), Some(id.as_str()));
+    assert_eq!(short.json()["executionId"], id);
+    assert_eq!(short.json()["status"], "timeout");
+    assert!(short.json().get("waiterTimedOut").is_none());
+    assert!(short.header("x-nanofaas-function-status").is_none());
+    assert!(!owner.is_finished());
+    assert_eq!(server.state.invocation_snapshot().waiters_global, 1);
+    assert_eq!(upstream.request_count(), 1);
+
+    release.send(true).unwrap();
+    let result = tokio::time::timeout(bound, owner).await.unwrap().unwrap();
+    assert_eq!(result.status, 503, "{}", result.text());
+    assert_eq!(result.json()["executionId"], id);
+    assert_eq!(result.json()["status"], "error");
+    assert_eq!(result.json()["error"]["code"], "EXTERNAL_ERROR");
+    assert_eq!(result.header("Retry-After"), Some("2"));
+    let replay = invoke(&server, "fn", key, r#"{"input":"replay"}"#, None).await;
+    assert_eq!(replay.status, result.status);
+    assert_eq!(replay.header("Retry-After"), result.header("Retry-After"));
+    assert_eq!(replay.json(), result.json());
+    assert_eq!(upstream.request_count(), 1);
+    assert!(
+        wait_for_snapshot(
+            &server,
+            |snapshot| {
+                snapshot.live == 0 && snapshot.waiters_global == 0 && snapshot.input_references == 0
+            },
+            bound
+        )
+        .await
+    );
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keyed_callback_retains_full_answer_and_archives_zero_status_as_null() {
     let (release, gate) = watch::channel(false);
@@ -442,6 +530,7 @@ async fn keyed_callback_retains_full_answer_and_archives_zero_status_as_null() {
 
 #[tokio::test]
 async fn keyed_retry_replay_does_not_dispatch_a_third_attempt() {
+    let compact_ttl = Duration::from_millis(10);
     let upstream = FakeUpstream::start(FakeUpstreamConfig {
         status: 503,
         body: b"busy".to_vec(),
@@ -452,6 +541,7 @@ async fn keyed_retry_replay_does_not_dispatch_a_third_attempt() {
         experimental_in_memory: true,
         retry_initial_backoff: Duration::from_millis(1),
         retry_max_backoff: Duration::from_millis(1),
+        sync_outcome_ttl: compact_ttl,
         ..Config::default()
     })
     .await;
@@ -467,6 +557,7 @@ async fn keyed_retry_replay_does_not_dispatch_a_third_attempt() {
         "initial attempt plus one retry"
     );
 
+    tokio::time::sleep(compact_ttl * 2).await;
     let replay = invoke(&server, "fn", Some("k"), r#"{"input":2}"#, None).await;
     assert_eq!(replay.status, 503, "{}", replay.text());
     assert_eq!(replay.json()["executionId"], id);

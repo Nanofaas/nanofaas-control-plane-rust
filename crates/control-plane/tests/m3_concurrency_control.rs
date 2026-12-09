@@ -9,7 +9,7 @@ mod common;
 use common::retry_default;
 use common::{FakeUpstream, FakeUpstreamConfig, TestServer, direct_default, request};
 use nanofaas_control_plane::Config;
-use nanofaas_control_plane::config::MetricsProfile;
+use nanofaas_control_plane::config::{AdmissionProfile, MetricsProfile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -157,6 +157,7 @@ async fn advanced_metrics_cover_all_five_modes_and_are_lazy() {
 
     for (name, control) in [
         ("fixed", fixed_control()),
+        ("implicit-fixed", json!({})),
         ("static", static_control()),
         ("adaptive", adaptive_control()),
         ("budgeted", budgeted_control()),
@@ -184,24 +185,32 @@ async fn advanced_metrics_cover_all_five_modes_and_are_lazy() {
     wait_for_metrics(
         &server,
         |metrics| {
-            ["fixed", "static", "adaptive", "budgeted", "sojourn"]
-                .iter()
-                .all(|name| {
-                    metric(
-                        metrics,
-                        "function_target_inflight_per_pod",
-                        &[("function", name)],
-                    )
-                    .is_some()
-                })
+            [
+                "fixed",
+                "implicit-fixed",
+                "static",
+                "adaptive",
+                "budgeted",
+                "sojourn",
+            ]
+            .iter()
+            .all(|name| {
+                metric(
+                    metrics,
+                    "function_target_inflight_per_pod",
+                    &[("function", name)],
+                )
+                .is_some()
+            })
         },
-        "all five controller decisions",
+        "all controller decisions, including the omitted mode",
     )
     .await;
 
     let metrics = samples(&metrics_text(&server).await);
     let expected = [
         ("fixed", "FIXED", 0.0),
+        ("implicit-fixed", "FIXED", 0.0),
         ("static", "STATIC_PER_POD", 3.0),
         ("adaptive", "ADAPTIVE_PER_POD", 2.0),
         ("budgeted", "BUDGETED", 1.0),
@@ -235,6 +244,14 @@ async fn advanced_metrics_cover_all_five_modes_and_are_lazy() {
             );
         }
     }
+    assert_eq!(
+        metric(
+            &metrics,
+            "function_effective_concurrency",
+            &[("function", "implicit-fixed")],
+        ),
+        Some(8.0)
+    );
 
     server.shutdown().await;
 }
@@ -267,6 +284,150 @@ async fn basic_profile_never_exports_controller_decision_gauges() {
     assert!(!text.contains("function_target_inflight_per_pod"));
     assert!(!text.contains("function_concurrency_controller_mode"));
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn raising_the_configured_ceiling_dispatches_already_queued_work() {
+    let profiles = [
+        #[cfg(feature = "async-queue")]
+        AdmissionProfile::FunctionQueue,
+        #[cfg(feature = "sync-queue")]
+        AdmissionProfile::SyncQueue,
+    ];
+    for profile in profiles {
+        let (release, gate) = tokio::sync::watch::channel(false);
+        let upstream = FakeUpstream::start(FakeUpstreamConfig {
+            release: Some(gate),
+            body: b"1".to_vec(),
+            ..FakeUpstreamConfig::default()
+        })
+        .await;
+        let server = TestServer::start(Config {
+            experimental_in_memory: true,
+            metrics_profile: MetricsProfile::Advanced,
+            concurrency_control_poll_interval_ms: 10,
+            admission_profile: profile,
+            #[cfg(feature = "sync-queue")]
+            sync_queue: nanofaas_control_plane::config::SyncQueueConfig {
+                admission_enabled: false,
+                max_queue_wait_nanos: 4_000_000_000,
+                ..Default::default()
+            },
+            ..Config::default()
+        })
+        .await;
+        assert_eq!(
+            register_control(
+                &server,
+                "capped",
+                "EXTERNAL",
+                Some(&upstream.url()),
+                2,
+                8,
+                json!({"mode": "STATIC_PER_POD", "targetInFlightPerPod": 4}),
+            )
+            .await
+            .status,
+            201
+        );
+        let decision_is = |metrics: &BTreeMap<String, f64>, effective| {
+            metric(
+                metrics,
+                "function_effective_concurrency",
+                &[("function", "capped")],
+            ) == Some(effective)
+                && metric(
+                    metrics,
+                    "function_concurrency_controller_mode",
+                    &[("function", "capped"), ("mode", "STATIC_PER_POD")],
+                ) == Some(1.0)
+        };
+        wait_for_metrics(
+            &server,
+            |metrics| decision_is(metrics, 2.0),
+            "initial decision",
+        )
+        .await;
+
+        let addr = server.api_addr;
+        let invoke = move || {
+            tokio::spawn(async move {
+                request(
+                    addr,
+                    "POST",
+                    "/v1/functions/capped:invoke",
+                    &[
+                        ("Content-Type".into(), "application/json".into()),
+                        ("X-Timeout-Ms".into(), "5000".into()),
+                    ],
+                    br#"{"input":1}"#,
+                )
+                .await
+            })
+        };
+        let wait_for_pending = || async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while server.state.queue_snapshot().pending != 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("one invocation must remain pending at the current ceiling");
+        };
+        let mut callers = vec![invoke(), invoke()];
+        assert!(upstream.wait_for_requests(2, Duration::from_secs(2)).await);
+        callers.push(invoke());
+        wait_for_pending().await;
+        assert_eq!(upstream.request_count(), 2);
+
+        let patched = request(
+            addr,
+            "PATCH",
+            "/v1/functions/capped",
+            &json_headers(),
+            br#"{"concurrency":8}"#,
+        )
+        .await;
+        assert_eq!(patched.status, 200, "{}", patched.text());
+        wait_for_metrics(
+            &server,
+            |metrics| decision_is(metrics, 4.0),
+            "raised decision ceiling",
+        )
+        .await;
+        assert!(upstream.wait_for_requests(3, Duration::from_secs(2)).await);
+        callers.push(invoke());
+        assert!(upstream.wait_for_requests(4, Duration::from_secs(2)).await);
+        callers.push(invoke());
+        wait_for_pending().await;
+        assert_eq!(upstream.request_count(), 4);
+        let owners = server.state.invocation_snapshot();
+        assert_eq!(owners.concurrency_by_generation.values().sum::<usize>(), 4);
+        assert!(callers.iter().all(|caller| !caller.is_finished()));
+        release.send(true).unwrap();
+        for caller in callers {
+            let response = caller.await.unwrap();
+            assert_eq!(response.status, 200, "{}", response.text());
+        }
+        assert_eq!(upstream.request_count(), 5);
+
+        let removed = request(addr, "DELETE", "/v1/functions/capped", &[], &[]).await;
+        assert_eq!(removed.status, 204, "{}", removed.text());
+        let metrics = samples(&metrics_text(&server).await);
+        assert!(
+            metric(
+                &metrics,
+                "function_target_inflight_per_pod",
+                &[("function", "capped")]
+            )
+            .is_none()
+        );
+        assert!(!metrics.keys().any(|key| {
+            key.starts_with("function_concurrency_controller_mode{function=\"capped\",")
+        }));
+        server.shutdown().await;
+        upstream.shutdown().await;
+    }
 }
 
 #[tokio::test]

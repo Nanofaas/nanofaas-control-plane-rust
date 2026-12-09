@@ -58,6 +58,21 @@ mod tests {
     }
 
     #[test]
+    fn offload_delayed_neighbor_nested_calibration_is_outside_recipe_scope() {
+        for input in [
+            r#"{"payload":"value","nested":[1,2]}"#,
+            r#"{"nested":[1,2],"payload":"value"}"#,
+            r#"{"payload":"value","nested":{"value":1}}"#,
+        ] {
+            assert_eq!(
+                workload_hash(serde_json::from_str(input).unwrap()),
+                Err(WorkloadHashError::UnsupportedShape),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn overflow_cannot_match_an_infinity_string() {
         for input in [r#"{"v":1e1000}"#, r#"{"v":-1e1000}"#] {
             assert_eq!(

@@ -181,6 +181,10 @@ fn solve(mut system: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     Some(solution)
 }
 
+#[cfg(all(test, feature = "forecasting-wasm"))]
+#[path = "../tests/support/forecasting_holt_sweep.rs"]
+mod holt_wasm_parity;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -551,7 +551,7 @@ async fn failed_provision_does_not_follow() {
 #[tokio::test]
 async fn watcher_failure_precedes_resource_writes() {
     let fixture = Fixture::start().await;
-    fixture.push_contains("GET", "endpointslices?&labelSelector", Reply::Status(403));
+    fixture.set_contains("GET", "endpointslices?&labelSelector", Reply::Status(403));
     let spec = spec(Some(4), Some(30_000));
     let provider = provider(&fixture);
 
@@ -560,11 +560,24 @@ async fn watcher_failure_precedes_resource_writes() {
         .expect("watcher failure is bounded")
         .expect_err("forbidden initial list fails provision");
     assert!(matches!(error, ProviderError::Watch(_)), "{error:?}");
-    assert_eq!(
-        resource_write_count(&fixture),
-        0,
-        "{:#?}",
-        fixture.requests()
+    let persisted = objects();
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        provider.reconcile(&spec, 1, &persisted),
+    )
+    .await
+    .expect("watcher failure is bounded during reconcile")
+    .expect_err("forbidden initial list fails reconcile");
+    assert!(matches!(error, ProviderError::Watch(_)), "{error:?}");
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests.iter().all(|request| {
+            request.method == "GET"
+                && request.target.split('?').next()
+                    == Some("/apis/discovery.k8s.io/v1/namespaces/probe/endpointslices")
+        }),
+        "{requests:#?}"
     );
     assert_eq!(watch_request_count(&fixture), 0);
     provider.shutdown().await;
@@ -572,14 +585,110 @@ async fn watcher_failure_precedes_resource_writes() {
 }
 
 #[tokio::test]
+async fn empty_initial_list_and_unknown_function_have_no_dispatch_target() {
+    let fixture = Fixture::start().await;
+    let hold = Arc::new(AtomicUsize::new(0));
+    set_initial_view(&fixture, vec![], vec![], Some(Arc::clone(&hold)));
+    let spec = spec(Some(4), Some(30_000));
+    provision_replies(&fixture, &spec);
+    let provider = provider(&fixture);
+
+    provider.provision(&spec).await.expect("provision succeeds");
+    wait_for_watch(&fixture, 1).await;
+    assert!(provider.acquire(FUNCTION).is_none());
+    assert!(provider.acquire("never-registered").is_none());
+
+    provider.shutdown().await;
+    wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn deleting_the_last_slice_withdraws_dispatch_and_readiness() {
+    let fixture = Fixture::start().await;
+    let hold = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::new(2));
+    let initial = slice_json(
+        "echo-slice",
+        RESOURCE_NAME,
+        vec![endpoint(&["10.0.0.1"], Some(true))],
+        "1",
+    );
+    set_initial_view(&fixture, vec![initial.clone()], vec![], None);
+    let mut deleted = initial;
+    deleted["metadata"]["resourceVersion"] = json!("2");
+    fixture.set_contains(
+        "GET",
+        "watch=true",
+        Reply::WatchGatedEvent {
+            event: watch_event("DELETED", deleted),
+            gate: Arc::clone(&gate),
+            hold: Some(Arc::clone(&hold)),
+        },
+    );
+    let spec = spec(Some(4), Some(30_000));
+    provision_replies(&fixture, &spec);
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 1, 1, 1, 1)),
+    );
+    let provider = provider(&fixture);
+
+    provider.provision(&spec).await.expect("provision succeeds");
+    wait_for_watch(&fixture, 1).await;
+    wait_for_endpoint(&provider, "http://10.0.0.1:8080/invoke").await;
+    assert_eq!(
+        provider.replica_status(FUNCTION).await.expect("status"),
+        ReplicaStatus {
+            desired_replicas: 1,
+            ready_replicas: 1,
+        }
+    );
+    let update = KubernetesProvider::sample_next_pool_update();
+    tokio::time::timeout(Duration::from_secs(2), gate.arrive_and_wait())
+        .await
+        .expect("watch is waiting to send the deletion");
+    let (dispatchable, published_ready) = tokio::time::timeout(Duration::from_secs(2), update)
+        .await
+        .expect("watch processes the deletion")
+        .expect("refresh samples admission and readiness before it completes");
+    assert!(!dispatchable, "the only backend has left the pool");
+    assert_eq!(
+        published_ready, 0,
+        "readiness must already exclude a backend the pool has withdrawn"
+    );
+    assert_eq!(
+        provider.replica_status(FUNCTION).await.expect("status"),
+        ReplicaStatus {
+            desired_replicas: 1,
+            ready_replicas: 0,
+        }
+    );
+    assert!(provider.acquire(FUNCTION).is_none());
+    assert_eq!(list_request_count(&fixture), 1);
+    assert_eq!(watch_request_count(&fixture), 1);
+
+    provider.shutdown().await;
+    wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn readiness_update_changes_pool_and_replica_status() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));
-    let updated = slice_json(
+    let first_update = slice_json(
         "echo-slice",
         RESOURCE_NAME,
-        vec![endpoint(&["10.0.0.2"], Some(true))],
+        vec![endpoint(&["10.0.0.3"], Some(true))],
         "2",
+    );
+    let last_update = slice_json(
+        "echo-slice",
+        RESOURCE_NAME,
+        vec![endpoint(&["10.0.0.4"], Some(true))],
+        "3",
     );
     set_initial_view(
         &fixture,
@@ -592,7 +701,10 @@ async fn readiness_update_changes_pool_and_replica_status() {
             ],
             "1",
         )],
-        vec![watch_event("MODIFIED", updated)],
+        vec![
+            watch_event("MODIFIED", first_update),
+            watch_event("MODIFIED", last_update),
+        ],
         Some(Arc::clone(&hold)),
     );
     let spec = spec(Some(4), Some(30_000));
@@ -626,13 +738,257 @@ async fn readiness_update_changes_pool_and_replica_status() {
             ready_replicas: 1,
         }
     );
-    wait_for_endpoint(&provider, "http://10.0.0.2:8080/invoke").await;
-    let mut lease = provider.acquire(FUNCTION).expect("remaining backend");
-    assert_eq!(lease.endpoint_url(), "http://10.0.0.2:8080/invoke");
-    lease.release();
+    wait_for_endpoint(&provider, "http://10.0.0.4:8080/invoke").await;
+    for _ in 0..4 {
+        let mut lease = provider.acquire(FUNCTION).expect("remaining backend");
+        assert_eq!(lease.endpoint_url(), "http://10.0.0.4:8080/invoke");
+        lease.release();
+    }
+    assert_eq!(list_request_count(&fixture), 1);
+    assert_eq!(watch_request_count(&fixture), 1);
 
     provider.shutdown().await;
     wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn replica_status_shares_concurrent_reads_but_fetches_each_sequential_read() {
+    let fixture = Fixture::start().await;
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "echo-slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.1"], Some(true))],
+            "1",
+        )],
+        vec![],
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
+    let spec = spec(Some(1), Some(30_000));
+    provision_replies(&fixture, &spec);
+    let provider = provider(&fixture);
+    provider.provision(&spec).await.unwrap();
+    let reads = || {
+        fixture
+            .requests()
+            .iter()
+            .filter(|request| request.method == "GET" && request.path() == DEPLOYMENT_PATH)
+            .count()
+    };
+    let baseline = reads();
+    let gate = Arc::new(Gate::new(2));
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, deployment_json(&spec, 3, 1, 1, 1))),
+        },
+    );
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Status(403));
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 4, 0, 2, 2)),
+    );
+
+    let parallel_read = async {
+        wait_until(Duration::from_secs(2), || reads() > baseline).await;
+        let second = provider.replica_status(FUNCTION);
+        tokio::pin!(second);
+        assert!(poll!(&mut second).is_pending());
+        gate.arrive_and_wait().await;
+        second.await.unwrap()
+    };
+    let (first, second) = tokio::join!(provider.replica_status(FUNCTION), parallel_read);
+    assert_eq!(
+        first.unwrap(),
+        ReplicaStatus {
+            desired_replicas: 3,
+            ready_replicas: 1
+        }
+    );
+    assert_eq!(
+        second,
+        ReplicaStatus {
+            desired_replicas: 3,
+            ready_replicas: 1
+        }
+    );
+    assert_eq!(reads(), baseline + 1);
+    assert!(
+        provider.replica_status(FUNCTION).await.is_err(),
+        "403 must not return a previous value or zero counts"
+    );
+    assert_eq!(
+        provider.replica_status(FUNCTION).await.unwrap(),
+        ReplicaStatus {
+            desired_replicas: 4,
+            ready_replicas: 0
+        }
+    );
+    assert_eq!(reads(), baseline + 3);
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+async fn management_read_shares_readiness_or_takes_over_after_its_timeout() {
+    for expire_readiness in [false, true] {
+        let fixture = Fixture::start().await;
+        set_initial_view(
+            &fixture,
+            vec![slice_json(
+                "echo-slice",
+                RESOURCE_NAME,
+                vec![endpoint(&["10.0.0.1"], Some(true))],
+                "1",
+            )],
+            vec![],
+            Some(Arc::new(AtomicUsize::new(0))),
+        );
+        let spec = spec(Some(1), Some(30_000));
+        provision_replies(&fixture, &spec);
+        let provider = provider(&fixture);
+        provider.provision(&spec).await.unwrap();
+        let reads = || {
+            fixture
+                .requests()
+                .iter()
+                .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT_PATH)
+                .count()
+        };
+        let before = reads();
+        let gate = Arc::new(Gate::new(2));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let first = if expire_readiness {
+            Reply::HoldWithCounter(Arc::clone(&closed))
+        } else {
+            Reply::Gate {
+                gate: Arc::clone(&gate),
+                response: Box::new(Reply::Json(200, deployment_json(&spec, 3, 1, 1, 1))),
+            }
+        };
+        fixture.push("GET", DEPLOYMENT_PATH, first);
+        fixture.push(
+            "GET",
+            DEPLOYMENT_PATH,
+            Reply::Json(200, deployment_json(&spec, 4, 1, 2, 2)),
+        );
+
+        let readiness = async {
+            let probe = provider.wake_up_ready(FUNCTION, 1, Duration::ZERO, true);
+            if expire_readiness {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(1), probe)
+                        .await
+                        .is_err()
+                );
+            } else {
+                let ready = tokio::time::timeout(Duration::from_secs(3), probe)
+                    .await
+                    .expect("the released readiness GET must finish")
+                    .unwrap()
+                    .unwrap();
+                assert!(ready());
+            }
+        };
+        let management = async {
+            wait_until(Duration::from_secs(2), || reads() > before).await;
+            let status = provider.replica_status(FUNCTION);
+            tokio::pin!(status);
+            assert!(poll!(&mut status).is_pending());
+            assert_eq!(reads(), before + 1);
+            if !expire_readiness {
+                tokio::time::timeout(Duration::from_secs(2), gate.arrive_and_wait())
+                    .await
+                    .expect("release the shared readiness GET");
+            }
+            tokio::time::timeout(Duration::from_secs(3), status)
+                .await
+                .expect("management should finish even if the initiating readiness read expired")
+                .unwrap()
+        };
+        let ((), status) = tokio::join!(readiness, management);
+
+        assert_eq!(
+            status,
+            ReplicaStatus {
+                desired_replicas: if expire_readiness { 4 } else { 3 },
+                ready_replicas: 1,
+            }
+        );
+        assert_eq!(reads(), before + if expire_readiness { 2 } else { 1 });
+        if expire_readiness {
+            wait_until(Duration::from_secs(2), || {
+                closed.load(Ordering::SeqCst) == 1
+            })
+            .await;
+        }
+        provider.shutdown().await;
+        fixture.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn replica_status_reads_for_distinct_functions_do_not_block_each_other() {
+    let fixture = Fixture::start().await;
+    set_initial_view(&fixture, vec![], vec![], None);
+    let slow = spec_for("slow", Some(1), Some(30_000));
+    let fast = spec_for("fast", Some(1), Some(30_000));
+    let provider = provider(&fixture);
+    for spec in [&slow, &fast] {
+        provision_replies(&fixture, spec);
+        provider.provision(spec).await.unwrap();
+    }
+
+    let slow_path = deployment_path_for("fn-slow");
+    let gate = Arc::new(Gate::new(2));
+    let before_reads = fixture.requests().len();
+    fixture.push(
+        "GET",
+        &slow_path,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, deployment_json(&slow, 1, 0, 1, 1))),
+        },
+    );
+    fixture.push(
+        "GET",
+        &deployment_path_for("fn-fast"),
+        Reply::Json(200, deployment_json(&fast, 2, 0, 1, 1)),
+    );
+
+    let read_fast_while_slow_is_held = async {
+        wait_until(Duration::from_secs(2), || {
+            fixture
+                .requests()
+                .iter()
+                .skip(before_reads)
+                .any(|request| request.method == "GET" && request.path() == slow_path)
+        })
+        .await;
+        let fast_read =
+            tokio::time::timeout(Duration::from_secs(2), provider.replica_status("fast")).await;
+        gate.arrive_and_wait().await;
+        fast_read
+    };
+    let (slow_status, fast_status) = tokio::join!(
+        provider.replica_status("slow"),
+        read_fast_while_slow_is_held
+    );
+    assert_eq!(
+        fast_status
+            .expect("fast must not wait on slow")
+            .unwrap()
+            .desired_replicas,
+        2
+    );
+    assert_eq!(slow_status.unwrap().desired_replicas, 1);
+    provider.shutdown().await;
     fixture.shutdown().await;
 }
 
@@ -689,12 +1045,35 @@ async fn resize_invalidates_cached_and_in_flight_positive_readiness() {
             response: Box::new(Reply::Json(200, ready)),
         },
     );
-    fixture.push("GET", SCALE_PATH, Reply::Json(200, scale_json(1)));
-    fixture.push("PUT", SCALE_PATH, Reply::Json(200, scale_json(2)));
+    const INVALIDATIONS: usize = 200;
     let mutation = async {
         wait_until(Duration::from_secs(2), || reads() > reads_before).await;
-        provider.set_replicas(FUNCTION, 2).await.unwrap();
+        let mut desired = 1;
+        for revision in 0..INVALIDATIONS {
+            let next = if desired == 2 { 3 } else { 2 };
+            fixture.push("GET", SCALE_PATH, Reply::Json(200, scale_json(desired)));
+            fixture.push("PUT", SCALE_PATH, Reply::Json(200, scale_json(next)));
+            fixture.push(
+                "GET",
+                DEPLOYMENT_PATH,
+                Reply::Json(200, deployment_json(&spec, next, 0, 2, 2)),
+            );
+            provider.set_replicas(FUNCTION, next).await.unwrap();
+            desired = next;
+
+            let observation = provider.wake_up_ready(FUNCTION, 2, fresh, true);
+            futures_util::pin_mut!(observation);
+            assert!(
+                poll!(&mut observation).is_pending(),
+                "readiness must wait on the shared in-flight probe after resize {revision}"
+            );
+        }
         assert!(!before_write(), "readiness cannot commit after resize");
+        assert_eq!(
+            reads(),
+            reads_before + 1 + INVALIDATIONS,
+            "only the held probe and the scale writes' verification GETs may reach Kubernetes"
+        );
         held.arrive_and_wait().await;
     };
     let (observed, ()) = tokio::join!(
@@ -806,6 +1185,98 @@ async fn failed_refresh_uses_previous_ready_status_until_successful_negative_obs
 }
 
 #[tokio::test]
+#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
+async fn readiness_refetches_at_freshness_boundary_and_expires_fallback() {
+    let fixture = Fixture::start().await;
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "echo-slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.1"], Some(true))],
+            "1",
+        )],
+        vec![],
+        Some(Arc::new(AtomicUsize::new(0))),
+    );
+    let spec = spec(Some(1), Some(30_000));
+    provision_replies(&fixture, &spec);
+    let provider = provider(&fixture);
+    provider.provision(&spec).await.unwrap();
+    let reads = || {
+        fixture
+            .requests()
+            .iter()
+            .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT_PATH)
+            .count()
+    };
+    let before = reads();
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 1, 1, 1, 1)),
+    );
+    let max_age = crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE;
+    let millis = Duration::from_millis(1);
+    tokio::time::pause();
+    let readiness = |transition| provider.wake_up_ready(FUNCTION, transition, max_age, true);
+    assert!(readiness(1).await.unwrap().unwrap()());
+    let observed = tokio::time::Instant::now();
+    assert_eq!(reads(), before + 1);
+
+    fixture.set_method_reply("GET", DEPLOYMENT_PATH, Reply::Status(403));
+    for _ in 0..3 {
+        assert!(readiness(1).await.unwrap().unwrap()());
+    }
+    tokio::time::advance(max_age - millis).await;
+    assert!(readiness(1).await.unwrap().unwrap()());
+    assert_eq!(
+        reads(),
+        before + 1,
+        "fresh readiness uses the cached observation"
+    );
+
+    tokio::time::advance(millis).await;
+    assert!(readiness(1).await.unwrap().unwrap()());
+    assert_eq!(reads(), before + 2, "freshness expires at the TTL boundary");
+
+    let expiry = observed + Duration::from_secs(20);
+    let remaining = expiry - millis - tokio::time::Instant::now();
+    tokio::time::advance(remaining).await;
+    let held = readiness(1).await.unwrap().unwrap();
+    assert_eq!(reads(), before + 3);
+    tokio::time::advance(millis).await;
+    assert!(
+        !held(),
+        "a fallback captured before expiry cannot commit at expiry"
+    );
+    assert!(readiness(1).await.unwrap().is_none());
+    assert!(
+        readiness(2).await.is_err(),
+        "an expired observation cannot satisfy a new transition"
+    );
+    assert_eq!(reads(), before + 5);
+
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 2, 1, 2, 2)),
+    );
+    tokio::time::advance(millis).await;
+    assert!(readiness(2).await.unwrap().unwrap()());
+    assert!(readiness(2).await.unwrap().unwrap()());
+    assert_eq!(
+        reads(),
+        before + 6,
+        "a successful refresh becomes the new cached observation"
+    );
+    tokio::time::resume();
+
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn label_move_invalidates_both_service_pools() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));
@@ -911,7 +1382,6 @@ async fn reconcile_preserves_pool_ownership() {
         Some(Arc::clone(&hold)),
     );
     let spec = spec(Some(4), Some(30_000));
-    provision_replies(&fixture, &spec);
     fixture.set_method_reply(
         "GET",
         DEPLOYMENT_PATH,
@@ -921,9 +1391,17 @@ async fn reconcile_preserves_pool_ownership() {
     fixture.set_method_reply("GET", HPA_PATH, Reply::Status(404));
     let provider = provider(&fixture);
 
-    provider.provision(&spec).await.expect("provision succeeds");
-    let mut held = provider.acquire(FUNCTION).expect("initial lease");
+    assert!(provider.acquire(FUNCTION).is_none());
+    let restored = provider
+        .reconcile(&spec, 1, &objects())
+        .await
+        .expect("first reconcile restores the function");
+    assert_eq!(restored.deployment_objects, objects());
+    let mut held = provider
+        .acquire(FUNCTION)
+        .expect("first reconcile adopts the listed backend before returning");
     assert_eq!(held.endpoint_url(), "http://10.0.0.1:8080/invoke");
+    wait_for_watch(&fixture, 1).await;
 
     let result = provider
         .reconcile(&spec, 1, &objects())
@@ -933,6 +1411,9 @@ async fn reconcile_preserves_pool_ownership() {
     assert!(held.mark_dispatched(), "existing lease remains valid");
     held.release();
     wait_for_endpoint(&provider, "http://10.0.0.1:8080/invoke").await;
+    assert_eq!(list_request_count(&fixture), 1);
+    assert_eq!(watch_request_count(&fixture), 1);
+    assert_eq!(resource_write_count(&fixture), 0);
 
     provider.shutdown().await;
     wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
@@ -1141,33 +1622,94 @@ async fn removed_entry_callback_does_not_recreate_a_pool() {
 async fn outstanding_lease_release_after_shutdown_is_safe_and_repeated_shutdown_is_idempotent() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));
+    let other = spec_for("other", Some(4), Some(30_000));
     set_initial_view(
         &fixture,
-        vec![slice_json(
-            "echo-slice",
-            RESOURCE_NAME,
-            vec![endpoint(&["10.0.0.1"], Some(true))],
-            "1",
-        )],
+        vec![
+            slice_json(
+                "echo-slice",
+                RESOURCE_NAME,
+                vec![endpoint(&["10.0.0.1"], Some(true))],
+                "1",
+            ),
+            slice_json(
+                "other-slice",
+                &resource_name(&other),
+                vec![endpoint(&["10.0.0.2"], Some(true))],
+                "1",
+            ),
+        ],
         Vec::new(),
         Some(Arc::clone(&hold)),
     );
     let spec = spec(Some(4), Some(30_000));
     provision_replies(&fixture, &spec);
-    let provider = provider(&fixture);
+    provision_replies(&fixture, &other);
+    image_validation_success(&fixture);
+    let client = shared(fixture.addr);
+    let external =
+        kube::Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(client.client(), NAMESPACE);
+    let provider = KubernetesProvider::new(client, NAMESPACE.into(), builder());
 
     provider.provision(&spec).await.expect("provision succeeds");
+    provider.provision(&other).await.expect("other provisions");
     let mut lease = provider.acquire(FUNCTION).expect("lease before shutdown");
-    provider.shutdown().await;
-    provider.shutdown().await;
+    let mut other_lease = provider
+        .acquire("other")
+        .expect("other lease before shutdown");
+    assert_eq!(other_lease.endpoint_url(), "http://10.0.0.2:8080/invoke");
+    wait_for_watch(&fixture, 1).await;
+    let gate = Arc::new(Gate::new(2));
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Gate {
+            gate: Arc::clone(&gate),
+            response: Box::new(Reply::Json(200, deployment_json(&spec, 3, 1, 1, 1))),
+        },
+    );
+    let before_external_read = fixture.requests().len();
+    let shutdown = async {
+        wait_until(Duration::from_secs(2), || {
+            fixture
+                .requests()
+                .iter()
+                .skip(before_external_read)
+                .any(|request| request.method == "GET" && request.path() == DEPLOYMENT_PATH)
+        })
+        .await;
+        provider.shutdown().await;
+        provider.shutdown().await;
+        assert!(provider.view_for_test().is_none());
+        wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
+        gate.arrive_and_wait().await;
+    };
+    let (in_flight, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(external.get(RESOURCE_NAME), shutdown)
+    })
+    .await
+    .expect("shutdown and external GET must finish");
+    assert_eq!(in_flight.unwrap().spec.unwrap().replicas, Some(3));
     assert!(provider.acquire(FUNCTION).is_none());
+    assert!(provider.acquire("other").is_none());
     assert!(
         !lease.mark_dispatched(),
         "owner shutdown must close the pool behind an external lease"
     );
+    assert!(!other_lease.mark_dispatched());
     lease.release();
+    other_lease.release();
     drop(provider);
-    wait_until(Duration::from_secs(2), || hold.load(Ordering::SeqCst) == 1).await;
+    fixture.push(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&spec, 5, 1, 2, 2)),
+    );
+    let fresh = tokio::time::timeout(Duration::from_secs(2), external.get(RESOURCE_NAME))
+        .await
+        .expect("external client remains usable after provider drop")
+        .unwrap();
+    assert_eq!(fresh.spec.unwrap().replicas, Some(5));
     fixture.shutdown().await;
 }
 

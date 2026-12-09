@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::{
     AppState,
-    p2p_node_collector::{collect_functions, collect_images, collect_resources},
+    p2p_node_collector::{ResourceCollector, collect_functions, collect_images},
     p2p_node_information::{
         self, Category, CategoryData, FunctionInfo, ImageInventory, NodeInformation, ResourceInfo,
     },
@@ -198,7 +198,7 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.functions,
                     |samples| &mut samples.functions,
-                    || async { collect_functions(&state, Timestamp::now()) }
+                    |()| async { (collect_functions(&state, Timestamp::now()), ()) }
                 ),
                 refresh(
                     updates.subscribe(),
@@ -206,7 +206,7 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.images,
                     |samples| &mut samples.images,
-                    || collect_images(&state)
+                    |()| async { (collect_images(&state).await, ()) }
                 ),
                 refresh(
                     updates.subscribe(),
@@ -214,7 +214,13 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.resources,
                     |samples| &mut samples.resources,
-                    || collect_resources(&state)
+                    |mut collector: ResourceCollector| {
+                        let state = &state;
+                        async move {
+                            let category = collector.collect(state).await;
+                            (category, collector)
+                        }
+                    }
                 ),
             );
         })
@@ -245,14 +251,18 @@ fn reset_sample<T>(sample: &mut Sample<T>, active: bool, now: Instant) {
     *sample = Sample::pending(sample.enabled, active, now, sample.epoch.wrapping_add(1));
 }
 
-async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category<T>>>(
+async fn refresh<T, S, F>(
     mut samples: watch::Receiver<Samples>,
     mut stop: watch::Receiver<()>,
     updates: &watch::Sender<Samples>,
     slot: fn(&Samples) -> &Sample<T>,
     slot_mut: fn(&mut Samples) -> &mut Sample<T>,
-    collect: impl Fn() -> F,
-) {
+    collect: impl Fn(S) -> F,
+) where
+    T: CategoryData + serde::Serialize,
+    S: Default,
+    F: Future<Output = (Category<T>, S)>,
+{
     loop {
         // Wait for this category's current enable and participation epoch.
         let epoch = loop {
@@ -276,6 +286,7 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
         };
         let mut ticks = interval(REFRESH);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut collector = S::default();
         loop {
             tokio::select! {
                 biased;
@@ -302,7 +313,9 @@ async fn refresh<T: CategoryData + serde::Serialize, F: Future<Output = Category
                         }
                     }
                     let started = Instant::now();
-                    let category = Arc::new(p2p_node_information::bounded_category(collect().await));
+                    let (category, next) = collect(collector).await;
+                    collector = next;
+                    let category = Arc::new(p2p_node_information::bounded_category(category));
                     updates.send_if_modified(|current| {
                         let active = current.active;
                         let sample = slot_mut(current);
@@ -330,6 +343,229 @@ mod tests {
     use crate::p2p_node_information::CategoryStatus;
 
     #[tokio::test(start_paused = true)]
+    async fn enabling_images_preserves_function_and_resource_samples_and_cadence() {
+        use tokio::time::{advance, timeout, timeout_at};
+
+        let state = AppState::new(crate::Config {
+            experimental_in_memory: true,
+            ..crate::Config::default()
+        })
+        .await
+        .unwrap();
+        let initial_sharing = Sharing {
+            functions: true,
+            images: false,
+            resources: true,
+        };
+        let mut information =
+            LocalNodeInformation::start(state.clone(), "local".into(), initial_sharing);
+        let mut samples = information.reader().samples;
+        let before = timeout(
+            Duration::from_secs(2),
+            samples.wait_for(|snapshot| {
+                snapshot.functions.category.data.is_some()
+                    && snapshot.resources.category.data.is_some()
+            }),
+        )
+        .await
+        .expect("functions and resources must be collected")
+        .unwrap()
+        .clone();
+        assert_eq!(before.functions.category.status, CategoryStatus::Available);
+        assert_eq!(before.images.category.status, CategoryStatus::Disabled);
+        let next_tick = before.functions.started.max(before.resources.started) + REFRESH;
+
+        advance(REFRESH / 2).await;
+        let sharing = Sharing {
+            images: true,
+            ..initial_sharing
+        };
+        information.apply_sharing(sharing);
+        let after = timeout(
+            Duration::from_secs(1),
+            samples.wait_for(|snapshot| {
+                snapshot.images.category.reason_code.as_deref() == Some("NO_PROVIDER")
+            }),
+        )
+        .await
+        .expect("enabling image sharing must start its sampler")
+        .unwrap()
+        .clone();
+
+        assert!(Instant::now() < next_tick);
+        // Collection publishes a new Arc on every result, even if its data
+        // is identical. Both previously enabled samplers kept their sample.
+        assert!(Arc::ptr_eq(
+            &before.functions.category,
+            &after.functions.category
+        ));
+        assert!(Arc::ptr_eq(
+            &before.resources.category,
+            &after.resources.category
+        ));
+        assert_eq!(before.functions.started, after.functions.started);
+        assert_eq!(before.resources.started, after.resources.started);
+
+        // A settings change without sharing changes also reapplies these flags.
+        information.apply_sharing(sharing);
+        assert!(Arc::ptr_eq(
+            &before.functions.category,
+            &samples.borrow().functions.category
+        ));
+        timeout_at(
+            next_tick + Duration::from_millis(100),
+            samples.wait_for(|snapshot| {
+                snapshot.functions.started > before.functions.started
+                    && snapshot.resources.started > before.resources.started
+            }),
+        )
+        .await
+        .expect("unchanged samplers must refresh on their original schedule")
+        .unwrap();
+        information.close().await.unwrap();
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_same_local_reader_applies_all_eight_sharing_masks_immediately() {
+        let state = AppState::new(crate::Config {
+            experimental_in_memory: true,
+            ..crate::Config::default()
+        })
+        .await
+        .unwrap();
+        let mut information =
+            LocalNodeInformation::start(state.clone(), "local".into(), Sharing::default());
+        let reader = information.reader();
+        for mask in 0..8 {
+            let sharing = Sharing {
+                functions: mask & 1 != 0,
+                images: mask & 2 != 0,
+                resources: mask & 4 != 0,
+            };
+            information.apply_sharing(sharing);
+            let wire = reader.encode().unwrap();
+            let visible = p2p_node_information::decode(&wire, "local").unwrap();
+            for (status, enabled) in [
+                (visible.functions.status, sharing.functions),
+                (visible.images.status, sharing.images),
+                (visible.resources.status, sharing.resources),
+            ] {
+                assert_eq!(
+                    status == CategoryStatus::Disabled,
+                    !enabled,
+                    "mask {mask:03b}"
+                );
+            }
+            if !sharing.functions {
+                assert!(visible.functions.data.is_none());
+            }
+            if !sharing.images {
+                assert!(visible.images.data.is_none());
+            }
+            if !sharing.resources {
+                assert!(visible.resources.data.is_none());
+            }
+        }
+        information.close().await.unwrap();
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_inspection_applies_the_same_category_limit_as_peer_replies() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use nanofaas_protocol::ExecutionMode;
+        use serde_json::Value;
+        use tower::ServiceExt;
+
+        let wire = include_str!("../../../tools/java-oracles/p2p-node-information/wire.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let mut fixture = p2p_node_information::decode(wire.as_bytes(), "peer-a").unwrap();
+        fixture.functions.data = Some(
+            (0..100)
+                .map(|index| FunctionInfo {
+                    name: format!("fn{index}"),
+                    execution_mode: ExecutionMode::Local,
+                    image: Some("x".repeat(4_000)),
+                    backend: None,
+                })
+                .collect(),
+        );
+        let now = Instant::now();
+        let functions = Sample::pending(true, true, now, 0);
+        let mut images = Sample::pending(true, true, now, 0);
+        images.category = Arc::new(fixture.images);
+        let mut resources = Sample::pending(true, true, now, 0);
+        resources.category = Arc::new(fixture.resources);
+        let (updates, samples) = watch::channel(Samples {
+            active: true,
+            functions,
+            images,
+            resources,
+        });
+        let (stop, stopping) = watch::channel(());
+        let collecting = refresh(
+            samples.clone(),
+            stopping,
+            &updates,
+            |snapshot| &snapshot.functions,
+            |snapshot| &mut snapshot.functions,
+            |()| std::future::ready((fixture.functions.clone(), ())),
+        );
+        let scenario = async {
+            let reader = LocalInformationReader {
+                node_id: "peer-a".into(),
+                samples,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                reader.samples.clone().wait_for(|snapshot| {
+                    snapshot.functions.category.reason_code.as_deref() != Some("NOT_COLLECTED")
+                }),
+            )
+            .await
+            .expect("the collector must publish a bounded sample")
+            .unwrap();
+            let response = reader
+                .route()
+                .oneshot(
+                    Request::get("/v1/admin/p2p/information")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let local: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8_192).await.unwrap())
+                    .unwrap();
+            let peer: Value = serde_json::from_slice(&reader.encode().unwrap()).unwrap();
+            for category in ["functions", "images", "resources"] {
+                assert_eq!(local[category], peer[category], "{category}");
+            }
+            assert_eq!(local["functions"]["status"], "UNAVAILABLE");
+            assert_eq!(local["functions"]["reasonCode"], "LIMIT_EXCEEDED");
+            assert_eq!(local["functions"].get("data"), Some(&Value::Null));
+            for category in ["images", "resources"] {
+                assert!(local[category]["data"].is_object(), "{category}");
+                assert!(
+                    local[category]["reasonCode"] != "LIMIT_EXCEEDED",
+                    "{category}"
+                );
+            }
+            drop(stop);
+        };
+        tokio::join!(collecting, scenario);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_busy_category_is_joined_without_starting_another_sample() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
@@ -351,11 +587,11 @@ mod tests {
             &updates,
             |samples| &samples.functions,
             |samples| &mut samples.functions,
-            || async {
+            |()| async {
                 attempts.fetch_add(1, Ordering::Relaxed);
                 started.notify_one();
                 finish.notified().await;
-                Category::unavailable("FIXTURE")
+                (Category::unavailable("FIXTURE"), ())
             },
         );
         let scenario = async {
@@ -391,15 +627,18 @@ mod tests {
             &updates,
             |samples| &samples.functions,
             |samples| &mut samples.functions,
-            || async {
+            |()| async {
                 let attempt = attempts.fetch_add(1, Ordering::Relaxed);
                 started.notify_one();
                 finish.notified().await;
-                Category::unavailable(if attempt == 0 {
-                    "STALE_FIXTURE"
-                } else {
-                    "FRESH_FIXTURE"
-                })
+                (
+                    Category::unavailable(if attempt == 0 {
+                        "STALE_FIXTURE"
+                    } else {
+                        "FRESH_FIXTURE"
+                    }),
+                    (),
+                )
             },
         );
         let scenario = async {

@@ -13,6 +13,7 @@ if __name__ == '__main__':
     parser.add_argument('--server-binary', type=Path, required=True)
     parser.add_argument('--java', type=Path, required=True)
     parser.add_argument('--classpath', required=True)
+    parser.add_argument('--binary-envelope', action='store_true')
     args = parser.parse_args()
     java = args.java.absolute()
 
@@ -25,5 +26,6 @@ if __name__ == '__main__':
 
         results = verify_process(args.server_binary.resolve(strict=True), 'java-spring',
                                  function_process, callbacks=True, retries=True,
-                                 idempotency=True, verifies_metadata=True)
+                                 idempotency=True, verifies_metadata=True,
+                                 binary_envelope=args.binary_envelope)
     print(json.dumps(results, indent=2))

@@ -233,6 +233,12 @@ struct ProviderState {
     closed: AtomicBool,
 }
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_POOL_UPDATE: std::cell::Cell<Option<tokio::sync::oneshot::Sender<(bool, usize)>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl ProviderState {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -283,6 +289,13 @@ impl ProviderState {
         let previous = pods.backends.load(Ordering::Acquire);
         pods.backends.store(previous.min(count), Ordering::Release);
         pods.pool.update_backends(backends);
+        #[cfg(test)]
+        if let Some(sample) = AFTER_POOL_UPDATE.take() {
+            let _ = sample.send((
+                pods.pool.acquire().is_some(),
+                pods.backends.load(Ordering::Acquire),
+            ));
+        }
         // The computed limits are always positive; the accepted pool rejects
         // only zero values, so this cannot fail for this composition.
         let _ = pods.pool.update_limits(global, per_pod as usize);
@@ -370,13 +383,22 @@ impl KubernetesProvider {
         spec.execution_mode == Some(ExecutionMode::Deployment)
     }
 
+    /// Samples admission and the count used by readiness before refresh completes.
+    /// The caller and watch task must run on the same thread.
+    #[cfg(test)]
+    pub(crate) fn sample_next_pool_update() -> tokio::sync::oneshot::Receiver<(bool, usize)> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        assert!(AFTER_POOL_UPDATE.replace(Some(sender)).is_none());
+        receiver
+    }
+
     #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) async fn node_image_inventory(
         &self,
         timeout: std::time::Duration,
         limit: usize,
     ) -> Result<
-        crate::deployment_result::PartialImageInventory,
+        crate::deployment_result::ImageInventorySnapshot,
         crate::deployment_result::ImageInventoryError,
     > {
         self.resource_manager.image_inventory(timeout, limit).await
@@ -811,6 +833,8 @@ impl Drop for KubernetesProvider {
 #[cfg(all(test, any(feature = "k8s-deployment-provider", feature = "autoscaler")))]
 mod tests {
     use super::*;
+    use crate::kubernetes_http_fixture::{Fixture, Reply};
+    use serde_json::json;
     use std::time::Duration;
     use tokio::time::Instant;
 
@@ -839,5 +863,183 @@ mod tests {
             .fallback_deadline(observed_at),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_deployment_get_after_deprovision_cannot_restore_the_retired_pods() {
+        use crate::kubernetes_http_fixture::Gate;
+        use tokio::time::{sleep, timeout};
+
+        const LIMIT: Duration = Duration::from_secs(3);
+        let fixture = Fixture::start().await;
+        let config = kube::Config::new(format!("http://{}", fixture.addr).parse().unwrap());
+        let provider = KubernetesProvider::new(
+            SharedTokenClient::for_watch(config).unwrap(),
+            "probe".into(),
+            KubernetesResourceBuilder::new(None, None),
+        );
+        let name = "echo";
+        let service = resource_name(name);
+        let path = format!("/apis/apps/v1/namespaces/probe/deployments/{service}");
+        let spec = serde_json::from_value(json!({"name": name, "image": "unused"})).unwrap();
+        let deployment = |replicas| {
+            Reply::Json(
+                200,
+                json!({
+                    "apiVersion": "apps/v1",
+                    "kind": "Deployment",
+                    "metadata": {"name": service, "generation": 1},
+                    "spec": {"replicas": replicas, "selector": {}, "template": {}},
+                    "status": {"readyReplicas": replicas, "observedGeneration": 1},
+                }),
+            )
+        };
+        fixture.set_contains("DELETE", "/namespaces/probe/", Reply::Status(200));
+        fixture.set_method_reply("GET", &path, deployment(1));
+
+        let deployment_gets = || {
+            fixture
+                .requests()
+                .iter()
+                .filter(|request| request.method == "GET" && request.path() == path)
+                .count()
+        };
+        for replace_before_reply in [false, true] {
+            let previous_gets = deployment_gets();
+            let gate = Arc::new(Gate::new(2));
+            fixture.push(
+                "GET",
+                &path,
+                Reply::Gate {
+                    gate: Arc::clone(&gate),
+                    response: Box::new(deployment(9)),
+                },
+            );
+            provider.follow(&spec);
+            let retired = Arc::downgrade(&provider.state.functions()[&service]);
+
+            let remove = async {
+                while deployment_gets() == previous_gets {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                provider.deprovision(name).await.unwrap();
+                assert!(provider.state.functions().is_empty());
+                assert!(retired.upgrade().is_some());
+
+                let replacement = if replace_before_reply {
+                    provider.follow(&spec);
+                    let pods = Arc::clone(&provider.state.functions()[&service]);
+                    assert!(pods.readiness_probe.lock().await.is_none());
+                    assert_eq!(
+                        provider
+                            .replica_status(name)
+                            .await
+                            .unwrap()
+                            .desired_replicas,
+                        1
+                    );
+                    Some(pods)
+                } else {
+                    None
+                };
+                gate.arrive_and_wait().await;
+                replacement
+            };
+            let (old_read, replacement) = timeout(LIMIT, async {
+                tokio::join!(provider.replica_status(name), remove)
+            })
+            .await
+            .expect("held Deployment GET and deprovision must finish");
+            old_read.expect("the held GET was delivered successfully");
+            assert!(retired.upgrade().is_none());
+            assert_eq!(
+                deployment_gets() - previous_gets,
+                if replace_before_reply { 2 } else { 1 }
+            );
+
+            if let Some(pods) = replacement {
+                assert!(Arc::ptr_eq(&provider.state.functions()[&service], &pods));
+                let probe = pods.readiness_probe.lock().await.unwrap();
+                assert!(probe.succeeded);
+                assert_eq!(probe.observation.unwrap().status.desired_replicas, 1);
+            } else {
+                assert!(provider.state.functions().is_empty());
+            }
+        }
+
+        provider.shutdown().await;
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_all_tracked_service_records() {
+        let config = kube::Config::new("http://127.0.0.1:1".parse().unwrap());
+        let provider = KubernetesProvider::new(
+            SharedTokenClient::for_watch(config).unwrap(),
+            "probe".into(),
+            KubernetesResourceBuilder::new(None, None),
+        );
+        let records = ["one", "two"].map(|name| {
+            let spec = serde_json::from_value(json!({"name": name, "image": "unused"})).unwrap();
+            provider.follow(&spec);
+            Arc::downgrade(&provider.state.functions()[&resource_name(name)])
+        });
+        assert_eq!(provider.state.functions().len(), records.len());
+        assert!(records.iter().all(|record| record.upgrade().is_some()));
+
+        provider.shutdown().await;
+
+        assert!(provider.state.functions().is_empty());
+        assert!(records.iter().all(|record| record.upgrade().is_none()));
+    }
+
+    #[tokio::test]
+    async fn deprovision_drops_the_observed_service_records_under_name_churn() {
+        let fixture = Fixture::start().await;
+        let config = kube::Config::new(format!("http://{}", fixture.addr).parse().unwrap());
+        let provider = KubernetesProvider::new(
+            SharedTokenClient::for_watch(config).unwrap(),
+            "probe".into(),
+            KubernetesResourceBuilder::new(None, None),
+        );
+        fixture.set_contains("DELETE", "/namespaces/probe/", Reply::Status(200));
+
+        for index in 0..1_000 {
+            let name = format!("deleted-{index}");
+            let service = resource_name(&name);
+            let spec = serde_json::from_value(json!({"name": name, "image": "unused"})).unwrap();
+            fixture.set_method_reply(
+                "GET",
+                &format!("/apis/apps/v1/namespaces/probe/deployments/{service}"),
+                Reply::Json(
+                    200,
+                    json!({
+                        "apiVersion": "apps/v1",
+                        "kind": "Deployment",
+                        "metadata": {"name": service, "generation": 1},
+                        "spec": {"replicas": 1, "selector": {}, "template": {}},
+                        "status": {"readyReplicas": 1, "observedGeneration": 1},
+                    }),
+                ),
+            );
+            provider.follow(&spec);
+            let status = provider.replica_status(&name).await.unwrap();
+            assert_eq!(status.desired_replicas, 1);
+            let pods = Arc::clone(&provider.state.functions()[&service]);
+            let probe = pods.readiness_probe.lock().await.unwrap();
+            assert!(probe.succeeded);
+            assert_eq!(probe.observation.unwrap().status.ready_replicas, 1);
+            let retired = Arc::downgrade(&pods);
+            drop(pods);
+
+            for _ in 0..2 {
+                provider.deprovision(&name).await.unwrap();
+                assert!(provider.state.functions().is_empty());
+                assert!(retired.upgrade().is_none(), "{service} is still owned");
+            }
+        }
+
+        provider.shutdown().await;
+        fixture.shutdown().await;
     }
 }

@@ -1,0 +1,11 @@
+gradle.projectsEvaluated {
+    def target = rootProject.allprojects.find {
+        it.projectDir.name == "forecasting" && it.projectDir.parentFile.name == "modules"
+    }
+    if (target != null) {
+        target.sourceSets.test.java.srcDir(System.getProperty("holtOracleSources"))
+        target.tasks.named("test") {
+            systemProperty("holtOracleOutput", System.getProperty("holtOracleOutput"))
+        }
+    }
+}

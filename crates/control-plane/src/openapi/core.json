@@ -189,7 +189,7 @@
             }
           },
           "503": {
-            "description": "Registry count/byte capacity exceeded, the catalog could not be written before the atomic rename, the bounded mutation queue is saturated, or a post-rename commit uncertainty has failed the process closed. Unlike the Java contract, this is not an image-registry availability failure.",
+            "description": "Registry count/byte capacity exceeded, the catalog could not be written before the atomic rename, the bounded mutation queue is saturated, or a post-rename commit uncertainty has failed the process closed.",
             "content": {
               "application/json": {
                 "schema": {

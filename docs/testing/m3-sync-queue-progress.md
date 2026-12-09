@@ -86,7 +86,7 @@ status was used as proof.
     `function_profile_does_not_accumulate_sync_estimator_samples`,
     `canceled_durable_delete_clears_function_estimator_state`;
   - `sync_queue::sync_maintenance_root_review` — 1 passed:
-    `maintenance_waits_initial_500ms_before_reaping`.
+    `maintenance_reaps_after_500ms_and_stops_after_join`.
 - `.local/check_sync_queue_root.py --binary target/debug/nanofaas-control-plane
   --case all` on the combined-feature debug artifact
   `sha256:3e77860275abab12f1be53392ac828a4548c0fb6c53ba9c26068afc18b0a47b8`:

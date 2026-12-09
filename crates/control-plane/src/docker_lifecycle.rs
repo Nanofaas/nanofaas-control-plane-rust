@@ -13,7 +13,7 @@ use std::time::Duration;
 #[cfg(feature = "container-deployment-provider")]
 use std::{ffi::OsStr, path::PathBuf};
 
-use nanofaas_protocol::FunctionSpec;
+use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 
 #[cfg(feature = "container-deployment-provider")]
 use crate::cli_container::CliContainerRuntime;
@@ -75,6 +75,18 @@ pub(crate) struct DockerLifecycle {
 }
 
 impl DockerLifecycle {
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
+    pub(crate) async fn node_image_inventory(
+        &self,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<
+        crate::deployment_result::ImageInventorySnapshot,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        self.runtime.image_inventory(timeout, limit).await
+    }
+
     pub(crate) fn new(
         runtime: impl Into<DockerRuntime>,
         placement: DockerPlacement,
@@ -198,6 +210,31 @@ impl DockerLifecycle {
                 .map(DockerLease::OneShot)
         } else {
             provider.acquire_ordinary().map(DockerLease::Ordinary)
+        }
+    }
+
+    pub(crate) async fn acquire_releasing_one_shot(
+        &self,
+        function: &str,
+        execution_id: &str,
+        attempt: i32,
+        deadline: tokio::time::Instant,
+    ) -> Option<DockerLease> {
+        self.existing(function)?
+            .acquire_releasing_one_shot(execution_id, attempt, deadline)
+            .await
+            .map(DockerLease::OneShot)
+    }
+
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    pub(crate) async fn execution_evidence(&self, lease: &DockerLease) -> bool {
+        match lease {
+            DockerLease::Ordinary(_) => false,
+            DockerLease::OneShot(lease) => lease.execution_evidence(&self.readiness).await,
         }
     }
 
@@ -355,6 +392,14 @@ impl DockerLifecycle {
         callback_url: Option<&str>,
         saved_prefix: &str,
     ) -> Result<ProvisionResult, DockerProviderError> {
+        if spec
+            .execution_mode
+            .is_some_and(|mode| mode != ExecutionMode::Deployment)
+        {
+            return Err(DockerProviderError::InvalidSpec(
+                "persisted Docker deployment specifies a different execution mode".to_owned(),
+            ));
+        }
         let provider = self.provider_for(function_name(spec)?, saved_prefix, enabled_for(spec))?;
         let mut result = provider
             .reconcile(spec, desired_replicas, callback_url)
@@ -455,10 +500,16 @@ impl DockerLifecycle {
         &self,
         function: &str,
         token: &AdmissionPause,
+        resume_before: Option<tokio::time::Instant>,
         expires_at: Option<tokio::time::Instant>,
     ) -> bool {
         self.existing(function).is_some_and(|provider| {
-            provider.resume_admission(token, ResumeAdmission::RetainOccupied, expires_at)
+            provider.resume_admission_before(
+                token,
+                ResumeAdmission::RetainOccupied,
+                resume_before,
+                expires_at,
+            )
         })
     }
 

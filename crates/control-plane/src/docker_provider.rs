@@ -140,6 +140,17 @@ impl std::error::Error for DockerProviderError {
 }
 
 impl DockerProviderError {
+    pub(crate) fn is_image_pull_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Engine(DockerEngineError::PullFailed(_))
+                | Self::Cli(CliError::Status {
+                    operation: "pull",
+                    ..
+                })
+        )
+    }
+
     /// Physical resources that a failed rollback or cleanup could not remove.
     /// Callers retain these exact identities in the catalog recovery record so
     /// a later delete or restart can retry them. `None` means the provider owns
@@ -334,6 +345,13 @@ impl OrdinaryLease {
 struct ReleaseObserver {
     abort: AbortHandle,
     handle: TokioMutex<Option<JoinHandle<()>>>,
+    released: Arc<Notify>,
+}
+
+enum OneShotAdmission {
+    Granted(OneShotLease),
+    Releasing { epoch: u64, until: Instant },
+    Unavailable,
 }
 
 #[derive(Clone)]
@@ -434,6 +452,8 @@ impl DockerProvider {
         }
         self.observer.get_or_init(|| {
             let wake = Arc::clone(&self.wake);
+            let released = Arc::new(Notify::new());
+            let release_notification = Arc::clone(&released);
             let weak = Arc::downgrade(self);
             let interval = self.readiness_poll.max(Duration::from_millis(1));
             let handle = tokio::spawn(async move {
@@ -452,7 +472,9 @@ impl DockerProvider {
                         // even while a runtime receipt request is in flight.
                         drop(provider);
                         for slot in slots {
-                            let _ = slot.observe_release(&readiness).await;
+                            if slot.observe_release(&readiness).await {
+                                release_notification.notify_waiters();
+                            }
                         }
                         sleep(interval).await;
                     }
@@ -461,6 +483,7 @@ impl DockerProvider {
             ReleaseObserver {
                 abort: handle.abort_handle(),
                 handle: TokioMutex::new(Some(handle)),
+                released,
             }
         });
     }
@@ -591,12 +614,62 @@ impl DockerProvider {
         execution_id: &str,
         attempt: i32,
     ) -> Option<OneShotLease> {
+        match self.try_one_shot(execution_id, attempt, false, None) {
+            OneShotAdmission::Granted(lease) => Some(lease),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn acquire_releasing_one_shot(
+        &self,
+        execution_id: &str,
+        attempt: i32,
+        deadline: Instant,
+    ) -> Option<OneShotLease> {
+        let mut deadline = deadline;
+        let mut epoch = None;
+        loop {
+            // Register before reading the slots so a release between the
+            // availability check and the await cannot strand this waiter.
+            let released = self.observer.get()?.released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match self.try_one_shot(execution_id, attempt, true, epoch) {
+                OneShotAdmission::Granted(lease) => {
+                    return (Instant::now() < deadline).then_some(lease);
+                }
+                OneShotAdmission::Unavailable => return None,
+                OneShotAdmission::Releasing {
+                    epoch: current,
+                    until,
+                } => {
+                    epoch = Some(current);
+                    deadline = deadline.min(until);
+                }
+            }
+            tokio::time::timeout_at(deadline, released).await.ok()?;
+        }
+    }
+
+    fn try_one_shot(
+        &self,
+        execution_id: &str,
+        attempt: i32,
+        wait_for_release: bool,
+        waiting_epoch: Option<u64>,
+    ) -> OneShotAdmission {
         if !self.one_shot {
-            return None;
+            return OneShotAdmission::Unavailable;
         }
         let state = self.state();
-        if !state.admission.is_open() || !matches!(state.phase, ObservedPhase::Ready { .. }) {
-            return None;
+        if !state.admission.is_open()
+            || waiting_epoch.is_some_and(|epoch| epoch != state.admission.epoch)
+            || !matches!(state.phase, ObservedPhase::Ready { .. })
+        {
+            return OneShotAdmission::Unavailable;
         }
         // Finish the function-wide duplicate check before trying any slot.
         if state
@@ -605,14 +678,34 @@ impl DockerProvider {
             .filter_map(|replica| replica.slot.as_ref())
             .any(|slot| slot.owns_execution(execution_id))
         {
-            return None;
+            return OneShotAdmission::Unavailable;
         }
-        state
+        // The observer can release a slot without the provider lock. Read
+        // pending releases first, then try the slots, as the Java pool does.
+        let mut ready_slots = state
             .replicas
             .values()
             .filter(|replica| replica.ready)
-            .filter_map(|replica| replica.slot.as_ref())
-            .find_map(|slot| slot.acquire(execution_id, attempt))
+            .filter_map(|replica| replica.slot.as_ref());
+        let until = if wait_for_release {
+            let now = Instant::now();
+            ready_slots
+                .clone()
+                .filter_map(|slot| slot.release_wait_until(now))
+                .max()
+        } else {
+            None
+        };
+        if let Some(lease) = ready_slots.find_map(|slot| slot.acquire(execution_id, attempt)) {
+            OneShotAdmission::Granted(lease)
+        } else if let Some(until) = until {
+            OneShotAdmission::Releasing {
+                epoch: state.admission.epoch,
+                until,
+            }
+        } else {
+            OneShotAdmission::Unavailable
+        }
     }
 
     /// Observe the dispatch in this function without blocking on other
@@ -1272,21 +1365,34 @@ impl DockerProvider {
             paused: true,
             expires_at: None,
         };
+        if let Some(observer) = self.observer.get() {
+            observer.released.notify_waiters();
+        }
         Some(AdmissionPause { epoch, slots })
     }
 
-    #[cfg(any(offload_one_shot, test))]
+    #[cfg(test)]
     pub(crate) fn resume_admission(
         &self,
         token: &AdmissionPause,
         mode: ResumeAdmission,
         expires_at: Option<Instant>,
     ) -> bool {
+        self.resume_admission_before(token, mode, expires_at, expires_at)
+    }
+
+    #[cfg(any(offload_one_shot, test))]
+    pub(crate) fn resume_admission_before(
+        &self,
+        token: &AdmissionPause,
+        mode: ResumeAdmission,
+        resume_before: Option<Instant>,
+        expires_at: Option<Instant>,
+    ) -> bool {
         let mut state = self.state();
         if !matches!(state.phase, ObservedPhase::Ready { .. })
             || !state.admission.paused
             || state.admission.epoch != token.epoch
-            || expires_at.is_some_and(|deadline| deadline <= Instant::now())
         {
             return false;
         }
@@ -1302,6 +1408,12 @@ impl DockerProvider {
                 !slot.routable()
                     || (matches!(mode, ResumeAdmission::RequireIdle) && !slot.is_idle())
             })
+        {
+            return false;
+        }
+        let now = Instant::now();
+        if resume_before.is_some_and(|deadline| deadline <= now)
+            || expires_at.is_some_and(|deadline| deadline <= now)
         {
             return false;
         }

@@ -657,6 +657,24 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_batch_payload_grows_only_with_quantity_digits() {
+        let mut input = json(fixture("bid").as_bytes());
+        for quantum in [1.0, 0.001] {
+            input["flowQuantum"] = Value::from(quantum);
+            let lengths = [1_i64, 1_000_000, MAX_EXACT_UNITS].map(|quantity| {
+                input["messages"][0]["bid"]["quantity"] = Value::from(quantity);
+                let bytes = serde_json::to_vec(&input).unwrap();
+                let batch = Batch::decode(&bytes).unwrap();
+                let encoded = batch.encode().unwrap();
+                assert_eq!(json(&encoded), input);
+                encoded.len()
+            });
+            assert_eq!(lengths[1] - lengths[0], 6);
+            assert_eq!(lengths[2] - lengths[0], 15);
+        }
+    }
+
+    #[test]
     fn matches_java_strict_fields_and_numeric_instants() {
         let bid = fixture("bid");
         for (name, old, new) in [
@@ -697,6 +715,19 @@ mod tests {
                 None => assert!(result.is_err(), "{name}"),
             }
         }
+    }
+
+    #[test]
+    fn rejects_an_unknown_schema_in_an_otherwise_valid_batch() {
+        let wire = fixture("bid");
+        let mut batch = json(wire.as_bytes());
+        assert_eq!(batch["schemaVersion"], 1);
+        assert!(Batch::decode(wire.as_bytes()).is_ok());
+        batch["schemaVersion"] = Value::from(2);
+        assert!(matches!(
+            Batch::decode(&serde_json::to_vec(&batch).unwrap()),
+            Err(CodecError::InvalidBatch),
+        ));
     }
 
     #[test]

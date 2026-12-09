@@ -156,11 +156,13 @@ async fn zero_rate_refuses_before_parsing_but_preserves_ingress_bounds_and_other
         200
     );
 
+    let mut keyed_headers = json_headers.clone();
+    keyed_headers.push(("Idempotency-Key".into(), "ingress-precedence".into()));
     let oversized = request(
         api,
         "POST",
         "/v1/functions/missing:invoke",
-        &json_headers,
+        &keyed_headers,
         &[b'x'; 257],
     )
     .await;

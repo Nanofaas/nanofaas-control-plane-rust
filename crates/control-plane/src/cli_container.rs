@@ -87,6 +87,88 @@ impl CliContainerRuntime {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "p2p-membership-preview"))]
+    pub(crate) async fn image_inventory(
+        &self,
+        timeout: Duration,
+        max_entries: usize,
+    ) -> Result<
+        Vec<crate::deployment_result::NodeImage>,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        use crate::deployment_result::{
+            DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError, NodeImage,
+        };
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct ImageRow {
+            repository: Option<String>,
+            tag: Option<String>,
+            digest: Option<String>,
+            #[serde(rename = "ID")]
+            id: Option<String>,
+        }
+
+        fn available(value: Option<String>) -> Option<String> {
+            value.filter(|value| value != "<none>" && !crate::java_text::java_is_blank(value))
+        }
+
+        if timeout.is_zero() {
+            return Err(ImageInventoryError::Timeout);
+        }
+        let mut command = self.command(
+            [
+                "image",
+                "ls",
+                "--all",
+                "--no-trunc",
+                "--digests",
+                "--format",
+                "{{json .}}",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        );
+        command.timeout = command.timeout.min(timeout);
+        command.stream_limit = command.stream_limit.min(DOCKER_IMAGE_INVENTORY_BYTES);
+        let output = run(&command).await.map_err(|error| match error {
+            CommandError::Timeout => ImageInventoryError::Timeout,
+            CommandError::StreamLimit => ImageInventoryError::LimitExceeded,
+            _ => ImageInventoryError::Backend,
+        })?;
+        if !output.status.success() {
+            return Err(ImageInventoryError::Backend);
+        }
+        let stdout =
+            std::str::from_utf8(&output.stdout).map_err(|_| ImageInventoryError::Backend)?;
+        let mut entries = Vec::new();
+        for line in stdout
+            .lines()
+            .filter(|line| !crate::java_text::java_is_blank(line))
+        {
+            if entries.len() == max_entries {
+                return Err(ImageInventoryError::LimitExceeded);
+            }
+            let row: ImageRow =
+                serde_json::from_str(line).map_err(|_| ImageInventoryError::Backend)?;
+            let references = available(row.repository)
+                .map(|repository| match available(row.tag) {
+                    Some(tag) => format!("{repository}:{tag}"),
+                    None => repository,
+                })
+                .into_iter()
+                .collect();
+            entries.push(NodeImage::local(
+                references,
+                available(row.digest),
+                available(row.id),
+            )?);
+        }
+        Ok(entries)
+    }
+
     /// A bare lowercase `sha256:` digest is inspected exactly and never pulled.
     /// Every other reference, including `repository@sha256:...`, is pulled.
     pub(crate) async fn ensure_image(&self, image: &str) -> Result<(), CliError> {

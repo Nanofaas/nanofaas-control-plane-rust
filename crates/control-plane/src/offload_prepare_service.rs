@@ -246,8 +246,12 @@ impl Owner {
         if !current() {
             return Err(PrepareError::Failed("PEER_CHANGED"));
         }
+        if self.lifecycle.is_closing() {
+            return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+        }
 
         let state = self.state.clone();
+        let routes = self.lifecycle.route_view();
         let observe = Arc::clone(clock);
         let members = peers.incarnations();
         let auction_members = Arc::clone(&members);
@@ -263,6 +267,9 @@ impl Owner {
                 .map_err(|_| {
                     PrepareError::Invalid("incompatible calibration or unavailable forecast")
                 })?;
+            if routes.is_closing() {
+                return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+            }
             if expected_profile_hash
                 .as_ref()
                 .is_some_and(|expected| *expected != input.profile_hash)
@@ -284,6 +291,9 @@ impl Owner {
         })
         .await
         .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
+        if self.lifecycle.is_closing() {
+            return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+        }
         if matches!(
             &configured,
             Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
@@ -298,18 +308,26 @@ impl Owner {
             StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
         })?;
         let lifecycle = &mut self.lifecycle;
+        let mut routes = lifecycle.route_view();
         let state = &self.state;
         let legacy_replay = self.legacy_replay.as_ref();
-        let progress = configured
-            .drive(&mut self.inbound, send, current, |incoming| {
+        // The auction owns its peer futures. Cancelling it here leaves the
+        // blocking input freeze and any subsequent replica work owned by the driver.
+        let progress = tokio::select! {
+            biased;
+            () = routes.wait_until_closing() => return Err(PrepareError::Failed("AUCTION_CANCELLED")),
+            progress = configured.drive(&mut self.inbound, send, current, |incoming| {
                 if incoming.topic == EpochTopic::LegacyReadiness {
                     let utc = legacy_replay_clock(legacy_replay, clock, peers_current());
                     lifecycle.receive_legacy_readiness(state, incoming, utc);
                 } else {
                     receive_prior_epoch(lifecycle, state, incoming, peers_current());
                 }
-            })
-            .await;
+            }) => progress,
+        };
+        if routes.is_closing() {
+            return Err(PrepareError::Failed("AUCTION_CANCELLED"));
+        }
         match progress {
             Progress::Completed if current() => {}
             Progress::Expired => return Err(PrepareError::Failed("AUCTION_EXPIRED")),
@@ -410,6 +428,7 @@ impl Owner {
         }
         let members = peers.incarnations();
         let state = self.state.clone();
+        let routes = self.lifecycle.route_view();
         let configured = tokio::task::spawn_blocking(move || {
             let node = &state.config().forecasting.node_id;
             let input = state
@@ -417,6 +436,9 @@ impl Owner {
                 .map_err(|_| {
                     PrepareError::Invalid("incompatible calibration or unavailable forecast")
                 })?;
+            if routes.is_closing() {
+                return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+            }
             Ok(ConfiguredEpoch::begin(
                 input,
                 &snapshot,
@@ -429,6 +451,9 @@ impl Owner {
         })
         .await
         .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
+        if self.lifecycle.is_closing() {
+            return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+        }
         if matches!(
             &configured,
             Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
@@ -450,6 +475,9 @@ impl Owner {
                 receive_prior_epoch(lifecycle, state, incoming, peers_current());
             })
             .await;
+        if self.lifecycle.is_closing() {
+            return Err(PrepareError::Failed("PREPARATION_STOPPED"));
+        }
         match progress {
             Progress::Completed if current() => {}
             Progress::Completed | Progress::PeerChanged => {

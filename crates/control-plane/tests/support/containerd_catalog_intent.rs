@@ -374,17 +374,52 @@ pub(crate) async fn verify_http_dispatch(
         )
     };
 
+    let capacity = state.invocation().capacity();
+    let generation = capacity.active_generation(name).unwrap();
+    let lease = capacity.try_acquire(&generation, || {}).unwrap();
+    let before = task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.status, TaskStatus::Running);
+
     state.arm_catalog_fault(FaultPoint::AfterFileSync);
     assert_eq!(delete().await.unwrap().status().as_u16(), 503);
     assert_eq!(catalog.load(LIMITS).unwrap(), [entry.clone()]);
     assert_eq!(
-        task.observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
+        task.observe(&client, config.timeout).await.unwrap(),
+        Some(before),
     );
+    assert_eq!(capacity.active_generation(name), Some(generation.clone()));
+    assert_eq!(capacity.in_flight(name), 1);
+    assert!(capacity.try_acquire(&generation, || {}).is_none());
+    drop(lease);
+
+    let after_rollback = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/functions/{name}:invoke"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "input": {"iterations": 0, "working_set_bytes": 0, "seed": seed + 1}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = after_rollback.status();
+    let body = axum::body::to_bytes(after_rollback.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(status.as_u16(), 200, "{}", String::from_utf8_lossy(&body));
+    let invoked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(invoked["output"], seed + 1);
+    assert_ne!(invoked["executionId"], execution_id);
+    assert_eq!(capacity.active_generation(name), Some(generation));
 
     let token = u128::from_be_bytes(published.identity.token);
     let receipt_path =
@@ -751,6 +786,37 @@ pub(crate) async fn verify_published_startup(
     )
     .await
     .unwrap();
+    let metadata = ContainerRecord::new(
+        &namespace,
+        &identity.container_id,
+        &identity.snapshot_key,
+        identity.token,
+    )
+    .unwrap();
+    let cgroup_path = |container: nanofaas_containerd_transport_probe::Container| {
+        let spec = container
+            .spec
+            .expect("the daemon stores the OCI specification");
+        serde_json::from_slice::<serde_json::Value>(&spec.value).unwrap()["linux"]["cgroupsPath"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cgroup_before = cgroup_path(
+        metadata
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    let parent = config
+        .cgroups_path
+        .as_deref()
+        .expect("the native fixture supplies a delegated cgroupfs parent");
+    assert_eq!(
+        cgroup_before,
+        format!("{}/{}", parent.trim_end_matches('/'), identity.container_id)
+    );
     let task = Task::new(&namespace, &identity.container_id).unwrap();
     let before = task
         .observe(&client, config.timeout)
@@ -773,7 +839,51 @@ pub(crate) async fn verify_published_startup(
         })
         .to_string(),
     );
-    catalog.save(&[legacy], LIMITS).unwrap();
+    // Put both a pending attempt and an untracked lookalike on the same
+    // daemon. They use the same image and have passed the same readiness probe.
+    let pending = prepare(&config, image).await.unwrap();
+    let untracked = prepare(&config, image).await.unwrap();
+    let mut pending_objects = BTreeMap::new();
+    pending
+        .store_attempt(&mut pending_objects, LIMITS.max_bytes)
+        .unwrap();
+    let pending_entry = deployment_entry("startup-mixed-pending", pending_objects);
+    catalog.save(&[legacy, pending_entry], LIMITS).unwrap();
+    let launch_spec = spec(json!({
+        "name": name,
+        "image": image,
+        "executionMode": "DEPLOYMENT"
+    }))
+    .to_function_spec();
+    let pending_endpoint = pending.launch_ready(&config, &launch_spec).await.unwrap();
+    let untracked_endpoint = untracked.launch_ready(&config, &launch_spec).await.unwrap();
+    assert_ne!(pending_endpoint, endpoint);
+    assert_ne!(untracked_endpoint, endpoint);
+    assert_ne!(untracked_endpoint, pending_endpoint);
+    let pending_id = &pending.record().identity;
+    let pending_task = Task::new(&namespace, &pending_id.container_id).unwrap();
+    let untracked_id = &untracked.record().identity;
+    let untracked_task = Task::new(&namespace, &untracked_id.container_id).unwrap();
+    let untracked_metadata = ContainerRecord::new(
+        &namespace,
+        &untracked_id.container_id,
+        &untracked_id.snapshot_key,
+        untracked_id.token,
+    )
+    .unwrap();
+    let untracked_before = untracked_task
+        .observe(&client, config.timeout)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(untracked_before.status, TaskStatus::Running);
+    assert!(
+        untracked_metadata
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     let restarted = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
         .await
@@ -782,6 +892,22 @@ pub(crate) async fn verify_published_startup(
         .get_function(name)
         .expect("the published attempt is recovered");
     assert_eq!(recovered.endpoint_url.as_deref(), Some(endpoint.as_str()));
+    let admission = restarted
+        .invocation()
+        .containerd_admission
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        admission.tracked_attempts(name),
+        [identity.container_id.clone()]
+    );
+    assert_eq!(
+        admission
+            .endpoint_for(name, &identity.container_id)
+            .as_deref(),
+        Some(endpoint.as_str()),
+        "the published URL must point to the recovered replica"
+    );
     assert!(matches!(
         restarted.dispatch_lookup(name),
         DispatchLookup::Available(..)
@@ -805,6 +931,42 @@ pub(crate) async fn verify_published_startup(
         .unwrap()
         .unwrap();
     assert_eq!(after, before, "startup must adopt the same task and PID");
+    let cgroup_after = cgroup_path(
+        metadata
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(
+        cgroup_after, cgroup_before,
+        "recovery must preserve the live OCI cgroup path"
+    );
+    assert!(matches!(
+        restarted.dispatch_lookup("startup-mixed-pending"),
+        DispatchLookup::Missing
+    ));
+    assert!(
+        pending_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        untracked_task
+            .observe(&client, config.timeout)
+            .await
+            .unwrap(),
+        Some(untracked_before)
+    );
+    assert!(
+        untracked_metadata
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     let router = crate::api::router(restarted.clone());
     let response = router
@@ -828,19 +990,63 @@ pub(crate) async fn verify_published_startup(
     assert_eq!(invoked["status"], "success");
     assert_eq!(invoked["output"], 37);
 
-    cleanup_catalog_attempt(
-        &config,
-        &entry.deployment_metadata.deployment_objects,
-        LIMITS.max_bytes,
-    )
+    let execution_id = invoked["executionId"].as_str().unwrap();
+    let base = endpoint.strip_suffix("/invoke").unwrap();
+    let receipt = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(config.timeout)
+        .build()
+        .unwrap()
+        .get(format!("{base}/runtime/executions/{execution_id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(receipt["executionId"], execution_id);
+    assert_eq!(receipt["dispatchAttempt"], "1");
+    assert_eq!(receipt["state"], "RELEASED");
+
+    // DELETE must fence an unsent lease before waiting for it to be dropped.
+    let mut lease = admission.acquire(name, "unsent-before-delete", 1).unwrap();
+    let deleting = tokio::spawn(
+        router.oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    );
+    tokio::time::timeout(config.timeout, async {
+        while !admission.tracked_attempts(name).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
     .await
-    .unwrap();
+    .expect("DELETE must remove the recovered membership before draining");
+    assert!(!deleting.is_finished(), "DELETE must wait for the lease");
+    assert!(
+        !lease.mark_dispatched(),
+        "the retired lease cannot send HTTP"
+    );
+    drop(lease);
+    let deleted = tokio::time::timeout(config.timeout, deleting)
+        .await
+        .expect("DELETE must finish after releasing the lease")
+        .unwrap()
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
     assert!(
         task.observe(&client, config.timeout)
             .await
             .unwrap()
             .is_none()
     );
+    cleanup(&config, untracked.record()).await.unwrap();
     restarted.begin_shutdown();
     restarted.join_catalog_mutations().await.unwrap();
     restarted.join_shutdown().await.unwrap();
@@ -1782,27 +1988,23 @@ async fn verify_multi_replica_delete_with_fault(
         "concurrency": 1,
     }));
     let function_spec = resolved.to_function_spec();
-    let prepared1 = prepare(&config, image).await.unwrap();
-    let endpoint1 = prepared1
-        .launch_ready(&config, &function_spec)
-        .await
-        .unwrap();
-    let prepared2 = prepare(&config, image).await.unwrap();
-    let _endpoint2 = prepared2
-        .launch_ready(&config, &function_spec)
-        .await
-        .unwrap();
-    let mut record1 = prepared1.record().clone();
-    record1.phase = AttemptPhase::Published;
-    let mut record2 = prepared2.record().clone();
-    record2.phase = AttemptPhase::Published;
+    let mut records = BTreeMap::new();
+    let mut primary_endpoint = None;
+    for index in 1..=3 {
+        let prepared = prepare(&config, image).await.unwrap();
+        let endpoint = prepared
+            .launch_ready(&config, &function_spec)
+            .await
+            .unwrap();
+        primary_endpoint.get_or_insert(endpoint);
+        let mut record = prepared.record().clone();
+        record.phase = AttemptPhase::Published;
+        records.insert(index, record);
+    }
     let mut objects = BTreeMap::new();
     store(
         &mut objects,
-        &AttemptsRecord::new(
-            AttemptIntent::Desired,
-            BTreeMap::from([(1, record1.clone()), (2, record2.clone())]),
-        ),
+        &AttemptsRecord::new(AttemptIntent::Desired, records.clone()),
         LIMITS.max_bytes,
     )
     .unwrap();
@@ -1811,13 +2013,13 @@ async fn verify_multi_replica_delete_with_fault(
         Some(ExecutionMode::Deployment),
         Some(CONTAINERD_BACKEND_ID.to_owned()),
         None,
-        Some(endpoint1.clone()),
+        primary_endpoint.clone(),
         Some(objects),
-        Some(2),
+        Some(3),
     )
     .unwrap();
     let mut entry = CatalogEntry::new(function_spec, Some(metadata));
-    entry.spec.endpoint_url = Some(endpoint1);
+    entry.spec.endpoint_url = primary_endpoint;
     let unrelated = deployment_entry(
         "other-invalid",
         BTreeMap::from([(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), "{".to_owned())]),
@@ -1832,26 +2034,24 @@ async fn verify_multi_replica_delete_with_fault(
             .unwrap()
     };
 
-    let task1 = Task::new(&namespace, &record1.identity.container_id).unwrap();
-    let task2 = Task::new(&namespace, &record2.identity.container_id).unwrap();
-    assert_eq!(
-        task1
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
-    );
-    assert_eq!(
-        task2
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
-    );
+    let tasks: Vec<_> = records
+        .values()
+        .map(|record| Task::new(&namespace, &record.identity.container_id).unwrap())
+        .collect();
+    let receipt_path = |index: u32| {
+        let token = u128::from_be_bytes(records[&index].identity.token);
+        Path::new(&config.location.receipt_directory).join(format!("{token:032x}.json"))
+    };
+    for task in &tasks {
+        assert_eq!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            TaskStatus::Running
+        );
+    }
 
     let state = crate::AppState::new_with_containerd_provider(settings(), Arc::clone(&config))
         .await
@@ -1864,6 +2064,21 @@ async fn verify_multi_replica_delete_with_fault(
                 .unwrap(),
         )
     };
+
+    assert!(matches!(
+        state.dispatch_lookup(name),
+        DispatchLookup::Available(..)
+    ));
+    assert_eq!(
+        state
+            .invocation()
+            .containerd_admission
+            .as_ref()
+            .unwrap()
+            .tracked_attempts(name)
+            .len(),
+        3
+    );
 
     state.arm_catalog_fault(fault);
     let write_failed = delete().await.unwrap();
@@ -1878,24 +2093,16 @@ async fn verify_multi_replica_delete_with_fault(
             .unwrap()
             .contains("injected catalog fault")
     );
-    assert_eq!(
-        task1
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
-    );
-    assert_eq!(
-        task2
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        TaskStatus::Running
-    );
+    for task in &tasks {
+        assert_eq!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            TaskStatus::Running
+        );
+    }
     let entry = load_target();
     let before = read(
         &entry.deployment_metadata.deployment_objects,
@@ -1906,8 +2113,9 @@ async fn verify_multi_replica_delete_with_fault(
     if fault == FaultPoint::AfterRename {
         assert!(failure["message"].as_str().unwrap().contains("uncertain"));
         assert_eq!(before.intent, AttemptIntent::Cleanup);
-        assert_eq!(before.attempts[&1].identity, record1.identity);
-        assert_eq!(before.attempts[&2].identity, record2.identity);
+        for (index, record) in &records {
+            assert_eq!(before.attempts[index].identity, record.identity);
+        }
         drop(router);
         state.begin_shutdown();
         state.join_catalog_mutations().await.unwrap();
@@ -1917,19 +2125,14 @@ async fn verify_multi_replica_delete_with_fault(
             .unwrap();
         assert!(restarted.get_function(name).is_none());
         assert_eq!(catalog.load(LIMITS).unwrap(), [unrelated]);
-        for (task, record) in [(&task1, &record1), (&task2, &record2)] {
+        for (index, task) in (1..=3).zip(&tasks) {
             assert!(
                 task.observe(&client, config.timeout)
                     .await
                     .unwrap()
                     .is_none()
             );
-            let token = u128::from_be_bytes(record.identity.token);
-            assert!(
-                !Path::new(&config.location.receipt_directory)
-                    .join(format!("{token:032x}.json"))
-                    .exists()
-            );
+            assert!(!receipt_path(index).exists());
         }
         restarted.begin_shutdown();
         restarted.join_catalog_mutations().await.unwrap();
@@ -1938,14 +2141,15 @@ async fn verify_multi_replica_delete_with_fault(
         return;
     }
     assert_eq!(before.intent, AttemptIntent::Desired);
-    assert_eq!(before.attempts.get(&1), Some(&record1));
-    assert_eq!(before.attempts.get(&2), Some(&record2));
+    assert_eq!(before.attempts, records);
 
-    let token2 = u128::from_be_bytes(record2.identity.token);
-    let receipt2 =
-        Path::new(&config.location.receipt_directory).join(format!("{token2:032x}.json"));
-    let withheld = fixture.join("withheld-delete-multi-receipt.json");
-    std::fs::rename(&receipt2, &withheld).unwrap();
+    let withheld = [
+        (1, fixture.join("withheld-delete-multi-1.json")),
+        (3, fixture.join("withheld-delete-multi-3.json")),
+    ];
+    for (index, backup) in &withheld {
+        std::fs::rename(receipt_path(*index), backup).unwrap();
+    }
     let partial = delete().await.unwrap();
     assert_eq!(partial.status().as_u16(), 409);
     let body = axum::body::to_bytes(partial.into_body(), 64 * 1024)
@@ -1954,19 +2158,34 @@ async fn verify_multi_replica_delete_with_fault(
     let partial: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(partial["error"], "FUNCTION_REMOVAL_PENDING");
 
-    assert!(
-        task1
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .is_none(),
-        "the descending cleanup removes index 1 after index 2 fails"
-    );
-    let token1 = u128::from_be_bytes(record1.identity.token);
-    let receipt1 =
-        Path::new(&config.location.receipt_directory).join(format!("{token1:032x}.json"));
-    assert!(!receipt1.exists(), "index 1 was fully removed");
-    assert!(withheld.exists(), "the withheld receipt still owns index 2");
+    for (index, task) in (1..=3).zip(&tasks) {
+        assert!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .is_none(),
+            "cleanup must attempt to stop every task, including index {index}"
+        );
+        let identity = &records[&index].identity;
+        let metadata = ContainerRecord::new(
+            &namespace,
+            &identity.container_id,
+            &identity.snapshot_key,
+            identity.token,
+        )
+        .unwrap();
+        assert_eq!(
+            metadata
+                .observe_owned(&client, config.timeout)
+                .await
+                .unwrap()
+                .is_some(),
+            index != 2,
+            "only the middle replica has been fully removed"
+        );
+    }
+    assert!(!receipt_path(2).exists());
+    assert!(withheld.iter().all(|(_, backup)| backup.exists()));
     let DispatchLookup::RemovalPending {
         remaining_resources,
         ..
@@ -1974,7 +2193,17 @@ async fn verify_multi_replica_delete_with_fault(
     else {
         panic!("the function must remain fenced after partial cleanup");
     };
-    assert_eq!(remaining_resources, [record2.identity.container_id.clone()]);
+    let expected_remaining: BTreeSet<_> = [1, 3]
+        .map(|index| records[&index].identity.container_id.clone())
+        .into();
+    assert_eq!(remaining_resources.len(), 2);
+    assert_eq!(
+        remaining_resources.into_iter().collect::<BTreeSet<_>>(),
+        expected_remaining
+    );
+    for id in &expected_remaining {
+        assert!(partial["message"].as_str().unwrap().contains(id));
+    }
     let rejected = router
         .clone()
         .oneshot(
@@ -1986,6 +2215,24 @@ async fn verify_multi_replica_delete_with_fault(
         .await
         .unwrap();
     assert_eq!(rejected.status().as_u16(), 409);
+    let scale = router
+        .clone()
+        .oneshot(
+            Request::put(format!("/v1/functions/{name}/replicas"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"replicas":4}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scale.status().as_u16(), 409);
+    let scale: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(scale.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scale["error"], "FUNCTION_REMOVAL_PENDING");
     let entry = load_target();
     let pending = read(
         &entry.deployment_metadata.deployment_objects,
@@ -1994,8 +2241,10 @@ async fn verify_multi_replica_delete_with_fault(
     .unwrap()
     .unwrap();
     assert_eq!(pending.intent, AttemptIntent::Cleanup);
-    assert_eq!(pending.attempts[&1].identity, record1.identity);
-    assert_eq!(pending.attempts[&2].identity, record2.identity);
+    assert_eq!(pending.attempts.len(), records.len());
+    for (index, record) in &records {
+        assert_eq!(pending.attempts[index].identity, record.identity);
+    }
     assert!(
         pending
             .attempts
@@ -2020,7 +2269,9 @@ async fn verify_multi_replica_delete_with_fault(
         "startup keeps the exact intent after partial cleanup"
     );
 
-    std::fs::rename(&withheld, &receipt2).unwrap();
+    for (index, backup) in &withheld {
+        std::fs::rename(backup, receipt_path(*index)).unwrap();
+    }
     let retried = crate::api::router(restarted.clone())
         .oneshot(
             Request::delete(format!("/v1/functions/{name}"))
@@ -2032,26 +2283,245 @@ async fn verify_multi_replica_delete_with_fault(
     assert_eq!(retried.status().as_u16(), 204);
     assert_eq!(catalog.load(LIMITS).unwrap(), [unrelated]);
     assert!(restarted.get_function(name).is_none());
-    assert!(
-        task1
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        task2
-            .observe(&client, config.timeout)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(!receipt1.exists() && !receipt2.exists());
+    for (index, task) in (1..=3).zip(&tasks) {
+        assert!(
+            task.observe(&client, config.timeout)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!receipt_path(index).exists());
+    }
 
     restarted.begin_shutdown();
     restarted.join_catalog_mutations().await.unwrap();
     restarted.join_shutdown().await.unwrap();
     std::fs::remove_file(catalog_path).unwrap();
+}
+
+/// Fail Task/Start and the bridge DEL in one registration, then recover the
+/// same attempt from the saved Cleanup intent.
+pub(crate) async fn verify_failed_start_cleanup(
+    fixture: &Path,
+    config: Arc<ContainerdConfig>,
+    image: &str,
+) {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    use axum::{body::Body, http::Request};
+    use nanofaas_containerd_transport_probe::first_task_address;
+    use tower::ServiceExt;
+
+    use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
+
+    let faults = fixture.join("failed-start-fixture");
+    fs::create_dir(&faults).unwrap();
+    let mut config = (*config).clone();
+    for plugin in fs::read_dir(&config.plugin_directory).unwrap() {
+        let plugin = plugin.unwrap();
+        let name = plugin.file_name();
+        let target = if name == "bridge" {
+            faults.join("real-bridge")
+        } else {
+            faults.join(name)
+        };
+        std::os::unix::fs::symlink(plugin.path(), target).unwrap();
+    }
+    std::os::unix::fs::symlink(&config.runtime.binary_name, faults.join("real-crun")).unwrap();
+    let write_script = |name, script| {
+        let path = faults.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let runtime = write_script(
+        "fail-start",
+        r#"#!/bin/sh
+set -eu
+fixture=${0%/*}
+for arg do
+    if [ "$arg" = start ]; then
+        for id do :; done
+        printf '%s\n' "$id" >> "$fixture/start-failures"
+        exit 23
+    fi
+done
+exec "$fixture/real-crun" "$@"
+"#,
+    );
+    write_script(
+        "bridge",
+        r#"#!/bin/sh
+set -eu
+fixture=${0%/*}
+if [ "$CNI_COMMAND" = DEL ] && [ -f "$fixture/block-del" ]; then
+    cat >/dev/null
+    printf '%s\n' "$CNI_CONTAINERID" >> "$fixture/del-failures"
+    exit 24
+fi
+exec "$fixture/real-bridge" "$@"
+"#,
+    );
+    let block_del = faults.join("block-del");
+    fs::write(&block_del, []).unwrap();
+    config.runtime.binary_name = runtime.to_str().unwrap().into();
+    config.plugin_directory = faults.clone();
+    let config = Arc::new(config);
+    let name = "failed-start-cleanup";
+    let catalog_path = fixture.join("failed-start-cleanup.json");
+    let catalog = Catalog::new(catalog_path.clone());
+    let open = || {
+        crate::AppState::new_with_containerd_provider(
+            Config {
+                experimental_in_memory: false,
+                catalog_path: catalog_path.clone(),
+                ..Config::default()
+            },
+            Arc::clone(&config),
+        )
+    };
+    let state = open().await.unwrap();
+    let registration = spec(json!({
+        "name": name, "image": image, "executionMode": "DEPLOYMENT"
+    }));
+    assert!(matches!(
+        state.register_function(registration).await,
+        Err(MutationError::Provider)
+    ));
+    let [saved]: [CatalogEntry; 1] = catalog.load(LIMITS).unwrap().try_into().unwrap();
+    let record = read(
+        &saved.deployment_metadata.deployment_objects,
+        LIMITS.max_bytes,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(record.intent, AttemptIntent::Cleanup);
+    let attempt = record.single_attempt().unwrap();
+    assert_eq!(attempt.phase, AttemptPhase::Pending);
+    let id = &attempt.identity;
+    let token = format!("{:032x}", u128::from_be_bytes(id.token));
+    assert_eq!(
+        fs::read_to_string(faults.join("start-failures")).unwrap(),
+        format!("{}\n", id.container_id)
+    );
+    assert_eq!(
+        fs::read_to_string(faults.join("del-failures")).unwrap(),
+        format!("{token}\n")
+    );
+
+    let receipts =
+        CniAttachmentStore::new(&config.location.receipt_directory, config.max_receipt_bytes);
+    let receipt = receipts
+        .read_owned(&token, &config.location.namespace, &id.container_id)
+        .unwrap();
+    let namespace_path = Path::new(&config.location.state_directory).join(format!("{token}.netns"));
+    let address = first_task_address(
+        receipt.add_result.as_ref().unwrap(),
+        &namespace_path,
+        "eth0",
+    )
+    .unwrap()
+    .unwrap();
+    let allocation = fixture
+        .join("ipam")
+        .join(&config.network_name)
+        .join(address.to_string());
+    assert!(allocation.is_file());
+    let snapshot_info = || {
+        Command::new("ctr")
+            .args([
+                "--address",
+                &config.location.socket_path,
+                "--namespace",
+                &config.location.namespace,
+                "snapshots",
+                "--snapshotter",
+                "overlayfs",
+                "info",
+                &id.snapshot_key,
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(snapshot_info().status.success());
+    let expect_fenced = |state: &crate::AppState| {
+        let DispatchLookup::RemovalPending {
+            remaining_resources,
+            ..
+        } = state.dispatch_lookup(name)
+        else {
+            panic!("the failed registration must stay fenced");
+        };
+        assert_eq!(remaining_resources, [id.container_id.clone()]);
+    };
+    expect_fenced(&state);
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    drop(state);
+
+    let restarted = open().await.unwrap();
+    expect_fenced(&restarted);
+    assert_eq!(catalog.load(LIMITS).unwrap(), [saved]);
+    assert!(allocation.is_file());
+    assert_eq!(
+        fs::read_to_string(faults.join("del-failures")).unwrap(),
+        format!("{token}\n{token}\n")
+    );
+    fs::remove_file(block_del).unwrap();
+    let deleted = crate::api::router(restarted.clone())
+        .oneshot(
+            Request::delete(format!("/v1/functions/{name}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+    assert!(catalog.load(LIMITS).unwrap().is_empty());
+    assert!(!allocation.exists());
+    assert!(!namespace_path.exists());
+    assert!(matches!(
+        receipts.read_owned(&token, &config.location.namespace, &id.container_id),
+        Err(CniAttachmentError::Missing)
+    ));
+    let snapshot = snapshot_info();
+    let reason = String::from_utf8_lossy(&snapshot.stderr);
+    assert!(
+        !snapshot.status.success() && reason.contains("not found"),
+        "{reason}"
+    );
+    let namespace = config.location.namespace.parse().unwrap();
+    let (client, _) = connect_version(
+        Path::new(&config.location.socket_path),
+        &namespace,
+        config.timeout,
+    )
+    .await
+    .unwrap();
+    let metadata =
+        ContainerRecord::new(&namespace, &id.container_id, &id.snapshot_key, id.token).unwrap();
+    assert!(
+        metadata
+            .observe_owned(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        Task::new(&namespace, &id.container_id)
+            .unwrap()
+            .observe(&client, config.timeout)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    restarted.begin_shutdown();
+    restarted.join_catalog_mutations().await.unwrap();
+    restarted.join_shutdown().await.unwrap();
+    fs::remove_file(catalog_path).unwrap();
+    fs::remove_dir_all(faults).unwrap();
 }
 
 /// Startup resolves ownership before any runtime call. A valid pending attempt

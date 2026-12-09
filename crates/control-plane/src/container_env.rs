@@ -1,15 +1,17 @@
 use crate::java_text::java_is_blank;
 use nanofaas_protocol::{FunctionSpec, RuntimeMode};
 
+pub(crate) const TIMEOUT_ENV: &str = "TIMEOUT_MS";
+pub(crate) const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
+
 const RESERVED_ENV: [&str; 6] = [
     "FUNCTION_NAME",
     "WARM",
-    "TIMEOUT_MS",
+    TIMEOUT_ENV,
     "EXECUTION_MODE",
     "WATCHDOG_CMD",
     "CALLBACK_URL",
 ];
-const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
 
 /// Distinguishes an explicit runtime `null` from missing or invalid metadata.
 #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
@@ -43,7 +45,7 @@ pub(crate) fn runtime_environment(
             spec.name.clone().unwrap_or_default(),
         ),
         ("WARM".to_owned(), "true".to_owned()),
-        ("TIMEOUT_MS".to_owned(), timeout.clone()),
+        (TIMEOUT_ENV.to_owned(), timeout.clone()),
     ];
     if spec.timeout_ms.is_some()
         && !spec

@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
@@ -226,7 +226,7 @@ impl Harness {
             let elapsed = reader.fetch_add(step_nanos, Ordering::SeqCst);
             base + Duration::from_nanos(elapsed)
         });
-        Self::with_clock(strategy, max_pending, base, clock, None)
+        Self::with_clock(strategy, max_pending, base, clock, Some(offset))
     }
 
     fn with_clock(
@@ -307,10 +307,12 @@ impl Harness {
     // The rejected owned entry is returned unchanged, matching the engine contract.
     #[allow(clippy::result_large_err)]
     fn enqueue(&self, ticket: SchedulingTicket) -> Result<(), PendingEntry<Arc<Payload>>> {
-        self.engine.enqueue(
-            PendingEntry::new(ticket, Arc::new(Payload::new(Arc::clone(&self.drops)))),
-            100_000,
-        )
+        self.engine
+            .enqueue(
+                PendingEntry::new(ticket, Arc::new(Payload::new(Arc::clone(&self.drops)))),
+                100_000,
+            )
+            .map(drop)
     }
 
     fn switch(&self, target: StrategyKind) -> Result<SwitchOutcome, SwitchError> {
@@ -933,6 +935,9 @@ fn switch_timeout_leaves_the_old_strategy_and_queue_whole() {
         );
         harness.enqueue(ticket).expect("admitted");
     }
+    let wait = Duration::from_secs(10);
+    let delayed = harness.ticket("late", &generation, 3, harness.base + wait, None);
+    harness.enqueue(delayed).expect("admitted delayed work");
     let outcomes = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&outcomes);
     harness.set_observer(Arc::new(move |_, outcome, _| {
@@ -944,16 +949,166 @@ fn switch_timeout_leaves_the_old_strategy_and_queue_whole() {
         Err(SwitchError::Timeout)
     );
     assert_eq!(harness.engine.active_strategy(), StrategyKind::PerFunction);
-    assert_eq!(harness.engine.reserved_count_total(), 3);
+    assert_eq!(harness.engine.reserved_count_total(), 4);
     assert_eq!(harness.engine.index_size(), 3);
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
     assert_eq!(
         *outcomes.lock().expect("outcome lock"),
         vec![SwitchOutcome::Refused]
     );
 
-    harness.engine.pass().expect("pass");
-    assert_eq!(harness.submitted_ids(), vec!["e0"]);
-    assert_eq!(harness.engine.reserved_count_total(), 2);
+    for _ in 0..3 {
+        harness.engine.pass().expect("pass");
+    }
+    assert_eq!(harness.submitted_ids(), vec!["e0", "e1", "e2"]);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
+    harness.advance(wait);
+    harness
+        .engine
+        .pass()
+        .expect("pass after delayed work becomes due");
+    assert_eq!(harness.submitted_ids(), vec!["e0", "e1", "e2", "late"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    drop(harness.dispatch.take_held_leases());
+}
+
+#[test]
+fn delayed_only_backlog_counts_against_the_switch_rebuild_cap() {
+    let count = crate::scheduler_engine::MAX_SWITCH_REBUILD_TICKETS + 1;
+    let harness = Harness::manual(StrategyKind::PerFunction, count);
+    let generation = harness.register("echo", 1);
+    let delay = Duration::from_secs(1);
+    for sequence in 0..count {
+        let ticket = harness.ticket(
+            &format!("late-{sequence}"),
+            &generation,
+            sequence as i64,
+            harness.base + delay,
+            None,
+        );
+        harness.enqueue(ticket).expect("admitted");
+    }
+    assert_eq!(harness.engine.index_size(), 0);
+    assert_eq!(
+        harness.switch(StrategyKind::SharedQueue),
+        Err(SwitchError::TemporaryCap)
+    );
+    assert_eq!(harness.engine.active_strategy(), StrategyKind::PerFunction);
+    assert_eq!(harness.engine.index_size(), 0);
+    assert_eq!(harness.engine.metadata_counts().delayed, count);
+    assert_eq!(harness.engine.reserved_count_total(), count);
+
+    harness.advance(delay);
+    harness
+        .engine
+        .pass()
+        .expect("pass under the original strategy");
+    assert_eq!(harness.submitted_ids(), vec!["late-0"]);
+    assert_eq!(harness.engine.reserved_count_total(), count - 1);
+    drop(harness.dispatch.take_held_leases());
+}
+
+#[test]
+fn clock_correction_during_a_switched_claim_preserves_its_due_time() {
+    let harness = Harness::manual(StrategyKind::PerFunction, 16);
+    let generation = harness.register("echo", 1);
+    let delay = Duration::from_secs(1);
+    let ticket = harness.ticket("claim", &generation, 0, harness.base + delay, None);
+    harness.advance(delay);
+    harness.enqueue(ticket).expect("admitted");
+
+    let weak_engine = harness.weak_engine();
+    let offset = harness.offset_handle();
+    let switched = AtomicBool::new(false);
+    harness.set_acquire_hook(Arc::new(move |_| {
+        if !switched.swap(true, Ordering::SeqCst) {
+            let engine = weak_engine.upgrade().expect("engine alive");
+            assert_eq!(
+                engine.switch_to(StrategyKind::SharedQueue),
+                Ok(SwitchOutcome::Committed)
+            );
+            offset.store(0, Ordering::SeqCst);
+        }
+        AcquireAction::Grant
+    }));
+
+    harness.engine.pass().expect("pass with a clock correction");
+    assert_eq!(harness.engine.active_strategy(), StrategyKind::SharedQueue);
+    assert_eq!(harness.engine.index_size(), 0);
+    assert_eq!(harness.engine.metadata_counts().delayed, 1);
+    assert_eq!(harness.engine.reserved_count_total(), 1);
+    assert_eq!(harness.dispatch.released_count(), 1);
+
+    harness.advance(delay - Duration::from_nanos(1));
+    harness
+        .engine
+        .pass()
+        .expect("still before the original due time");
+    assert!(harness.submitted_ids().is_empty());
+    harness.advance(Duration::from_nanos(1));
+    harness.engine.pass().expect("original due time");
+    assert_eq!(harness.submitted_ids(), vec!["claim"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
+    drop(harness.dispatch.take_held_leases());
+}
+
+#[test]
+fn enqueue_and_expiry_racing_a_switch_keep_each_ticket_exactly_once() {
+    let base = Instant::now();
+    let reads_until_pause = Arc::new(AtomicUsize::new(0));
+    let pause = Arc::clone(&reads_until_pause);
+    let (entered_tx, entered) = mpsc::channel();
+    let (racer_tx, racer) = mpsc::channel();
+    let racer = Mutex::new(racer);
+    let clock: Arc<dyn Fn() -> Instant + Send + Sync> = Arc::new(move || {
+        if pause.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            entered_tx.send(()).unwrap();
+            racer
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+        }
+        base
+    });
+    let harness = Harness::with_clock(StrategyKind::PerFunction, 16, base, clock, None);
+    let generation = harness.register("echo", 3);
+    for (id, sequence, deadline) in [("due", 0, Some(base)), ("ready", 1, None)] {
+        harness
+            .enqueue(harness.ticket(id, &generation, sequence, base, deadline))
+            .expect("admitted");
+    }
+
+    let late = harness.ticket("late", &generation, 2, base, None);
+    // Skip the switch's start timestamp, the rebuild deadline and the
+    // first candidate entry. Pause on the second entry under the gate.
+    reads_until_pause.store(4, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let switcher = scope.spawn(|| harness.switch(StrategyKind::SharedQueue));
+        entered
+            .recv_timeout(Duration::from_secs(3))
+            .expect("rebuild entered");
+        let concurrent = scope.spawn(|| {
+            racer_tx.send(()).unwrap();
+            harness.enqueue(late).expect("admitted during the switch");
+            harness.engine.pass().expect("concurrent pass");
+        });
+        assert_eq!(switcher.join().unwrap(), Ok(SwitchOutcome::Committed));
+        concurrent.join().unwrap();
+    });
+
+    assert_eq!(harness.engine.active_strategy(), StrategyKind::SharedQueue);
+    harness.engine.pass().expect("drain remaining work");
+    harness
+        .engine
+        .pass()
+        .expect("idle pass must not repeat notifications");
+    let mut dispatched = harness.submitted_ids();
+    dispatched.sort_unstable();
+    assert_eq!(dispatched, vec!["late", "ready"]);
+    assert_eq!(harness.expired_ids(), vec!["due"]);
+    assert_eq!(harness.engine.reserved_count_total(), 0);
     drop(harness.dispatch.take_held_leases());
 }
 

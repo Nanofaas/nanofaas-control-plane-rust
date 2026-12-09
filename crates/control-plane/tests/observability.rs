@@ -3,7 +3,7 @@ mod common;
 
 use common::process::isolated_command;
 use common::{TestServer, request};
-use nanofaas_control_plane::Config;
+use nanofaas_control_plane::{Config, config::MetricsProfile};
 use serde_json::Value;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
@@ -185,8 +185,17 @@ async fn basic_metrics_are_management_only_and_omit_soak_metrics() {
 
 #[tokio::test]
 async fn soak_metrics_track_live_owners_and_release_after_completion() {
+    for profile in [
+        MetricsProfile::Basic,
+        MetricsProfile::Advanced,
+        MetricsProfile::Soak,
+    ] {
+        assert_owner_metrics_for_profile(profile).await;
+    }
+}
+
+async fn assert_owner_metrics_for_profile(profile: MetricsProfile) {
     use common::{FakeUpstream, FakeUpstreamConfig};
-    use nanofaas_control_plane::config::MetricsProfile;
     use serde_json::json;
     use tokio::sync::watch;
     let (release, gate) = watch::channel(false);
@@ -199,7 +208,7 @@ async fn soak_metrics_track_live_owners_and_release_after_completion() {
     .await;
     let server = TestServer::start(Config {
         experimental_in_memory: true,
-        metrics_profile: MetricsProfile::Soak,
+        metrics_profile: profile,
         ..Config::default()
     })
     .await;
@@ -235,15 +244,18 @@ async fn soak_metrics_track_live_owners_and_release_after_completion() {
     .await;
     assert_eq!(metric(during.text(), "execution_store_size"), 0);
     assert_eq!(metric(during.text(), "execution_in_flight_records"), 1);
-    assert_eq!(
-        metric(during.text(), "invocation_execution_reservations"),
-        1
-    );
-    assert_eq!(
-        metric(during.text(), "invocation_canonical_input_bytes"),
-        65
-    );
-    assert_eq!(metric(during.text(), "execution_waiters_retained"), 1);
+    let owner_gauges = [
+        ("invocation_execution_reservations", 1),
+        ("invocation_canonical_input_bytes", 65),
+        ("execution_waiters_retained", 1),
+    ];
+    for (name, occupied) in owner_gauges {
+        if profile == MetricsProfile::Soak {
+            assert_eq!(metric(during.text(), name), occupied);
+        } else {
+            assert!(!during.text().contains(name), "{profile:?} exposes {name}");
+        }
+    }
     release.send(true).unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), caller)
@@ -262,13 +274,11 @@ async fn soak_metrics_track_live_owners_and_release_after_completion() {
     )
     .await;
     assert_eq!(metric(after.text(), "execution_store_size"), 1);
-    for name in [
-        "execution_in_flight_records",
-        "invocation_execution_reservations",
-        "invocation_canonical_input_bytes",
-        "execution_waiters_retained",
-    ] {
-        assert_eq!(metric(after.text(), name), 0, "{name} remains owned");
+    assert_eq!(metric(after.text(), "execution_in_flight_records"), 0);
+    if profile == MetricsProfile::Soak {
+        for (name, _) in owner_gauges {
+            assert_eq!(metric(after.text(), name), 0, "{name} remains owned");
+        }
     }
     server.shutdown().await;
     upstream.shutdown().await;

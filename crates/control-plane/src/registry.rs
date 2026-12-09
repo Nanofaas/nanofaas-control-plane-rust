@@ -369,6 +369,7 @@ impl AutoscaleTarget {
 pub(crate) struct ControlSnapshot {
     pub(crate) generation: u64,
     pub(crate) name: String,
+    pub(crate) managed: bool,
     pub(crate) concurrency: i32,
     pub(crate) queue_size: i32,
     pub(crate) control: Option<ConcurrencyControlConfig>,
@@ -461,8 +462,8 @@ impl std::fmt::Display for RegistryError {
     }
 }
 
-/// The outcome of a registry-level PATCH, before the caller decides whether a
-/// durable save is needed.
+/// The response and whether PATCH changed the registry or finished a pending
+/// provider update. The registry reports its own change before any durable save.
 #[derive(Debug)]
 pub(crate) struct UpdateResult {
     pub(crate) response: FunctionResponse,
@@ -1395,6 +1396,7 @@ impl Registry {
             .map(|function| ControlSnapshot {
                 generation: function.generation,
                 name: function.response.name.clone(),
+                managed: function.response.effective_execution_mode == ExecutionMode::Deployment,
                 concurrency: function.response.concurrency,
                 queue_size: function.response.queue_size,
                 control: function
@@ -1533,6 +1535,140 @@ fn bounded_reason(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::DeploymentMetadata;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_reload_and_reregistration_discard_pending_application_markers() {
+        use crate::catalog::{Catalog, CatalogLimits};
+
+        const LIMIT: usize = 1 << 20;
+        let spec = serde_json::from_value(json!({
+            "name":"echo", "image":"unused", "executionMode":"DEPLOYMENT",
+            "timeoutMs":50_000,
+        }))
+        .unwrap();
+        let mode = Some(ExecutionMode::Deployment);
+        let mut metadata = DeploymentMetadata::non_managed(mode, None);
+        metadata.deployment_backend = Some("k8s".into());
+        metadata.desired_replicas = Some(1);
+        let original = CatalogEntry::new(spec, Some(metadata));
+        let mut registry = Registry::new();
+        registry.register_entry(original.clone(), 1, LIMIT).unwrap();
+        let generation = registry.generation("echo").unwrap();
+        registry.set_pending_update("echo", true);
+        registry.stage_scale("echo", 3, ScaleSource::Explicit);
+        assert!(registry.functions["echo"].pending_update);
+        assert_eq!(
+            registry.functions["echo"].pending_scale,
+            Some(ScaleSource::Explicit)
+        );
+
+        let path = std::env::temp_dir().join(format!(
+            "nanofaas-volatile-application-markers-{}.json",
+            std::process::id(),
+        ));
+        let catalog = Catalog::new(&path);
+        let limits = CatalogLimits {
+            max_functions: 1,
+            max_bytes: LIMIT,
+        };
+        catalog.save(&registry.catalog_entries(), limits).unwrap();
+        let reloaded = Registry::restore(catalog.load(limits).unwrap(), 1, LIMIT).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let record = &reloaded.functions["echo"];
+        assert_eq!(record.entry.spec.timeout_ms, Some(50_000));
+        assert_eq!(record.entry.deployment_metadata.desired_replicas, Some(3));
+        assert!(!record.pending_update);
+        assert_eq!(record.pending_scale, None);
+        assert_ne!(record.generation, generation);
+
+        registry.remove("echo").unwrap().unwrap();
+        registry.register_entry(original, 1, LIMIT).unwrap();
+        let replacement = registry.replica_target("echo").unwrap();
+        assert_eq!(
+            replacement.entry.deployment_metadata.desired_replicas,
+            Some(1)
+        );
+        assert!(!replacement.pending_update);
+        assert_eq!(replacement.pending_scale, None);
+        assert_ne!(replacement.generation, generation);
+    }
+
+    #[test]
+    fn managed_metadata_is_consistent_across_register_get_and_list() {
+        let spec = serde_json::from_value(json!({
+            "name":"echo", "image":"unused", "executionMode":"DEPLOYMENT",
+            "endpointUrl":"http://spec.invalid/invoke"
+        }))
+        .unwrap();
+        let mut metadata = DeploymentMetadata::non_managed(
+            Some(ExecutionMode::Deployment),
+            Some("http://managed.invalid/invoke".into()),
+        );
+        metadata.deployment_backend = Some("k8s".into());
+        metadata.deployment_objects = BTreeMap::from([
+            ("deployment".into(), "fn-echo".into()),
+            ("namespace".into(), "nanofaas-test".into()),
+        ]);
+        let mut registry = Registry::new();
+        let registered = registry
+            .register_entry(CatalogEntry::new(spec, Some(metadata)), 1, 1 << 20)
+            .unwrap();
+        let response = serde_json::to_value(registered).unwrap();
+        assert_eq!(response["requestedExecutionMode"], "DEPLOYMENT");
+        assert_eq!(response["effectiveExecutionMode"], "DEPLOYMENT");
+        assert_eq!(response["deploymentBackend"], "k8s");
+        assert_eq!(response["endpointUrl"], "http://managed.invalid/invoke");
+        assert_eq!(
+            response["deploymentObjects"],
+            json!({"deployment":"fn-echo","namespace":"nanofaas-test"})
+        );
+        assert!(response.get("degradationReason").is_none());
+        assert_eq!(
+            serde_json::to_value(registry.get("echo").unwrap()).unwrap(),
+            response
+        );
+        assert_eq!(
+            serde_json::to_value(registry.list()).unwrap(),
+            json!([response])
+        );
+    }
+
+    #[test]
+    fn function_response_distinguishes_degradation_from_local_execution() {
+        let mut metadata = DeploymentMetadata::non_managed(
+            Some(ExecutionMode::Deployment),
+            Some("http://external.invalid/invoke".into()),
+        );
+        metadata.effective_execution_mode = Some(ExecutionMode::External);
+        metadata.degradation_reason = Some("No provider available".into());
+        let spec = serde_json::from_value(json!({
+            "name":"degraded", "image":"unused", "executionMode":"DEPLOYMENT"
+        }))
+        .unwrap();
+        let degraded =
+            serde_json::to_value(response_for(&CatalogEntry::new(spec, Some(metadata)))).unwrap();
+        assert_eq!(degraded["requestedExecutionMode"], "DEPLOYMENT");
+        assert_eq!(degraded["effectiveExecutionMode"], "EXTERNAL");
+        assert_eq!(degraded["degradationReason"], "No provider available");
+        assert!(degraded.get("deploymentObjects").is_none());
+
+        let spec = serde_json::from_value(json!({
+            "name":"local", "image":"unused", "executionMode":"LOCAL"
+        }))
+        .unwrap();
+        let local = serde_json::to_value(response_for(&CatalogEntry::new(spec, None))).unwrap();
+        assert_eq!(local["requestedExecutionMode"], "LOCAL");
+        assert_eq!(local["effectiveExecutionMode"], "LOCAL");
+        for field in [
+            "deploymentBackend",
+            "degradationReason",
+            "deploymentObjects",
+        ] {
+            assert!(local.get(field).is_none(), "{field}: {local}");
+        }
+    }
 
     #[test]
     fn candidate_shares_untouched_records_until_mutation() {

@@ -851,6 +851,32 @@ mod tests {
     }
 
     #[test]
+    fn signed_monotonic_wrap_preserves_the_solver_deadline_boundary() {
+        let problem = LocalProblem {
+            model: Model::Lsp,
+            memory_capacity_mib: 1,
+            functions: vec![row("f", 3.0, 1)],
+        };
+        let deadline = i64::MAX.wrapping_add(2);
+        let limits = SolveLimits::new(1_000, 10_000, deadline).unwrap();
+        for (now, expected) in [
+            (i64::MAX, SolveStatus::Optimal),
+            (i64::MIN, SolveStatus::Optimal),
+            (deadline, SolveStatus::Deadline),
+            (deadline + 1, SolveStatus::Deadline),
+        ] {
+            let result = LocalReplicaSolver::new(|| now).solve(&problem, &limits);
+            assert_eq!(result.status(), expected);
+            if expected == SolveStatus::Optimal {
+                assert_eq!(result.replicas(), [1]);
+            } else {
+                assert!(result.replicas().is_empty());
+                assert!(result.local().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn invalid_inputs_and_limits_never_publish_a_partial_plan() {
         let solver = LocalReplicaSolver::new(|| 0_i64);
 
@@ -873,6 +899,72 @@ mod tests {
         assert_eq!(unsupported.status(), SolveStatus::Unsupported);
         assert!(unsupported.local().is_empty());
         assert!(unsupported.replicas().is_empty());
+    }
+
+    #[test]
+    fn arithmetic_overflow_and_fractional_fixed_flows_do_not_publish_allocations() {
+        let solver = LocalReplicaSolver::new(|| 0);
+        let mut overflow = row("a", 1.0, 1);
+        overflow.alpha = f64::MAX * 0.6;
+        let second = Function {
+            id: "b".into(),
+            ..overflow.clone()
+        };
+        let overflow = LocalProblem {
+            model: Model::Lsp,
+            memory_capacity_mib: 2,
+            functions: vec![overflow, second],
+        };
+        let base = row("f", 1.0, 1);
+        for problem in [
+            overflow,
+            LocalProblem {
+                model: Model::LsPrX,
+                memory_capacity_mib: 1,
+                functions: vec![Function {
+                    fixed_offload: 0.5,
+                    ..base.clone()
+                }],
+            },
+            LocalProblem {
+                model: Model::LsPrX,
+                memory_capacity_mib: 1,
+                functions: vec![Function {
+                    inbound: 0.5,
+                    ..base.clone()
+                }],
+            },
+            LocalProblem {
+                model: Model::LsPrX,
+                memory_capacity_mib: 1,
+                functions: vec![Function {
+                    demand_seconds: 1e-12,
+                    fixed_local: 1.0,
+                    ..base.clone()
+                }],
+            },
+            LocalProblem {
+                model: Model::LsPrX,
+                memory_capacity_mib: 1,
+                functions: vec![Function {
+                    demand_seconds: EPS,
+                    ..base.clone()
+                }],
+            },
+            LocalProblem {
+                model: Model::LsPrX,
+                memory_capacity_mib: 1,
+                functions: vec![Function {
+                    utilization: 2.0,
+                    ..base
+                }],
+            },
+        ] {
+            let answer = solver.solve(&problem, &fixture_limits());
+            assert_eq!(answer.status(), SolveStatus::Unsupported, "{problem:?}");
+            assert!(answer.replicas().is_empty());
+            assert!(answer.local().is_empty());
+        }
     }
 
     #[test]

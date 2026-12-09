@@ -419,6 +419,58 @@ fn matches_all_published_resource_builder_rows() {
 }
 
 #[test]
+fn deployment_and_service_preserve_name_and_internal_floor() {
+    let mut spec = minimal_spec();
+    spec.name = Some("myFunc".to_string());
+    spec.scaling_config = Some(ScalingConfig {
+        strategy: Some(ScalingStrategy::Internal),
+        min_replicas: Some(3),
+        max_replicas: Some(10),
+        metrics: None,
+        concurrency_control: None,
+    });
+    let builder = KubernetesResourceBuilder::new(None, None);
+    let deployment = builder.deployment(&spec).expect("deployment");
+    assert_eq!(deployment.metadata.name.as_deref(), Some("fn-myFunc"));
+    assert_eq!(deployment.spec.unwrap().replicas, Some(3));
+    assert_eq!(
+        builder.service(&spec).metadata.name.as_deref(),
+        Some("fn-myFunc")
+    );
+}
+
+#[test]
+fn hpa_preserves_order_of_resource_and_external_metrics() {
+    let mut spec = minimal_spec();
+    spec.scaling_config = Some(ScalingConfig {
+        strategy: Some(ScalingStrategy::Hpa),
+        min_replicas: Some(1),
+        max_replicas: Some(10),
+        metrics: Some(vec![
+            ScalingMetric {
+                r#type: Some("cpu".to_string()),
+                target: Some("80".to_string()),
+                query: None,
+            },
+            ScalingMetric {
+                r#type: Some("queue_depth".to_string()),
+                target: Some("5".to_string()),
+                query: None,
+            },
+        ]),
+        concurrency_control: None,
+    });
+    let hpa = KubernetesResourceBuilder::new(None, None)
+        .hpa(&spec)
+        .expect("hpa")
+        .expect("hpa present");
+    let metrics = hpa.spec.unwrap().metrics.expect("hpa metrics");
+    assert_eq!(metrics.len(), 2);
+    assert_eq!(metrics[0].type_, "Resource");
+    assert_eq!(metrics[1].type_, "External");
+}
+
+#[test]
 fn image_pull_policy_defaults_follow_java_blank() {
     let spec = minimal_spec();
     for policy in [None, Some(""), Some("   "), Some("\u{001C}")] {

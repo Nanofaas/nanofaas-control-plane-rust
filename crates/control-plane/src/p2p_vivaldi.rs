@@ -114,11 +114,21 @@ mod tests {
         assert_eq!((node.coord(), node.error()), (ORIGIN, 0.5));
         node.restore(Some(&[1.0, 2.0, 3.0]), Some(f64::INFINITY));
         assert_eq!((node.coord(), node.error()), (ORIGIN, 1.0));
+        for coordinate in [
+            None,
+            Some(&[1.0][..]),
+            Some(&[f64::NAN, 0.0, 0.0][..]),
+            Some(&[1.0, f64::INFINITY, 0.0][..]),
+        ] {
+            node.restore(coordinate, None);
+            assert_eq!((node.coord(), node.error()), (ORIGIN, 1.0));
+        }
     }
 
     #[test]
     fn p2p_vivaldi_drops_bad_updates_and_separates_coincident_nodes() {
         let mut node = Vivaldi::default();
+        node.update(0.0, [1.0; 3], 1.0, || panic!("zero RTT"));
         node.update(-1.0, ORIGIN, 1.0, || panic!("negative RTT"));
         node.update(f64::INFINITY, ORIGIN, 1.0, || panic!("infinite RTT"));
         node.update(50.0, [1e300; 3], 0.5, || panic!("distance overflow"));
@@ -126,6 +136,19 @@ mod tests {
         assert_eq!((node.coord(), node.error()), (ORIGIN, 1.0));
         node.update(40.0, ORIGIN, 1.0, || [3.0, 0.0, 0.0]);
         assert_eq!((node.coord(), node.error()), ([5.0, 0.0, 0.0], 1.0));
+    }
+
+    #[test]
+    fn p2p_vivaldi_two_nodes_converge_from_the_same_origin() {
+        let mut a = Vivaldi::default();
+        let mut b = Vivaldi::default();
+        a.update(50.0, b.coord(), b.error(), || [1.0, 0.0, 0.0]);
+        for _ in 0..300 {
+            b.update(50.0, a.coord(), a.error(), || panic!("nodes are distinct"));
+            a.update(50.0, b.coord(), b.error(), || panic!("nodes are distinct"));
+        }
+        let delta = std::array::from_fn(|axis| a.coord()[axis] - b.coord()[axis]);
+        assert!((magnitude(delta) - 50.0).abs() <= 3.0);
     }
 
     #[test]

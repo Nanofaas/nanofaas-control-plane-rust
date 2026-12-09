@@ -322,6 +322,76 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_and_unit_bids_preserve_demand_with_memory_residual() {
+        use std::collections::BTreeMap;
+
+        let mut offers = [
+            offer("a", 2, 128, 0.1, 1.0),
+            offer("b", 1, 128, 0.4, 0.8),
+            offer("other-version", 20, 128, 0.0, 1.0),
+            offer("other-function", 20, 128, 0.0, 1.0),
+        ];
+        offers[2].version = "v2".into();
+        offers[3].function = "g".into();
+
+        for wanted in [0, 1, 3, 7] {
+            let summarize = |unit_bids| {
+                let demand = Demand {
+                    function: "f",
+                    version: "v1",
+                    generation: 3,
+                    wanted,
+                    gamma: 0.1,
+                };
+                let bids = BidOptions::new(0.01, 0.0, 0.0, unit_bids)
+                    .unwrap()
+                    .define_bids(demand, offers.iter())
+                    .unwrap();
+                let mut summary = BTreeMap::new();
+                for BidProposal { target, bid } in bids {
+                    assert!(matches!(target.as_str(), "a" | "b"));
+                    assert_eq!(
+                        (&*bid.function, &*bid.version, bid.buyer_generation),
+                        ("f", "v1", 3)
+                    );
+                    let quantity = if bid.memory_only {
+                        assert_eq!(bid.quantity, 0);
+                        1
+                    } else {
+                        if unit_bids {
+                            assert_eq!(bid.quantity, 1);
+                        }
+                        bid.quantity
+                    };
+                    *summary
+                        .entry((target, bid.price.to_bits(), bid.memory_only))
+                        .or_insert(0) += quantity;
+                }
+                summary
+            };
+            let aggregate = summarize(false);
+            assert_eq!(aggregate, summarize(true), "wanted={wanted}");
+            for (seller, traffic) in [("a", wanted.min(2)), ("b", (wanted - 2).clamp(0, 1))] {
+                let sum = |memory_only| {
+                    aggregate
+                        .iter()
+                        .filter(|((target, _, memory), _)| {
+                            target == seller && *memory == memory_only
+                        })
+                        .map(|(_, quantity)| *quantity)
+                        .sum::<i64>()
+                };
+                assert_eq!(sum(false), traffic, "{seller}: wanted={wanted}");
+                assert_eq!(
+                    sum(true),
+                    i64::from(wanted > 3),
+                    "{seller}: wanted={wanted}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn invalid_options_and_overflow_cannot_return_partial_bids() {
         assert!(matches!(
             BidOptions::new(0.0, 0.0, 0.0, false),

@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    p2p_application_requests::ApplicationClient,
+    p2p_application_requests::{ApplicationClient, PeerSelection},
     p2p_endpoint::{self, Endpoint},
     p2p_membership_service::ParticipationState,
     p2p_membership_sync::Member,
@@ -133,8 +133,6 @@ impl RemoteResponse {
         }
     }
 }
-
-pub(crate) type PeerSelection = Arc<dyn Fn(&Arc<Member>) -> bool + Send + Sync>;
 
 pub(crate) struct RemotePublication {
     publisher: watch::Sender<Arc<Peers>>,
@@ -885,6 +883,434 @@ fn sync_activation(peers: &mut Peers, table: &PeerTable) -> bool {
 mod tests {
     use super::*;
     use crate::p2p_neighbors::NeighborSettings;
+
+    struct PollFixture {
+        requests: crate::p2p_application_requests::ApplicationRequests,
+        members: watch::Sender<Members>,
+        selected: PeerSelection,
+        _participation: watch::Sender<ParticipationState>,
+    }
+
+    impl PollFixture {
+        fn start(count: usize, latency: LatencySchedule) -> (Self, RemoteNodeInformation) {
+            let peers: Members = (0..count)
+                .map(|index| {
+                    Arc::new(Member {
+                        id: format!("peer-{index:02}"),
+                        address: format!("127.0.0.1:{}", 4200 + index),
+                        namespace: "default".into(),
+                        alias: None,
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+            let (members, view) = watch::channel(peers);
+            let (participation, state) = watch::channel(ParticipationState::Active);
+            let (client, requests) = crate::p2p_application_requests::ApplicationRequests::new();
+            let node = P2pNode::new(
+                PeerTable::new(
+                    NeighborSettings {
+                        max_neighbors: None,
+                        max_latency_ms: None,
+                    },
+                    count,
+                )
+                .unwrap(),
+                Default::default(),
+            );
+            let publication = RemotePublication::new(node.ping_payload());
+            let selected = publication.selection();
+            let remote =
+                RemoteNodeInformation::start(client, view, state, node, publication, latency);
+            (
+                Self {
+                    requests,
+                    members,
+                    selected,
+                    _participation: participation,
+                },
+                remote,
+            )
+        }
+
+        // Real application admission and correlation, with the response
+        // supplied at the membership mailbox instead of a network connection.
+        async fn receive(&mut self, expected_topic: &str) -> (Arc<Member>, String) {
+            use crate::p2p_application_envelope::{self, InboundApplication};
+
+            loop {
+                let crate::p2p_application_requests::Command::Request(command) =
+                    self.requests.commands.recv().await.unwrap()
+                else {
+                    panic!("expected application request");
+                };
+                let member = self
+                    .members
+                    .borrow()
+                    .iter()
+                    .find(|member| member.id == command.peer)
+                    .cloned()
+                    .unwrap();
+                let outbound = self
+                    .requests
+                    .begin(command, Arc::clone(&member), "local")
+                    .unwrap();
+                let InboundApplication::Request { topic, .. } =
+                    p2p_application_envelope::decode(&outbound.bytes).unwrap()
+                else {
+                    panic!("poller must send an application request");
+                };
+                if topic == expected_topic {
+                    return (member, outbound.correlation);
+                }
+                self.requests
+                    .failed(&outbound.correlation, io::ErrorKind::NotFound.into());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn information_poll_drains_a_bounded_round_across_a_second_tick() {
+        use std::collections::BTreeSet;
+        use tokio::time::{advance, timeout};
+
+        const MEMBERS: usize = 12;
+        let (mut fixture, remote) = PollFixture::start(
+            MEMBERS,
+            LatencySchedule {
+                interval: Duration::from_secs(60),
+                timeout: REQUEST_TIMEOUT,
+            },
+        );
+        let start = Instant::now();
+        let reply = include_str!("../../../tools/java-oracles/p2p-node-information/wire.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let mut visited = BTreeSet::new();
+        for batch in 0..3 {
+            let mut held = Vec::new();
+            for _ in 0..MAX_IN_FLIGHT {
+                let (member, correlation) =
+                    timeout(Duration::from_millis(100), fixture.receive(TOPIC))
+                        .await
+                        .expect("each batch must fill all four places");
+                assert!(
+                    visited.insert(member.id.clone()),
+                    "duplicate in the first round"
+                );
+                held.push((member, correlation));
+            }
+            assert!(matches!(
+                fixture.requests.commands.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            advance(Duration::from_millis(1750)).await;
+            remote.settings_source().sync_projection().await.unwrap();
+            assert!(matches!(
+                fixture.requests.commands.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            if batch == 2 {
+                assert!(start.elapsed() > POLL_INTERVAL);
+            }
+            for (member, correlation) in held {
+                let bytes = reply.replace("peer-a", &member.id);
+                fixture
+                    .requests
+                    .complete(&correlation, &member, bytes.as_bytes());
+            }
+        }
+        assert_eq!(visited.len(), MEMBERS);
+        let mut observations = remote.observations.clone();
+        timeout(
+            Duration::from_millis(100),
+            observations.wait_for(|peers| {
+                peers.values().filter(|peer| peer.latest.is_some()).count() == MEMBERS
+            }),
+        )
+        .await
+        .expect("all first-round peers published")
+        .expect("poller still running");
+        assert!(
+            timeout(Duration::from_millis(200), fixture.receive(TOPIC))
+                .await
+                .is_err(),
+            "a tick elapsed during the first round must not enqueue another one"
+        );
+
+        advance(2 * POLL_INTERVAL - start.elapsed()).await;
+        let (member, _) = timeout(Duration::from_millis(100), fixture.receive(TOPIC))
+            .await
+            .expect("next information round must start");
+        assert!(visited.contains(&member.id));
+        remote.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn information_round_discards_a_reply_from_a_retired_activation() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+            response::Response,
+        };
+        use serde_json::Value;
+        use tokio::time::timeout;
+        use tower::ServiceExt;
+
+        const MEMBERS: usize = MAX_IN_FLIGHT + 1;
+        const WATCHDOG: Duration = Duration::from_millis(100);
+        let (mut fixture, remote) = PollFixture::start(
+            MEMBERS,
+            LatencySchedule {
+                interval: Duration::from_secs(60),
+                timeout: REQUEST_TIMEOUT,
+            },
+        );
+        let wire = include_str!("../../../tools/java-oracles/p2p-node-information/wire.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let reply = |member: &Member| wire.replace("peer-a", &member.id);
+        let started = Instant::now();
+        let mut held = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            held.push(timeout(WATCHDOG, fixture.receive(TOPIC)).await.unwrap());
+        }
+        let (peer, old_correlation) = held.pop().unwrap();
+        let old_activation = remote.observations.borrow()[&peer.id].activation.unwrap();
+        assert!(fixture.requests.commands.try_recv().is_err());
+
+        let router = remote.route();
+        let set_mode = |body: &'static str| {
+            router.clone().oneshot(
+                Request::put(format!("/v1/admin/p2p/peers/{}", peer.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let get_information = || {
+            router.clone().oneshot(
+                Request::get(format!("/v1/admin/p2p/peers/{}/information", peer.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let json = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 8192).await.unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            set_mode(r#"{"mode":"EXCLUDED"}"#).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert!(remote.observations.borrow()[&peer.id].activation.is_none());
+        assert_eq!(
+            json(get_information().await.unwrap()).await["state"],
+            "INACTIVE"
+        );
+
+        assert_eq!(
+            set_mode(r#"{"mode":"FORCE_ACTIVE"}"#)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let activation = remote.observations.borrow()[&peer.id].activation.unwrap();
+        assert_ne!(activation, old_activation);
+        fixture
+            .requests
+            .complete(&old_correlation, &peer, reply(&peer).as_bytes());
+
+        // The fifth request cannot start until the poller has joined the old
+        // reply. The other requests remain held and none reached its deadline.
+        let (fifth, correlation) = timeout(WATCHDOG, fixture.receive(TOPIC)).await.unwrap();
+        assert!(started.elapsed() < REQUEST_TIMEOUT);
+        assert_ne!(fifth.id, peer.id);
+        assert!(held.iter().all(|(held, _)| held.id != fifth.id));
+        let missing = json(get_information().await.unwrap()).await;
+        assert_eq!(missing["state"], "NOT_RECEIVED");
+        assert_eq!(missing.get("information"), Some(&Value::Null));
+
+        held.push((fifth, correlation));
+        for (member, correlation) in held {
+            fixture
+                .requests
+                .complete(&correlation, &member, reply(&member).as_bytes());
+        }
+        for _ in 0..MEMBERS {
+            let (member, correlation) = timeout(POLL_INTERVAL + WATCHDOG, fixture.receive(TOPIC))
+                .await
+                .unwrap();
+            let bytes = reply(&member).replace(r#""echo""#, r#""fresh-function""#);
+            fixture
+                .requests
+                .complete(&correlation, &member, bytes.as_bytes());
+        }
+        let mut observations = remote.observations.clone();
+        timeout(
+            WATCHDOG,
+            observations.wait_for(|peers| peers[&peer.id].latest.is_some()),
+        )
+        .await
+        .expect("the next round must publish the reactivated peer")
+        .unwrap();
+        assert!(started.elapsed() >= POLL_INTERVAL);
+        assert_eq!(observations.borrow()[&peer.id].activation, Some(activation));
+        let current = json(get_information().await.unwrap()).await;
+        assert_eq!(current["state"], "CURRENT");
+        assert_eq!(
+            current["information"]["functions"]["data"][0]["name"],
+            "fresh-function"
+        );
+        remote.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn latency_poll_starts_new_rounds_after_a_peer_outlasts_the_interval() {
+        use tokio::time::{advance, timeout};
+
+        let ping_timeout = Duration::from_millis(300);
+        let (mut fixture, remote) = PollFixture::start(
+            2,
+            LatencySchedule {
+                interval: Duration::from_millis(50),
+                timeout: ping_timeout,
+            },
+        );
+        let pong = crate::p2p_latency::encode([1.0, 0.0, 0.0], 0.5);
+        for round in 0..4 {
+            let first = timeout(Duration::from_millis(100), fixture.receive(PING_TOPIC))
+                .await
+                .expect("first peer ping");
+            let second = timeout(Duration::from_millis(100), fixture.receive(PING_TOPIC))
+                .await
+                .expect("second peer ping");
+            let ((slow, _), (fast, correlation)) = if first.0.id == "peer-00" {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            assert_eq!(slow.id, "peer-00");
+            assert_eq!(fast.id, "peer-01");
+            fixture.requests.complete(&correlation, &fast, &pong);
+            assert!(
+                timeout(Duration::from_millis(200), fixture.receive(PING_TOPIC))
+                    .await
+                    .is_err(),
+                "round {round}: the fast peer must not be pinged again while the slow reply is pending"
+            );
+            advance(ping_timeout - Duration::from_millis(200)).await;
+            fixture.requests.expire();
+        }
+        remote.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn excluded_peer_leaves_the_consumer_roster_and_receives_no_endpoint_poll() {
+        use axum::{body::Body, http::Request};
+        use tokio::time::{advance, timeout};
+        use tower::ServiceExt;
+
+        let (mut fixture, remote) = PollFixture::start(
+            2,
+            LatencySchedule {
+                interval: Duration::from_secs(60),
+                timeout: REQUEST_TIMEOUT,
+            },
+        );
+        let members = fixture.members.borrow().clone();
+        let reply = |member: &Member| {
+            Endpoint::new(&member.id, "fixture", "http://127.0.0.1:8080/invoke")
+                .unwrap()
+                .encode()
+        };
+        let bound = Duration::from_millis(100);
+        for _ in 0..2 {
+            let (member, correlation) = timeout(
+                ENDPOINT_INTERVAL + bound,
+                fixture.receive(p2p_endpoint::TOPIC),
+            )
+            .await
+            .expect("both peers must announce endpoints while active");
+            fixture
+                .requests
+                .complete(&correlation, &member, &reply(&member));
+        }
+        let mut observations = remote.observations.clone();
+        timeout(
+            bound,
+            observations.wait_for(|peers| {
+                peers
+                    .values()
+                    .filter(|peer| peer.endpoint.is_some())
+                    .count()
+                    == 2
+            }),
+        )
+        .await
+        .expect("both endpoints must be published")
+        .expect("poller still running");
+
+        // This is the live endpoint roster used to build the offload target set.
+        let endpoints = remote.endpoint_reader();
+        let ids = || {
+            endpoints()
+                .iter()
+                .map(|endpoint| endpoint.node_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), ["peer-00", "peer-01"]);
+        assert!(members.iter().all(|member| (fixture.selected)(member)));
+
+        let routes = remote.route();
+        let mode = |value| {
+            routes.clone().oneshot(
+                Request::put("/v1/admin/p2p/peers/peer-01")
+                    .header("content-type", "application/json")
+                    .body(Body::from(value))
+                    .unwrap(),
+            )
+        };
+        let response = mode(r#"{"mode":"EXCLUDED"}"#).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(ids(), ["peer-00"]);
+        assert!((fixture.selected)(&members[0]));
+        assert!(!(fixture.selected)(&members[1]));
+        let outsider = Arc::new(Member {
+            id: "unknown".into(),
+            ..members[0].as_ref().clone()
+        });
+        assert!(!(fixture.selected)(&outsider));
+
+        advance(ENDPOINT_INTERVAL).await;
+        let (member, correlation) = timeout(bound, fixture.receive(p2p_endpoint::TOPIC))
+            .await
+            .expect("active peer must still be polled");
+        assert_eq!(member.id, "peer-00");
+        fixture
+            .requests
+            .complete(&correlation, &member, &reply(&member));
+        assert!(
+            timeout(bound, fixture.receive(p2p_endpoint::TOPIC))
+                .await
+                .is_err(),
+            "the excluded peer must not get an endpoint request"
+        );
+
+        let response = mode(r#"{"mode":"AUTO"}"#).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!((fixture.selected)(&members[1]));
+        assert_eq!(
+            ids(),
+            ["peer-00"],
+            "the old endpoint must not reappear without a new announcement"
+        );
+        remote.close().await.unwrap();
+    }
 
     #[test]
     fn endpoint_roster_requires_current_membership_and_expires_at_fifteen_seconds() {

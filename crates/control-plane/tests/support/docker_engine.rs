@@ -3,7 +3,7 @@
 //! The Java cases pinned in `tests/fixtures/local-provider/docker-engine.json`
 //! drive request paths, bodies and lifecycle expectations. Local negative
 //! fixtures cover failed pulls, malformed version bootstrap and bounded
-//! responses. No Docker daemon is required.
+//! responses. The opt-in native tests use an isolated Docker daemon.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -13,6 +13,8 @@ mod docker_provider;
 
 #[path = "docker_lifecycle.rs"]
 mod docker_lifecycle;
+#[cfg(all(feature = "forecasting", offload_profiles))]
+pub(crate) use docker_lifecycle::ManagedErrorWorker;
 
 use crate::container_cleanup::cleanup_owned;
 use crate::container_env::runtime_environment;
@@ -32,6 +34,94 @@ async fn connect(server: &FakeDocker) -> DockerEngineClient {
     DockerEngineClient::connect(server.socket())
         .await
         .expect("negotiate the fake Docker API version")
+}
+
+#[tokio::test]
+async fn image_inventory_keeps_untagged_images_and_leaves_the_engine_usable() {
+    use crate::deployment_result::{DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError};
+
+    let images = r#"[{"Id":"sha256:abc","RepoTags":["<none>:<none>"],"RepoDigests":null},
+        {"Id":"sha256:def","RepoTags":["cache:seed"],"RepoDigests":["cache@sha256:first","cache@sha256:second"]}]"#;
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, images),
+        ResponseSpec::json(200, images),
+        ResponseSpec::empty(500),
+        ResponseSpec::json(200, "[{}]"),
+        ResponseSpec::json(200, " ".repeat(DOCKER_IMAGE_INVENTORY_BYTES + 1)),
+        ResponseSpec::json(200, "OK"),
+        ResponseSpec::stalled(200, "[]", Duration::from_secs(1)),
+    ])
+    .await;
+    let engine = connect(&fake).await;
+    let budget = Duration::from_secs(2);
+    let inventory = engine.image_inventory(budget, 2).await.unwrap();
+    assert_eq!(inventory.len(), 2);
+    assert!(inventory[0].references.is_empty());
+    assert!(inventory[0].digest.is_none());
+    assert_eq!(inventory[0].image_id.as_deref(), Some("sha256:abc"));
+    assert_eq!(inventory[1].references, ["cache:seed"]);
+    assert_eq!(inventory[1].digest.as_deref(), Some("cache@sha256:first"));
+    assert!(matches!(
+        engine.image_inventory(budget, 1).await,
+        Err(ImageInventoryError::LimitExceeded)
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.image_inventory(budget, 2).await,
+            Err(ImageInventoryError::Backend)
+        ));
+    }
+    assert!(matches!(
+        engine.image_inventory(budget, 2).await,
+        Err(ImageInventoryError::LimitExceeded)
+    ));
+    engine.ping().await.unwrap();
+    assert!(matches!(
+        engine.image_inventory(Duration::from_millis(100), 2).await,
+        Err(ImageInventoryError::Timeout)
+    ));
+    assert_eq!(fake.requests()[1].path, "/v1.44/images/json?all=1");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Docker daemon with a seeded image"]
+async fn image_inventory_engine_and_cli_report_the_same_native_image_after_tagging() {
+    use crate::cli_command::{CommandSpec, run};
+    use crate::cli_container::CliContainerRuntime;
+    use std::ffi::OsString;
+
+    let (engine, image) = native_engine().await;
+    let cli = CliContainerRuntime::new("docker");
+    let budget = Duration::from_secs(5);
+    let tag = format!("nanofaas-inventory-probe-{}:local", std::process::id());
+    let has_tag = |entries: &[crate::deployment_result::NodeImage]| {
+        entries.iter().any(|entry| {
+            entry.image_id.as_deref() == Some(image.as_str()) && entry.references.contains(&tag)
+        })
+    };
+    assert!(!has_tag(
+        &engine.image_inventory(budget, 100).await.unwrap()
+    ));
+
+    let command = |args: &[&str]| {
+        let mut spec = CommandSpec::new("docker", args.iter().map(OsString::from).collect());
+        spec.timeout = budget;
+        spec
+    };
+    let tagged = run(&command(&["image", "tag", &image, &tag]))
+        .await
+        .unwrap();
+    assert!(tagged.status.success(), "tag with the isolated Engine");
+    let engine_inventory = engine.image_inventory(budget, 100).await;
+    let cli_inventory = cli.image_inventory(budget, 100).await;
+    let removed = run(&command(&["image", "rm", &tag])).await.unwrap();
+    assert!(removed.status.success(), "remove the temporary tag");
+    assert!(has_tag(&engine_inventory.unwrap()));
+    assert!(has_tag(&cli_inventory.unwrap()));
+    assert!(!has_tag(
+        &engine.image_inventory(budget, 100).await.unwrap()
+    ));
 }
 
 #[tokio::test]
@@ -190,6 +280,123 @@ fn host_spec(bind_host: Option<&str>, host_port: u16) -> RunContainerSpec {
         network: None,
         cpuset: None,
         strict_memory: false,
+    }
+}
+
+async fn native_engine() -> (DockerEngineClient, String) {
+    let socket = std::env::var_os("NANOFAAS_TEST_DOCKER_SOCKET")
+        .expect("provide the isolated Docker Engine socket");
+    let image = std::env::var("NANOFAAS_TEST_DOCKER_IMAGE")
+        .expect("provide a local image containing /bin/busybox");
+    assert!(
+        image.starts_with("sha256:"),
+        "use a local immutable image ID"
+    );
+    let engine = DockerEngineClient::connect(socket).await.unwrap();
+    (engine, image)
+}
+
+fn native_spec(
+    prefix: &str,
+    image: &str,
+    index: i32,
+    ports: &crate::container_ports::HostPortAllocator,
+) -> RunContainerSpec {
+    use crate::container_names::{FUNCTION_LABEL, MANAGED_LABEL};
+    use std::net::Ipv4Addr;
+
+    let port = ports.next_port(Ipv4Addr::LOCALHOST.into()).unwrap();
+    RunContainerSpec {
+        saved_prefix: prefix.into(),
+        name: format!("{prefix}-r{index}"),
+        image: image.into(),
+        command: ["/bin/busybox", "sleep", "60"].map(String::from).to_vec(),
+        labels: BTreeMap::from([
+            (MANAGED_LABEL.into(), "true".into()),
+            (FUNCTION_LABEL.into(), prefix.into()),
+        ]),
+        ..host_spec(Some("127.0.0.1"), port)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Docker Engine and a local BusyBox image"]
+async fn native_engine_name_conflict_preserves_the_original_running_container() {
+    use crate::container_names::FUNCTION_LABEL;
+
+    let (engine, image) = native_engine().await;
+    let prefix = format!("nanofaas-test-conflict-{}", std::process::id());
+    let ports = crate::container_ports::HostPortAllocator::default();
+    let mut spec = native_spec(&prefix, &image, 1, &ports);
+    let original = engine.create_container(&spec).await.unwrap();
+    let started = engine.start_container(&original).await;
+    let other = format!("{prefix}-other");
+    spec.labels.insert(FUNCTION_LABEL.into(), other.clone());
+    let conflict = engine.run_container(&spec).await;
+    let retained = engine.list_owned(&prefix, &prefix, &host_context()).await;
+    let mistaken = engine.list_owned(&other, &prefix, &host_context()).await;
+    engine.remove_container(&original.id).await.unwrap();
+    if let Ok(replacement) = &conflict {
+        engine.remove_container(&replacement.id).await.unwrap();
+    }
+
+    started.unwrap();
+    assert!(
+        matches!(conflict, Err(DockerEngineError::Conflict)),
+        "{conflict:?}"
+    );
+    let retained = retained.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].id, original.id);
+    assert!(retained[0].running);
+    assert_eq!(
+        retained[0].base_url.as_deref(),
+        Some(original.base_url.as_str())
+    );
+    assert!(mistaken.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Docker Engine and a local BusyBox image"]
+async fn native_engine_publishes_six_concurrent_starts_on_distinct_host_ports() {
+    use std::collections::{BTreeMap, HashSet};
+
+    let (engine, image) = native_engine().await;
+    let prefix = format!("nanofaas-test-bindings-{}", std::process::id());
+    let ports = crate::container_ports::HostPortAllocator::default();
+    let starts = futures_util::future::join_all((1..=6).map(|index| {
+        let spec = native_spec(&prefix, &image, index, &ports);
+        let engine = &engine;
+        async move { engine.run_container(&spec).await }
+    }))
+    .await;
+    let actual = engine
+        .list_owned(&prefix, &prefix, &host_context())
+        .await
+        .unwrap();
+    for replica in &actual {
+        engine.remove_container(&replica.id).await.unwrap();
+    }
+
+    let expected: BTreeMap<_, _> = starts
+        .into_iter()
+        .map(|start| {
+            let handle = start.expect("Docker starts each replica");
+            (handle.id, handle.base_url)
+        })
+        .collect();
+    assert_eq!(actual.len(), 6);
+    assert_eq!(
+        actual
+            .iter()
+            .filter_map(|replica| replica.base_url.as_ref())
+            .collect::<HashSet<_>>()
+            .len(),
+        6,
+    );
+    for replica in actual {
+        assert!(replica.running);
+        assert_eq!(replica.base_url.as_ref(), expected.get(&replica.id));
     }
 }
 
@@ -809,60 +1016,71 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
 
 #[tokio::test]
 async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
-    let server = FakeDocker::start(vec![
-        version_response(),
-        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
-        ResponseSpec::empty(204),
-    ])
-    .await;
-    let client = connect(&server).await;
-    let function = serde_json::from_value(json!({
-        "name": "echo",
-        "image": "example/echo:latest",
-        "timeoutMs": 4100,
-        "runtimeMode": "STDIO",
-        "runtimeCommand": "./handler",
-        "env": {
-            "FUNCTION_NAME": "shadowed",
-            "TIMEOUT_MS": "1",
-            "NANOFAAS_HANDLER_TIMEOUT": "3900",
-            "CALLBACK_URL": "shadowed",
-            "NANOFAAS_ONE_SHOT_PROFILE": "true"
-        }
-    }))
-    .unwrap();
-    let spec = RunContainerSpec {
-        saved_prefix: "nanofaas-echo".into(),
-        name: "nanofaas-echo-r1".into(),
-        image: "example/echo:latest".into(),
-        command: Vec::new(),
-        env: runtime_environment(&function, Some("http://control-plane:8080"))
-            .into_iter()
-            .collect(),
-        labels: BTreeMap::new(),
-        resources: None,
-        bind_host: None,
-        host_port: None,
-        network: Some("nanofaas".into()),
-        cpuset: None,
-        strict_memory: false,
-    };
-    client.run_container(&spec).await.expect("start");
-    let requests = server.requests();
-    let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
-    assert_eq!(
-        body["Env"],
-        json!([
-            "CALLBACK_URL=http://control-plane:8080",
-            "EXECUTION_MODE=STDIO",
-            "FUNCTION_NAME=echo",
-            "NANOFAAS_HANDLER_TIMEOUT=3900",
-            "NANOFAAS_ONE_SHOT_PROFILE=true",
-            "TIMEOUT_MS=4100",
-            "WARM=true",
-            "WATCHDOG_CMD=./handler"
+    for handler_override in [None, Some("3900")] {
+        let server = FakeDocker::start(vec![
+            version_response(),
+            ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+            ResponseSpec::empty(204),
         ])
-    );
+        .await;
+        let client = connect(&server).await;
+        let mut function: nanofaas_protocol::FunctionSpec = serde_json::from_value(json!({
+            "name": "echo",
+            "image": "example/echo:latest",
+            "timeoutMs": 4100,
+            "runtimeMode": "STDIO",
+            "runtimeCommand": "./handler",
+            "env": {
+                "FUNCTION_NAME": "shadowed",
+                "TIMEOUT_MS": "1",
+                "CALLBACK_URL": "shadowed",
+                "NANOFAAS_ONE_SHOT_PROFILE": "true"
+            }
+        }))
+        .unwrap();
+        if let Some(timeout) = handler_override {
+            function
+                .env
+                .as_mut()
+                .unwrap()
+                .insert("NANOFAAS_HANDLER_TIMEOUT".into(), timeout.into());
+        }
+        let spec = RunContainerSpec {
+            saved_prefix: "nanofaas-echo".into(),
+            name: "nanofaas-echo-r1".into(),
+            image: "example/echo:latest".into(),
+            command: Vec::new(),
+            env: runtime_environment(&function, Some("http://control-plane:8080"))
+                .into_iter()
+                .collect(),
+            labels: BTreeMap::new(),
+            resources: None,
+            bind_host: None,
+            host_port: None,
+            network: Some("nanofaas".into()),
+            cpuset: None,
+            strict_memory: false,
+        };
+        client.run_container(&spec).await.expect("start");
+        let requests = server.requests();
+        let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(
+            body["Env"],
+            json!([
+                "CALLBACK_URL=http://control-plane:8080",
+                "EXECUTION_MODE=STDIO",
+                "FUNCTION_NAME=echo",
+                format!(
+                    "NANOFAAS_HANDLER_TIMEOUT={}",
+                    handler_override.unwrap_or("4100")
+                ),
+                "NANOFAAS_ONE_SHOT_PROFILE=true",
+                "TIMEOUT_MS=4100",
+                "WARM=true",
+                "WATCHDOG_CMD=./handler"
+            ])
+        );
+    }
 }
 
 #[tokio::test]

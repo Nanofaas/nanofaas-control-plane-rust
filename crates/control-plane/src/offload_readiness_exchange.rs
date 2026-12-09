@@ -66,7 +66,9 @@ impl LogicalEpochs {
         let outcome = actuation
             .activation_outcome()
             .ok_or(ActuationError::Phase)?;
-        self.publish_active();
+        if !self.publish_active() {
+            return Err(ActuationError::Phase);
+        }
         Ok(outcome)
     }
 
@@ -343,7 +345,8 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
     use std::{cell::RefCell, collections::BTreeMap};
     use tokio::sync::oneshot;
 
-    for lose_ack_reply in [false, true] {
+    for lost_ack_replies in [0, 1, usize::MAX] {
+        let all_replies_lost = lost_ack_replies == usize::MAX;
         let start = Instant::now();
         let mut epoch = RoundEpoch {
             epoch: 1,
@@ -411,11 +414,13 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
                 .for_session("session", 2)
                 .unwrap();
             let is_ack = batch.position().1 == Phase::ReadyAck;
-            if is_ack {
-                ack_packets
-                    .borrow_mut()
-                    .push((Instant::now(), Arc::clone(&bytes)));
-            }
+            let lose_reply = if is_ack {
+                let mut packets = ack_packets.borrow_mut();
+                packets.push((Instant::now(), Arc::clone(&bytes)));
+                packets.len() <= lost_ack_replies
+            } else {
+                false
+            };
             let (reply, result) = oneshot::channel();
             to_seller
                 .send(InboundPeer {
@@ -428,7 +433,7 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
                 .unwrap();
             assert_eq!(result.await.unwrap(), Receipt::Accepted);
             // The seller acted successfully even though its reply was lost.
-            (!(is_ack && lose_ack_reply)).then_some(vec![1])
+            (!lose_reply).then_some(vec![1])
         };
         let send_to_buyer = |_: String, bytes: Arc<[u8]>| async {
             let (reply, result) = oneshot::channel();
@@ -483,13 +488,13 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             },
         );
         assert!(seller_completed);
-        assert_eq!(buyer_completed, !lose_ack_reply);
+        assert_eq!(buyer_completed, !all_replies_lost);
         assert_eq!(seller.committed().next().unwrap().quantity, 2);
         assert!(!seller.has_unconfirmed_outbound());
         assert!(buyer.has_unconfirmed_outbound());
         assert_eq!(
             buyer.committed().next().map(|grant| grant.quantity),
-            (!lose_ack_reply).then_some(2)
+            (!all_replies_lost).then_some(2)
         );
         #[cfg(all(feature = "forecasting", offload_profiles))]
         {
@@ -497,14 +502,14 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             assert_eq!(assignment.id, "capacity");
             assert_eq!(assignment.quantity, 3);
             assert!(observed.ready_received && observed.ack_sent && !observed.ack_received);
-            assert_eq!(observed.ack_response_received, !lose_ack_reply);
+            assert_eq!(observed.ack_response_received, !all_replies_lost);
             assert_eq!(
                 observed.confirmed_quantity,
-                if lose_ack_reply { 0 } else { 2 }
+                if all_replies_lost { 0 } else { 2 }
             );
             assert_eq!(
                 observed.reason.as_str(),
-                if lose_ack_reply {
+                if all_replies_lost {
                     "TIMEOUT"
                 } else {
                     "PARTIAL_READY"
@@ -517,7 +522,14 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             assert_eq!(observed.reason.as_str(), "PARTIAL_READY");
         }
         let ack_packets = ack_packets.into_inner();
-        assert_eq!(ack_packets.len(), if lose_ack_reply { 3 } else { 1 });
+        assert_eq!(
+            ack_packets.len(),
+            if all_replies_lost {
+                3
+            } else {
+                lost_ack_replies + 1
+            }
+        );
         for (index, (at, bytes)) in ack_packets.iter().enumerate() {
             assert_eq!(*at, start + RETRY_DELAY * index as u32);
             assert!(Arc::ptr_eq(bytes, &ack_packets[0].1));
@@ -525,10 +537,10 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
         assert_eq!(
             Instant::now(),
             start
-                + if lose_ack_reply {
+                + if all_replies_lost {
                     timeout
                 } else {
-                    Duration::ZERO
+                    RETRY_DELAY * lost_ack_replies as u32
                 }
         );
     }

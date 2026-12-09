@@ -75,11 +75,11 @@ async fn register_defaults_omissions_and_delete() {
 
     let get = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
     assert_eq!(get.status, 200);
-    assert_eq!(get.json()["name"], "echo");
+    assert_eq!(get.json(), function);
 
     let list = request(server.api_addr, "GET", "/v1/functions", &[], &[]).await;
     assert_eq!(list.status, 200);
-    assert_eq!(list.json().as_array().expect("list array").len(), 1);
+    assert_eq!(list.json(), json!([function]));
 
     let stats = server.state.registry_stats();
     assert_eq!(stats.functions, 1);
@@ -89,10 +89,19 @@ async fn register_defaults_omissions_and_delete() {
     assert_eq!(delete.status, 204);
     assert!(delete.body.is_empty());
 
-    let missing = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
-    assert_eq!(missing.status, 404);
-    assert_eq!(missing.json()["error"], "FUNCTION_NOT_FOUND");
-    assert_eq!(missing.json()["message"], "Function not found");
+    for method in ["GET", "DELETE"] {
+        let missing = request(server.api_addr, method, "/v1/functions/echo", &[], &[]).await;
+        assert_eq!(missing.status, 404, "{method}");
+        assert_eq!(
+            missing.json(),
+            json!({"error":"FUNCTION_NOT_FOUND", "message":"Function not found"}),
+            "{method}"
+        );
+    }
+
+    let empty = request(server.api_addr, "GET", "/v1/functions", &[], &[]).await;
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.json(), json!([]));
 
     let stats = server.state.registry_stats();
     assert_eq!(stats.functions, 0);
@@ -213,20 +222,8 @@ async fn validation_rejects_malformed_inputs() {
             "BAD_REQUEST",
         ),
         (
-            "zero resource cpu",
-            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"limits": {"cpu": 0}}}),
-            400,
-            "VALIDATION_ERROR",
-        ),
-        (
             "too many cpu fraction digits",
             json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"limits": {"cpu": 0.0001}}}),
-            400,
-            "VALIDATION_ERROR",
-        ),
-        (
-            "request above limit",
-            json!({"name": "fn", "image": "img", "executionMode": "EXTERNAL", "maxRetries": 0, "resources": {"requests": {"cpu": 1, "memoryMiB": 513}, "limits": {"cpu": 0.5, "memoryMiB": 512}}}),
             400,
             "VALIDATION_ERROR",
         ),
@@ -302,6 +299,35 @@ async fn validation_rejects_malformed_inputs() {
 }
 
 #[tokio::test]
+async fn invalid_resources_report_the_field_or_constraint() {
+    let server = TestServer::start(experimental_config()).await;
+    for (resources, detail) in [
+        (json!({"limits":{"cpu":0}}), "resources.limits.cpu"),
+        (
+            json!({"requests":{"cpu":1,"memoryMiB":513},"limits":{"cpu":0.5,"memoryMiB":512}}),
+            "request must not exceed limit",
+        ),
+    ] {
+        let response = post_function(
+            &server,
+            &json!({"name":"myfunc","image":"myimage","resources":resources}),
+        )
+        .await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        let error = response.json();
+        assert_eq!(error["error"], "VALIDATION_ERROR");
+        assert!(
+            error["details"][0]
+                .as_str()
+                .is_some_and(|value| value.contains(detail)),
+            "{error}"
+        );
+    }
+    assert_eq!(server.state.registry_stats().functions, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn experimental_refusals_precede_registration() {
     let server = TestServer::start(experimental_config()).await;
 
@@ -370,11 +396,14 @@ async fn experimental_refusals_precede_registration() {
     assert_eq!(malformed_before_refusal.status, 400);
     assert_eq!(malformed_before_refusal.json()["error"], "VALIDATION_ERROR");
 
-    for (label, scaling) in [
-        ("maxReplicas below one", json!({"maxReplicas": 0})),
-        ("min above max", json!({"minReplicas": 6, "maxReplicas": 5})),
+    for (message, scaling) in [
+        ("maxReplicas must be >= 1", json!({"maxReplicas": 0})),
         (
-            "unsupported internal metric",
+            "minReplicas must be <= maxReplicas",
+            json!({"minReplicas": 6, "maxReplicas": 5}),
+        ),
+        (
+            "Unsupported INTERNAL scaling metric: cpu",
             json!({"strategy": "INTERNAL", "metrics": [{"type": "cpu", "target": "80"}]}),
         ),
     ] {
@@ -383,8 +412,9 @@ async fn experimental_refusals_precede_registration() {
             &json!({"name": "fn", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0, "scalingConfig": scaling}),
         )
         .await;
-        assert_eq!(response.status, 400, "{label}: {}", response.text());
-        assert_eq!(response.json()["error"], "BAD_REQUEST", "{label}");
+        assert_eq!(response.status, 400, "{message}: {}", response.text());
+        assert_eq!(response.json()["error"], "BAD_REQUEST", "{message}");
+        assert_eq!(response.json()["message"], message);
     }
 
     let stats = server.state.registry_stats();
@@ -399,23 +429,24 @@ async fn experimental_refusals_precede_registration() {
 #[tokio::test]
 async fn duplicate_registration_is_atomic_under_concurrency() {
     let server = TestServer::start(experimental_config()).await;
-    let body = serde_json::to_vec(&external_body("echo")).expect("JSON body");
 
     let mut tasks = Vec::new();
-    for _ in 0..16 {
+    for candidate in 0..16 {
         let addr = server.api_addr;
-        let body = body.clone();
+        let mut body = external_body("echo");
+        body["image"] = json!(format!("img:{candidate}"));
+        let body = serde_json::to_vec(&body).unwrap();
         tasks.push(tokio::spawn(async move {
             request(addr, "POST", "/v1/functions", &json_headers(), &body).await
         }));
     }
 
-    let mut created = 0;
+    let mut winner = None;
     let mut conflicts = 0;
     for task in tasks {
         let response = task.await.expect("registration task");
         match response.status {
-            201 => created += 1,
+            201 => assert!(winner.replace(response.json()).is_none()),
             409 => {
                 assert_eq!(response.json()["error"], "FUNCTION_ALREADY_EXISTS");
                 conflicts += 1;
@@ -423,8 +454,18 @@ async fn duplicate_registration_is_atomic_under_concurrency() {
             status => panic!("unexpected concurrent registration status {status}"),
         }
     }
-    assert_eq!(created, 1);
+    let winner = winner.expect("one registration must succeed");
     assert_eq!(conflicts, 15);
+    let get = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(get.status, 200);
+    assert_eq!(get.json(), winner);
+
+    let mut later = external_body("echo");
+    later["image"] = json!("img:later");
+    let conflict = post_function(&server, &later).await;
+    assert_eq!(conflict.status, 409);
+    let get = request(server.api_addr, "GET", "/v1/functions/echo", &[], &[]).await;
+    assert_eq!(get.json(), winner);
 
     let stats = server.state.registry_stats();
     assert_eq!(stats.functions, 1);

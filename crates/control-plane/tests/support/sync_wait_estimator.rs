@@ -449,6 +449,72 @@ fn bucket_boundary_and_straddling_use_source_window_math() {
 }
 
 #[test]
+fn bucketed_wait_never_exceeds_an_exact_window_on_seeded_dispatches() {
+    const WINDOW: i128 = 10_000_000_000;
+    const MIN_SAMPLES: usize = 5;
+    let names = ["first", "second", "third", "absent"];
+    let mut seed = 208_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for run in 0..50 {
+        let estimator = make_estimator("10s", MIN_SAMPLES as i32, names.len());
+        let mut now = i128::from(next() % 1_000_000_000);
+        let mut history = Vec::new();
+        for sample in 0..400 {
+            let frequency = if next() % 2 == 0 { 20 } else { 400 };
+            now += i128::from(next() % frequency) * 1_000_000;
+            let function = (next() % 3) as usize;
+            estimator.record_dispatch(names[function], at(now));
+            history.push((now, function));
+            if sample % 7 != 0 {
+                continue;
+            }
+            now += i128::from(next() % 2_000) * 1_000_000;
+            let mut exact = [0; 4];
+            for &(time, owner) in history
+                .iter()
+                .rev()
+                .take_while(|(time, _)| *time >= now - WINDOW)
+            {
+                assert!(time <= now);
+                exact[owner] += 1;
+            }
+            let global = exact.iter().sum::<usize>();
+            for (candidate, name) in names.into_iter().enumerate() {
+                let depth = 1 + (next() % 50) as i32;
+                let count = if exact[candidate] >= MIN_SAMPLES {
+                    exact[candidate]
+                } else {
+                    global
+                };
+                let exact_wait = f64::from(depth) / (count as f64 / 10.0);
+                let bucketed = estimator.estimate_wait_seconds(name, depth, at(now));
+                assert!(
+                    bucketed <= exact_wait,
+                    "run {run} sample {sample}: {bucketed} > {exact_wait}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_hot_function_keeps_every_sample_in_a_bucket() {
+    let estimator = make_estimator("10s", 1, 1);
+    for _ in 0..100_000 {
+        estimator.record_dispatch("hot", at(0));
+    }
+    assert_eq!(estimator.estimate_wait_seconds("hot", 1000, at(0)), 0.1);
+    let snapshot = estimator.retention_snapshot();
+    assert_eq!(snapshot.function_states, 1);
+    assert_eq!(snapshot.per_function_samples, 100_000);
+}
+
+#[test]
 fn zero_and_negative_windows_are_accepted_without_new_validation() {
     for window in ["0", "-1ns"] {
         let estimator = WaitEstimator::with_max_states(nanos(window), 1, 1)
@@ -506,14 +572,41 @@ fn removal_keeps_global_history() {
 }
 
 #[test]
-fn default_constructor_uses_the_8192_state_bound() {
+fn default_state_capacity_rejects_the_8193rd_live_function() {
+    let estimator = WaitEstimator::new(nanos("10s"), 1).expect("default positive cap");
+    let now = at(0);
+    for index in 0..8192 {
+        estimator.record_dispatch(&format!("live-{index}"), now);
+    }
+    let full = estimator.retention_snapshot();
+    assert_eq!(full.function_states, 8192);
+    assert_eq!(full.per_function_samples, 8192);
+    assert_eq!(estimator.estimate_wait_seconds("live-0", 1, now), 10.0);
+    assert_eq!(estimator.estimate_wait_seconds("live-8191", 1, now), 10.0);
     assert_eq!(
-        crate::sync_wait_estimator::DEFAULT_MAX_FUNCTION_STATES,
-        8192
+        estimator.estimate_wait_seconds("function-8193", 1, now),
+        f64::INFINITY
     );
-    let estimator = WaitEstimator::new(nanos("1s"), 1).expect("default positive cap");
-    estimator.record_dispatch("a", at(0));
-    assert_eq!(estimator.retention_snapshot().function_states, 1);
+    let after_lookup = estimator.retention_snapshot();
+    assert_eq!(after_lookup.function_states, full.function_states);
+    assert_eq!(after_lookup.per_function_samples, full.per_function_samples);
+}
+
+#[test]
+fn estimating_an_unknown_function_evicts_only_the_idle_state_at_capacity() {
+    let estimator = make_estimator("10s", 1, 3);
+    let recent = at(11_000_000_000);
+    estimator.record_dispatch("expired", at(0));
+    estimator.record_dispatch("live-a", recent);
+    estimator.record_dispatch("live-b", recent);
+    assert_eq!(estimator.retention_snapshot().function_states, 3);
+
+    let now = at(11_000_000_001);
+    assert_eq!(estimator.estimate_wait_seconds("recovered", 1, now), 5.0);
+    assert_eq!(estimator.retention_snapshot().function_states, 2);
+    assert_eq!(estimator.estimate_wait_seconds("live-a", 1, now), 10.0);
+    assert_eq!(estimator.estimate_wait_seconds("live-b", 1, now), 10.0);
+    assert_eq!(estimator.retention_snapshot().per_function_samples, 2);
 }
 
 #[test]

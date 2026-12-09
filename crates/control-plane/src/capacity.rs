@@ -124,6 +124,37 @@ pub(crate) struct ApplicationCounters {
     pub(crate) error: u64,
     pub(crate) cold_start: u64,
     pub(crate) warm_start: u64,
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) offload: OffloadCounters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OffloadTrigger {
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    Eager,
+    Depth,
+    #[cfg(any(
+        feature = "sync-queue",
+        offload_profiles,
+        feature = "ordinary-offload-preview"
+    ))]
+    EstWait,
+}
+
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+impl OffloadTrigger {
+    pub(crate) const ALL: [Self; 3] = [Self::Eager, Self::Depth, Self::EstWait];
+
+    pub(crate) fn label(self) -> &'static str {
+        ["eager", "depth", "est_wait"][self as usize]
+    }
+}
+
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OffloadCounters {
+    pub(crate) attempts: [u64; 3],
+    pub(crate) failures: u64,
 }
 
 /// Cold/warm classification of one active completion. `None` is Java's
@@ -313,7 +344,7 @@ struct CapacityState {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    wake_up_waiters: usize,
+    wake_up_waiters: Option<tokio::sync::watch::Sender<()>>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
@@ -370,7 +401,7 @@ impl CapacityState {
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             ))]
-            wake_up_waiters: 0,
+            wake_up_waiters: None,
             #[cfg(any(
                 test,
                 feature = "k8s-deployment-provider",
@@ -441,6 +472,12 @@ impl CapacityState {
         // Metrics are removed now; only physical capacity follows old transports.
         // A snapshot already in progress may retain its own short-lived owner.
         drop(self.timers.take());
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        drop(self.wake_up_waiters.take());
         #[cfg(all(
             feature = "autoscaler",
             any(
@@ -931,6 +968,30 @@ impl CapacityRegistry {
         id: u64,
         observation: CompletionObservation,
     ) {
+        self.with_active_application_counters(function, id, |counters| {
+            if observation.success {
+                counters.success = counters.success.saturating_add(1);
+            } else {
+                counters.error = counters.error.saturating_add(1);
+            }
+            match observation.start {
+                Some(StartKind::Cold) => {
+                    counters.cold_start = counters.cold_start.saturating_add(1);
+                }
+                Some(StartKind::Warm) => {
+                    counters.warm_start = counters.warm_start.saturating_add(1);
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn with_active_application_counters(
+        &self,
+        function: &str,
+        id: u64,
+        update: impl FnOnce(&mut ApplicationCounters),
+    ) {
         let mut entries = self.inner.entries();
         let Some(entry) = entries.get_mut(function) else {
             return;
@@ -944,21 +1005,27 @@ impl CapacityRegistry {
         if current.generation.id != id || !current.phase.admits_new_work() {
             return;
         }
-        let counters = &mut current.application_counters;
-        if observation.success {
-            counters.success = counters.success.saturating_add(1);
-        } else {
-            counters.error = counters.error.saturating_add(1);
-        }
-        match observation.start {
-            Some(StartKind::Cold) => {
-                counters.cold_start = counters.cold_start.saturating_add(1);
-            }
-            Some(StartKind::Warm) => {
-                counters.warm_start = counters.warm_start.saturating_add(1);
-            }
-            None => {}
-        }
+        update(&mut current.application_counters);
+    }
+
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) fn record_offload_attempt(
+        &self,
+        target: &FunctionGeneration,
+        trigger: OffloadTrigger,
+    ) {
+        self.with_active_application_counters(&target.function, target.id, |counters| {
+            let value = &mut counters.offload.attempts[trigger as usize];
+            *value = value.saturating_add(1);
+        });
+    }
+
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    pub(crate) fn record_offload_failure(&self, target: &FunctionGeneration) {
+        self.with_active_application_counters(&target.function, target.id, |counters| {
+            let value = &mut counters.offload.failures;
+            *value = value.saturating_add(1);
+        });
     }
 
     /// Records one terminal settlement's timers under the same atomic
@@ -1783,6 +1850,7 @@ impl CapacityRegistry {
         &self,
         generation: &FunctionGeneration,
         ready: i32,
+        publish_before: Option<tokio::time::Instant>,
         expires_at: Option<tokio::time::Instant>,
     ) -> bool {
         let opened = {
@@ -1796,7 +1864,10 @@ impl CapacityRegistry {
             else {
                 return false;
             };
-            if expires_at.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+            let now = tokio::time::Instant::now();
+            if publish_before.is_some_and(|deadline| deadline <= now)
+                || expires_at.is_some_and(|deadline| deadline <= now)
+            {
                 return false;
             }
             let was_dispatchable = current.can_dispatch();
@@ -1861,10 +1932,16 @@ impl CapacityRegistry {
         {
             return None;
         }
-        current.wake_up_waiters += 1;
+        // The generation owns the only sender. Closing it signals retirement
+        // even if the caller is suspended in a readiness read or a poll delay.
+        let retirement = current
+            .wake_up_waiters
+            .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+            .subscribe();
         Some(WakeUpWaiter {
             capacity: self,
             generation,
+            retirement: Some(retirement),
         })
     }
 
@@ -1878,7 +1955,7 @@ impl CapacityRegistry {
         let mut metrics = DeploymentWakeUpMetrics::default();
         for current in entries.values().filter_map(|entry| entry.current.as_ref()) {
             if current.phase.admits_new_work() {
-                let waiting = current.wake_up_waiters > 0;
+                let waiting = current.wake_up_waiters.is_some();
                 metrics.waiting += usize::from(waiting);
                 metrics.tracked += usize::from(waiting || current.wake_up_mutation);
             }
@@ -1988,6 +2065,25 @@ enum ReleaseAction {
 pub(crate) struct WakeUpWaiter<'a> {
     capacity: &'a CapacityRegistry,
     generation: &'a FunctionGeneration,
+    retirement: Option<tokio::sync::watch::Receiver<()>>,
+}
+
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(
+        feature = "autoscaler",
+        any(test, feature = "container-deployment-provider")
+    )
+))]
+impl WakeUpWaiter<'_> {
+    pub(crate) async fn retired(&mut self) {
+        let _ = self
+            .retirement
+            .as_mut()
+            .expect("live waiter")
+            .changed()
+            .await;
+    }
 }
 
 #[cfg(any(
@@ -2000,12 +2096,17 @@ pub(crate) struct WakeUpWaiter<'a> {
 impl Drop for WakeUpWaiter<'_> {
     fn drop(&mut self) {
         let mut entries = self.capacity.inner.entries();
+        drop(self.retirement.take());
         if let Some(current) = entries
             .get_mut(&self.generation.function)
             .and_then(|entry| entry.current.as_mut())
             && current.generation == *self.generation
+            && current
+                .wake_up_waiters
+                .as_ref()
+                .is_some_and(|sender| sender.receiver_count() == 0)
         {
-            current.wake_up_waiters -= 1;
+            current.wake_up_waiters = None;
         }
     }
 }
@@ -2188,7 +2289,12 @@ mod application_metric_tests {
 
         registry.retire_generation(&first);
         assert_eq!(registry.deployment_wake_up_metrics().waiting, 1);
+        // A caller can capture this generation before retirement and arrive at
+        // publication after it. Neither retirement nor replacement can admit it.
+        assert!(registry.track_wake_up(&first).is_none());
         registry.install_generation("echo", replacement.clone(), 20, 100);
+        assert!(registry.track_wake_up(&first).is_none());
+        assert_eq!(registry.deployment_wake_up_metrics().waiting, 1);
         let new_waiter = registry.track_wake_up(&replacement).unwrap();
         drop(old_waiter);
         assert_eq!(registry.deployment_wake_up_metrics().waiting, 2);
@@ -2269,10 +2375,7 @@ mod application_metric_tests {
                 dispatch: 1,
                 retry: 1,
                 timeout: 1,
-                success: 0,
-                error: 0,
-                cold_start: 0,
-                warm_start: 0,
+                ..ApplicationCounters::default()
             }
         );
 
@@ -2397,19 +2500,21 @@ mod application_metric_tests {
             ApplicationCounters::default(),
             "re-registration starts from a fresh generation's zero cells"
         );
-        registry.record_completion_if_generation(
-            "fn",
-            1,
-            CompletionObservation {
-                success: true,
-                start: Some(StartKind::Cold),
-            },
-        );
-        assert_eq!(
-            registry.application_metric_snapshot()["fn"],
-            ApplicationCounters::default(),
-            "a completion admitted under the old generation is fenced from the replacement"
-        );
+        for success in [true, false] {
+            registry.record_completion_if_generation(
+                "fn",
+                1,
+                CompletionObservation {
+                    success,
+                    start: Some(StartKind::Cold),
+                },
+            );
+            assert_eq!(
+                registry.application_metric_snapshot()["fn"],
+                ApplicationCounters::default(),
+                "a completion admitted under the old generation is fenced from the replacement"
+            );
+        }
         registry.record_completion_if_generation(
             "fn",
             3,
@@ -2476,6 +2581,9 @@ mod application_metric_tests {
     #[test]
     fn terminal_timers_record_active_and_passive_paths_and_fence_generations() {
         let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        assert!(registry.metric_snapshot("fn", 1).is_none());
+        assert!(registry.timer_function_names().is_empty());
+        assert!(registry.application_metric_snapshot().is_empty());
         let first = generation("fn", 1);
         registry.install_generation("fn", first.clone(), 1, 8);
         registry.record_application_metric("fn", ApplicationMetric::Dispatch);
@@ -2538,9 +2646,24 @@ mod application_metric_tests {
         );
 
         registry.retire_generation(&first);
-        assert!(registry.function_timer_snapshot("fn").is_none());
+        for _ in 0..100 {
+            assert!(registry.metric_snapshot("fn", 1).is_none());
+            assert!(registry.function_timer_snapshot("fn").is_none());
+        }
         assert!(registry.timer_function_names().is_empty());
-        assert!(registry.metric_snapshot("fn", 1).is_none());
+        assert!(registry.application_metric_snapshot().is_empty());
+
+        let replacement = generation("fn", 2);
+        registry.install_generation("fn", replacement.clone(), 1, 8);
+        let current = registry.metric_snapshot("fn", 2).expect("replacement");
+        assert_eq!(current.generation, replacement);
+        assert_eq!(current.dispatched, 0);
+        assert_eq!(current.service.count, 0);
+        assert_eq!(current.end_to_end.count, 0);
+        assert_eq!(metric.generation, first);
+        assert_eq!(metric.dispatched, 1);
+        assert_eq!(metric.service.total_millis, 50.0);
+        assert_eq!(metric.end_to_end.total_millis, 65.0);
     }
 
     #[test]
@@ -2652,6 +2775,80 @@ mod sync_metrics_tests {
 
     fn generation(function: &str, id: u64) -> FunctionGeneration {
         FunctionGeneration::new(function, id).expect("valid generation")
+    }
+
+    #[test]
+    fn sync_counters_progress_while_a_registration_listener_is_held() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let registry = Arc::new(CapacityRegistry::new());
+        registry.register("a", 1).unwrap();
+        let other = registry.register("b", 1).unwrap();
+        let held = registry.try_acquire(&other, || {}).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        registry.add_capacity_listener(move |function| {
+            if function == "b" {
+                entered_tx.send(()).unwrap();
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        });
+
+        let registering = Arc::clone(&registry);
+        let registration = thread::spawn(move || registering.register("b", 2).unwrap());
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("re-registration reached its listener");
+
+        let updating = Arc::clone(&registry);
+        let (updated_tx, updated_rx) = mpsc::channel();
+        let update = thread::spawn(move || {
+            updating.record_sync_metric("a", SyncQueueMetric::Admitted);
+            updating
+                .record_sync_metric("a", SyncQueueMetric::Rejected(SyncQueueRejectReason::Depth));
+            updated_tx
+                .send(updating.sync_metric_snapshot()["a"].counters)
+                .unwrap();
+        });
+        let while_listener_is_held = updated_rx.recv_timeout(Duration::from_secs(2));
+        let registration_is_waiting = !registration.is_finished();
+        release_tx.send(()).unwrap();
+        assert_eq!(registration.join().unwrap(), other);
+        update.join().unwrap();
+
+        assert!(registration_is_waiting);
+        let counters = while_listener_is_held
+            .expect("updating another function does not wait for the listener");
+        assert_eq!(counters.admitted, 1);
+        assert_eq!(counters.rejected, 1);
+        assert_eq!(counters.rejected_by_reason, [1, 0, 0]);
+        drop(held);
+    }
+
+    #[test]
+    fn sync_metric_churn_reclaims_owner_entries_without_touching_a_live_function() {
+        let registry = CapacityRegistry::new();
+        registry.install_generation("live", generation("live", 1), 1, 4);
+        registry.record_sync_metric("live", SyncQueueMetric::Admitted);
+        let live = registry.sync_metric_snapshot();
+        assert_eq!(live["live"].counters.admitted, 1);
+        for id in 2..=1_001 {
+            let name = format!("removed-{id}");
+            let generation = generation(&name, id);
+            registry.install_generation(&name, generation.clone(), 1, 2);
+            registry.record_sync_metric(&name, SyncQueueMetric::Admitted);
+            assert_eq!(registry.sync_metric_snapshot()[&name].counters.admitted, 1);
+            registry.retire_generation(&generation);
+            assert_eq!(registry.entry_count(), 1, "{name} was retained");
+            registry.retire_generation(&generation);
+            registry.record_sync_metric(&name, SyncQueueMetric::Admitted);
+            assert_eq!(registry.entry_count(), 1, "{name} was recreated");
+            let exported = registry.sync_metric_snapshot();
+            assert_eq!(exported.len(), 1);
+            assert_eq!(exported["live"].counters, live["live"].counters);
+        }
+        assert_eq!(registry.retired_generation_count(), 0);
     }
 
     #[test]

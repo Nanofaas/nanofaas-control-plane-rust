@@ -9,6 +9,12 @@ ARI with insufficient history, a fitted ramp and the amplitude cap.
 The separate SOJOURN one-step fixture protects the shared Holt update.
 [SOJOURN fixture](../load-forecast/README.md)
 
+The [provider-selection fixture](selection.tsv) uses eight consecutive
+10-second windows with rates 1, 2, 4, 3, 5, 6, 8 and 7. It projects the next
+20 seconds with Java Holt and ARI. The EWMA reference applies alpha 0.5
+to the same windows. The probe passes nanoseconds to the trend models’
+interval mean, matching the units of the runtime query.
+
 Run from the Rust checkout with JDK 25 on PATH and the sibling Java checkout.
 Set `JAVA_ORACLE_CLASSPATH` to SLF4J API 2.0.20.
 
@@ -28,6 +34,9 @@ javac -cp "$JAVA_ORACLE_CLASSPATH" -sourcepath "$source_path" -d "$oracle_dir/cl
 java -cp "$oracle_dir/classes:$JAVA_ORACLE_CLASSPATH" \
   it.unimib.datai.nanofaas.modules.forecasting.ForecastModelsProbe > "$oracle_dir/results.tsv"
 diff -u tools/java-oracles/forecasting-native-models/results.tsv "$oracle_dir/results.tsv"
+java -cp "$oracle_dir/classes:$JAVA_ORACLE_CLASSPATH" \
+  it.unimib.datai.nanofaas.modules.forecasting.ForecastModelsProbe selection > "$oracle_dir/selection.tsv"
+diff -u tools/java-oracles/forecasting-native-models/selection.tsv "$oracle_dir/selection.tsv"
 java -cp "$oracle_dir/classes:$JAVA_ORACLE_CLASSPATH" \
   it.unimib.datai.nanofaas.modules.forecasting.ForecastWindowsProbe > "$oracle_dir/windows.tsv"
 diff -u tools/java-oracles/forecasting-native-models/windows.tsv "$oracle_dir/windows.tsv"

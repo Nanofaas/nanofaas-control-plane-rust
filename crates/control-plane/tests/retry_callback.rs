@@ -236,6 +236,8 @@ async fn callback_completes_held_caller_and_keeps_capacity_until_drain() {
     assert_eq!(answer.json()["status"], "success");
     assert_eq!(answer.json()["output"], "callback");
     assert_eq!(answer.header("x-execution-id"), Some(execution_id.as_str()));
+    assert!(answer.header("x-nanofaas-function-status").is_none());
+    assert!(answer.header("x-nanofaas-encoding").is_none());
 
     let snapshot = server.state.invocation_snapshot();
     assert_eq!(
@@ -932,7 +934,10 @@ async fn failure_without_error_details_becomes_unspecified_error() {
     .await;
 
     let addr = server.api_addr;
-    let caller = tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &[]).await });
+    let key = [("Idempotency-Key".into(), "bare-failure".into())];
+    let original_key = key.clone();
+    let caller =
+        tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &original_key).await });
     assert!(upstream.wait_for_requests(1, WAIT).await);
     let execution_id = upstream.requests()[0]
         .header("x-execution-id")
@@ -963,8 +968,21 @@ async fn failure_without_error_details_becomes_unspecified_error() {
     assert_eq!(terminal.json()["error"]["code"], "UNSPECIFIED_ERROR");
     assert_eq!(terminal.json()["output"], Value::Null);
 
+    assert_eq!(
+        concurrency_in_flight(&server.state.invocation_snapshot()),
+        1
+    );
+    let replay = invoke_json(addr, "fn", json!("different"), &key).await;
+    assert_eq!(replay.status, 200);
+    assert_eq!(replay.header("x-execution-id"), Some(execution_id.as_str()));
+    assert_eq!(replay.json(), answer.json());
+
     release.send(true).expect("release upstream gate");
     wait_owners_zero(&server).await;
+    let archived = invoke_json(addr, "fn", json!("different again"), &key).await;
+    assert_eq!(archived.status, 200);
+    assert_eq!(archived.json(), answer.json());
+    assert_eq!(upstream.request_count(), 1);
     server.shutdown().await;
     upstream.shutdown().await;
 }
@@ -991,7 +1009,7 @@ async fn callback_output_preserves_raw_number_precision() {
         .header("x-execution-id")
         .expect("upstream execution id")
         .to_string();
-    let raw = br#"{"success":true,"output":123456789012345678901234567890}"#;
+    let raw = br#"{"success":true,"output":{"wordCount":4,"topWords":[{"word":"the","count":1}],"total":123456789012345678901234567890},"error":null}"#;
     let callback_response = callback(addr, &execution_id, Some("1"), raw).await;
     assert_eq!(
         callback_response.status,
@@ -1010,8 +1028,14 @@ async fn callback_output_preserves_raw_number_precision() {
         "the response lost the raw number lexeme: {}",
         answer.text()
     );
+    let result = answer.json();
+    assert_eq!(result["output"]["wordCount"], 4);
     assert_eq!(
-        answer.json()["output"].to_string(),
+        result["output"]["topWords"],
+        json!([{"word":"the","count":1}])
+    );
+    assert_eq!(
+        result["output"]["total"].to_string(),
         "123456789012345678901234567890"
     );
     assert_eq!(
@@ -1025,6 +1049,175 @@ async fn callback_output_preserves_raw_number_precision() {
     upstream.shutdown().await;
 }
 
+#[tokio::test]
+async fn marked_http_and_callback_publish_the_same_keyed_result_in_both_orders() {
+    for callback_first in [true, false] {
+        let (release, gate) = watch::channel(false);
+        let upstream = FakeUpstream::start(FakeUpstreamConfig {
+            status: 202,
+            headers: vec![
+                ("Content-Type".into(), "text/plain".into()),
+                ("X-NanoFaaS-Function-Status".into(), "true".into()),
+            ],
+            body: br#""hello""#.to_vec(),
+            release: Some(gate),
+            ..FakeUpstreamConfig::default()
+        })
+        .await;
+        let server = TestServer::start(experimental()).await;
+        register_ok(&server, "fn", &upstream.url(), json!({"concurrency": 1})).await;
+        let addr = server.api_addr;
+        let key = [("Idempotency-Key".into(), "marked-result".into())];
+        let original_key = key.clone();
+        let caller =
+            tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &original_key).await });
+        assert!(upstream.wait_for_requests(1, WAIT).await);
+        let id = upstream.requests()[0]
+            .header("x-execution-id")
+            .unwrap()
+            .to_owned();
+        let complete = || {
+            callback_json(
+                addr,
+                &id,
+                Some("1"),
+                json!({
+                    "success": true, "output": "hello", "statusCode": 202,
+                    "headers": {"Content-Type": "text/plain"}
+                }),
+            )
+        };
+        if callback_first {
+            assert_eq!(complete().await.status, 204);
+        } else {
+            release.send(true).unwrap();
+        }
+        let answer = timeout(WAIT, caller).await.unwrap().unwrap();
+        if callback_first {
+            assert_eq!(
+                concurrency_in_flight(&server.state.invocation_snapshot()),
+                1
+            );
+            release.send(true).unwrap();
+        } else {
+            assert_eq!(complete().await.status, 204);
+        }
+        wait_owners_zero(&server).await;
+
+        assert_eq!(answer.status, 202);
+        assert_eq!(answer.header("x-nanofaas-function-status"), Some("true"));
+        let envelope = answer.json();
+        assert_eq!(envelope["executionId"], id);
+        assert_eq!(envelope["output"], "hello");
+        assert_eq!(envelope["statusCode"], 202);
+        assert_eq!(envelope["headers"]["content-type"], "text/plain");
+        let replay = invoke_json(addr, "fn", json!("different"), &key).await;
+        assert_eq!(replay.status, 202);
+        assert_eq!(replay.json(), envelope);
+        assert_eq!(upstream.request_count(), 1);
+
+        server.shutdown().await;
+        upstream.shutdown().await;
+    }
+}
+
+#[cfg(feature = "offload")]
+#[tokio::test]
+async fn offload_and_callback_keep_the_first_keyed_outcome() {
+    for callback_first in [true, false] {
+        let (release, gate) = watch::channel(false);
+        let mut peer_response = gated_upstream(
+            gate,
+            br#"{"executionId":"peer-1","status":"success","output":"peer"}"#,
+        );
+        if callback_first {
+            peer_response.status = 503;
+            peer_response.body = b"unavailable".to_vec();
+        }
+        let peer = FakeUpstream::start(peer_response).await;
+        let server = TestServer::start(experimental()).await;
+        register_ok(
+            &server,
+            "fn",
+            &peer.url(),
+            json!({
+                "executionMode": "LOCAL", "endpointUrl": null, "timeoutMs": 10_000,
+                "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": peer.url()}
+            }),
+        )
+        .await;
+
+        let addr = server.api_addr;
+        let key = [("Idempotency-Key".into(), "offload-completion".into())];
+        let original_key = key.clone();
+        let caller =
+            tokio::spawn(
+                async move { invoke_json(addr, "fn", json!("initial"), &original_key).await },
+            );
+        assert!(peer.wait_for_requests(1, WAIT).await);
+        let captured = peer.requests();
+        assert_eq!(captured[0].header("x-nanofaas-offload-hop"), Some("1"));
+        let id = captured[0].header("x-execution-id").unwrap();
+        let complete = || {
+            callback_json(
+                addr,
+                id,
+                Some("1"),
+                json!({"success": true, "output": "callback", "statusCode": 201}),
+            )
+        };
+        if callback_first {
+            assert_eq!(complete().await.status, 204);
+        } else {
+            release.send(true).unwrap();
+        }
+        let answer = timeout(WAIT, caller).await.unwrap().unwrap();
+        let expected = if callback_first {
+            (201, "callback")
+        } else {
+            (200, "peer")
+        };
+        assert_eq!(answer.status, expected.0, "{}", answer.text());
+        assert_eq!(answer.json()["executionId"], id);
+        assert_eq!(answer.json()["output"], expected.1);
+        if callback_first {
+            let held = server.state.invocation_snapshot();
+            assert_eq!(held.executions_global, 0);
+            assert!(held.input_bytes_global > 0);
+            release.send(true).unwrap();
+        } else {
+            assert_eq!(complete().await.status, 204);
+        }
+        let drained = wait_owners_zero(&server).await;
+        assert_eq!(drained.outcomes, 1);
+        if callback_first {
+            let metrics = request(
+                server.management_addr,
+                "GET",
+                "/actuator/prometheus",
+                &[],
+                &[],
+            )
+            .await;
+            assert_eq!(metrics.status, 200);
+            assert!(
+                metrics
+                    .text()
+                    .lines()
+                    .any(|line| { line == r#"nanofaas_offload_failure_total{function="fn"} 1"# }),
+                "the gateway must have processed the late 503"
+            );
+        }
+        let replay = invoke_json(addr, "fn", json!("different"), &key).await;
+        assert_eq!(replay.status, answer.status);
+        assert_eq!(replay.json(), answer.json());
+        assert_eq!(peer.request_count(), 1);
+
+        server.shutdown().await;
+        peer.shutdown().await;
+    }
+}
+
 /// Selected status/header/encoding semantics are read from
 /// `InvocationController.toResponse`: only [200,599] is a real function status,
 /// the marker requires a successful function status, `Content-Type` stays in
@@ -1033,7 +1226,13 @@ async fn callback_output_preserves_raw_number_precision() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn callback_selected_status_headers_and_encoding_follow_java_source() {
     // Success with a function-selected status, Location header and encoding.
-    {
+    for (status, keyed) in [
+        (200, false),
+        (201, false),
+        (404, false),
+        (408, false),
+        (404, true),
+    ] {
         let (release, gate) = watch::channel(false);
         let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
         let server = TestServer::start(experimental()).await;
@@ -1041,11 +1240,17 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
             &server,
             "fn",
             &upstream.url(),
-            json!({"concurrency": 1, "timeoutMs": 30_000}),
+            json!({"concurrency": 1, "timeoutMs": 30_000, "maxRetries": 1}),
         )
         .await;
         let addr = server.api_addr;
-        let caller = tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &[]).await });
+        let key = [(
+            "Idempotency-Key".to_string(),
+            "terminal-envelope".to_string(),
+        )];
+        let caller_headers = if keyed { key.to_vec() } else { Vec::new() };
+        let caller =
+            tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &caller_headers).await });
         assert!(upstream.wait_for_requests(1, WAIT).await);
         let execution_id = upstream.requests()[0]
             .header("x-execution-id")
@@ -1058,8 +1263,12 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
             json!({
                 "success": true,
                 "output": "AAEC",
-                "statusCode": 201,
-                "headers": {"Location": "/x", "Content-Type": "application/pdf"},
+                "statusCode": status,
+                "headers": {
+                    "Location": "/x",
+                    "Content-Type": "application/pdf",
+                    "X-NanoFaaS-Execution-Node": "application-value"
+                },
                 "encoding": "base64"
             }),
         )
@@ -1070,9 +1279,10 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
             .await
             .expect("callback must wake the caller")
             .expect("caller task");
-        assert_eq!(answer.status, 201, "{}", answer.text());
+        assert_eq!(answer.status, status, "{}", answer.text());
         assert_eq!(answer.header("x-nanofaas-function-status"), Some("true"));
         assert_eq!(answer.header("x-nanofaas-encoding"), Some("base64"));
+        assert!(answer.header("x-nanofaas-execution-node").is_none());
         assert_eq!(answer.header("location"), Some("/x"));
         assert!(
             answer
@@ -1082,28 +1292,58 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
         );
         let body = answer.json();
         assert_eq!(body["status"], "success");
-        assert_eq!(body["statusCode"], 201);
+        assert_eq!(body["statusCode"], status);
+        assert_eq!(answer.header("x-execution-id"), Some(execution_id.as_str()));
+        assert_eq!(body["executionId"], execution_id);
         assert_eq!(body["encoding"], "base64");
         assert_eq!(body["output"], "AAEC");
         assert_eq!(body["headers"]["location"], "/x");
+        assert!(body["headers"].get("x-nanofaas-execution-node").is_none());
         assert_eq!(body["headers"]["content-type"], "application/pdf");
         let terminal = get_status(addr, &execution_id).await;
         assert_eq!(terminal.json()["status"], "success");
-        assert_eq!(terminal.json()["output"], Value::Null);
-        // ExecutionRecord.toOutcome preserves the selected statusCode and drops
-        // the callback's non-terminal headers for a keyless SYNC execution.
-        assert_eq!(terminal.json()["statusCode"], 201);
-        assert_eq!(terminal.json()["headers"], Value::Null);
-        assert_eq!(terminal.json()["encoding"], Value::Null);
+        assert_eq!(terminal.json()["statusCode"], status);
+        if keyed {
+            assert_eq!(terminal.json()["output"], "AAEC");
+            assert_eq!(terminal.json()["headers"], body["headers"]);
+            assert_eq!(terminal.json()["encoding"], "base64");
+            let late_failure = callback_json(
+                addr,
+                &execution_id,
+                Some("1"),
+                json!({"success": false, "error": {"code": "RETRYABLE", "message": "late"}}),
+            )
+            .await;
+            assert_eq!(late_failure.status, 204, "{}", late_failure.text());
+        } else {
+            // A keyless synchronous outcome retains the status and drops the
+            // payload, ordinary headers, and encoding already sent to the caller.
+            assert_eq!(terminal.json()["output"], Value::Null);
+            assert_eq!(terminal.json()["headers"], Value::Null);
+            assert_eq!(terminal.json()["encoding"], Value::Null);
+        }
 
         release.send(true).expect("release upstream gate");
         wait_owners_zero(&server).await;
+        if keyed {
+            let after_drain = get_status(addr, &execution_id).await;
+            assert_eq!(after_drain.json(), terminal.json());
+            let replay = invoke_json(addr, "fn", json!("duplicate"), &key).await;
+            assert_eq!(replay.status, status);
+            assert_eq!(replay.json(), body);
+            assert_eq!(upstream.request_count(), 1);
+        }
         server.shutdown().await;
         upstream.shutdown().await;
     }
 
     // Failure with a valid status: the status is real, but there is no function marker.
-    {
+    for (status, code) in [
+        (429, "RUNTIME_HANDLER_SATURATED"),
+        (503, "RUNTIME_STOPPING"),
+        (504, "EXTERNAL_TIMEOUT"),
+        (502, "EXTERNAL_ERROR"),
+    ] {
         let (release, gate) = watch::channel(false);
         let upstream = FakeUpstream::start(gated_upstream(gate, br#""late""#)).await;
         let server = TestServer::start(experimental()).await;
@@ -1115,7 +1355,13 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
         )
         .await;
         let addr = server.api_addr;
-        let caller = tokio::spawn(async move { invoke_json(addr, "fn", json!("p"), &[]).await });
+        let caller = tokio::spawn(async move {
+            let key = [(
+                "Idempotency-Key".to_string(),
+                "terminal-rejection".to_string(),
+            )];
+            invoke_json(addr, "fn", json!("p"), &key).await
+        });
         assert!(upstream.wait_for_requests(1, WAIT).await);
         let execution_id = upstream.requests()[0]
             .header("x-execution-id")
@@ -1127,9 +1373,9 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
             Some("1"),
             json!({
                 "success": false,
-                "error": {"code": "ERR", "message": "boom"},
-                "statusCode": 503,
-                "headers": {"Retry-After": "7"}
+                "error": {"code": code, "message": "busy"},
+                "statusCode": status,
+                "headers": {"Retry-After": "1"}
             }),
         )
         .await;
@@ -1139,14 +1385,18 @@ async fn callback_selected_status_headers_and_encoding_follow_java_source() {
             .await
             .expect("callback must wake the caller")
             .expect("caller task");
-        assert_eq!(answer.status, 503, "{}", answer.text());
+        assert_eq!(answer.status, status, "{}", answer.text());
         assert!(answer.header("x-nanofaas-function-status").is_none());
-        assert_eq!(answer.header("retry-after"), Some("7"));
+        assert_eq!(answer.header("retry-after"), Some("1"));
         let body = answer.json();
         assert_eq!(body["status"], "error");
-        assert_eq!(body["statusCode"], 503);
-        assert_eq!(body["error"]["code"], "ERR");
-        assert_eq!(body["headers"]["retry-after"], "7");
+        assert_eq!(body["statusCode"], status);
+        assert_eq!(body["error"]["code"], code);
+        assert_eq!(body["headers"]["retry-after"], "1");
+        let archived = get_status(addr, &execution_id).await;
+        assert_eq!(archived.status, 200);
+        assert_eq!(archived.json()["statusCode"], status);
+        assert_eq!(archived.json()["headers"]["retry-after"], "1");
 
         release.send(true).expect("release upstream gate");
         wait_owners_zero(&server).await;

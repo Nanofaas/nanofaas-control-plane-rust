@@ -1,5 +1,6 @@
 use crate::body_buffer::append_within_limit;
 use crate::catalog_coordinator::MutationError;
+use crate::config::LogLevel;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::deployment_result::ImageValidationError;
 use crate::invocation::{
@@ -9,6 +10,7 @@ use crate::invocation::{
     spring_string_header, trace_id, upstream_body, validate_input, waiter_timeout_response,
 };
 use crate::java_text::{java_is_blank, java_is_whitespace};
+use crate::log_event::{LogEvent, single_line};
 use crate::registry::{
     DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError, removal_pending_message,
 };
@@ -20,8 +22,9 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::Uri;
 use axum::http::{
-    HeaderMap, HeaderValue, StatusCode, header::CONTENT_LENGTH, header::CONTENT_TYPE,
-    uri::PathAndQuery,
+    HeaderMap, HeaderValue, Method, StatusCode,
+    header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE, HOST},
+    uri::{Authority, PathAndQuery},
 };
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -40,6 +43,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
+
+const FUNCTION_SERVICE_LOGGER: &str =
+    "it.unimib.datai.nanofaas.controlplane.registry.FunctionService";
 
 /// The global JSON codec limit. Java `InvocationCapacityConfiguration` applies
 /// the canonical ingress limit to every JSON reader, not only to invocation
@@ -119,13 +125,79 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
-    let router = router.with_state(state);
+    let router = router
+        .fallback(router_not_found)
+        .method_not_allowed_fallback(router_method_not_allowed)
+        .with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
     // the raw path, so normalize the URI before the inner router sees it. This
     // outer fallback preserves the public `Router` return type and lets Axum
     // perform its standard percent decoding and extraction.
     Router::new().fallback_service(router.map_request(normalize_matrix_parameters))
+}
+
+/// The request target before stripping matrix parameters for route matching.
+#[derive(Clone)]
+struct RawRoutingUri(Uri);
+
+async fn router_not_found(request: Request) -> Response {
+    let uri = request
+        .extensions()
+        .get::<RawRoutingUri>()
+        .map_or_else(|| request.uri(), |original| &original.0);
+    let path = static_resource_path(uri.path());
+    let target = uri
+        .path_and_query()
+        .map_or_else(|| uri.path(), PathAndQuery::as_str);
+    let host = uri.authority().cloned().or_else(|| {
+        request
+            .headers()
+            .get(HOST)?
+            .to_str()
+            .ok()?
+            .parse::<Authority>()
+            .ok()
+    });
+    let url = host.map_or_else(
+        || target.to_owned(),
+        |host| format!("{}://{host}{target}", uri.scheme_str().unwrap_or("http")),
+    );
+    api_error(
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        &format!("No static resource {path} for request '{url}'."),
+    )
+}
+
+fn static_resource_path(path: &str) -> Cow<'_, str> {
+    let path = path.trim_start_matches('/');
+    if !path.contains("//") && !path.contains('\\') {
+        return Cow::Borrowed(path);
+    }
+    let mut resource = String::with_capacity(path.len());
+    for character in path.chars() {
+        if matches!(character, '/' | '\\') {
+            if !resource.is_empty() && !resource.ends_with('/') {
+                resource.push('/');
+            }
+        } else {
+            resource.push(character);
+        }
+    }
+    Cow::Owned(resource)
+}
+
+pub(crate) async fn router_method_not_allowed(method: Method) -> Response {
+    method_not_allowed(&method)
+}
+
+fn method_not_allowed(method: &Method) -> Response {
+    api_error(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "METHOD_NOT_ALLOWED",
+        &format!("Request method '{method}' is not supported."),
+    )
 }
 
 /// Spring's `PathContainer` splits each raw path segment at its first literal
@@ -183,6 +255,7 @@ fn normalize_matrix_parameters(request: Request) -> Request {
         return request;
     };
     let (mut parts, body) = request.into_parts();
+    parts.extensions.insert(RawRoutingUri(parts.uri.clone()));
     parts.uri = uri;
     Request::from_parts(parts, body)
 }
@@ -262,14 +335,15 @@ async fn get_replica_status(State(state): State<AppState>, Path(name): Path<Stri
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    match state.replica_counts(&name).await {
-        Ok((desired, ready)) => Json(serde_json::json!({
+    match tokio::time::timeout(Duration::from_secs(5), state.replica_counts(&name)).await {
+        Ok(Ok((desired, ready))) => Json(serde_json::json!({
             "name": name,
             "desiredReplicas": desired,
             "readyReplicas": ready
         }))
         .into_response(),
-        Err(error) => mutation_error_response(error),
+        Ok(Err(error)) => mutation_error_response(error),
+        Err(_) => internal_error(),
     }
 }
 
@@ -322,7 +396,17 @@ async fn set_replicas(
         }
     };
     match state.scale_function(&name, replicas).await {
-        Ok(()) => Json(serde_json::json!({"function": name, "replicas": replicas})).into_response(),
+        Ok(()) => {
+            let logging = &state.config().logging;
+            if logging.level <= LogLevel::Info {
+                let message = format!(
+                    "Set replicas for function {} to {replicas}",
+                    single_line(&name)
+                );
+                LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
+            }
+            Json(serde_json::json!({"function": name, "replicas": replicas})).into_response()
+        }
         Err(error) => mutation_error_response(error),
     }
 }
@@ -368,7 +452,21 @@ async fn update_function(
             .into_response();
     }
     match state.update_function(&name, request).await {
-        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Ok(update) => {
+            let response = update.response;
+            let logging = &state.config().logging;
+            if update.changed && logging.level <= LogLevel::Info {
+                let message = format!(
+                    "Updated function {} (concurrency={}, timeoutMs={}, maxRetries={})",
+                    single_line(&name),
+                    response.concurrency,
+                    response.timeout_ms,
+                    response.max_retries,
+                );
+                LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
+            }
+            (StatusCode::OK, Json(response)).into_response()
+        }
         Err(error) => mutation_error_response(error),
     }
 }
@@ -397,7 +495,11 @@ async fn function_post(
     } else if let Some(function_name) = name.strip_suffix(":enqueue") {
         (function_name, false)
     } else {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        let mut response = method_not_allowed(&Method::POST);
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("GET, HEAD, PATCH, DELETE"));
+        return response;
     };
     let request = match ingress_and_rate_gate(&state, request).await {
         Ok(request) => request,
@@ -527,6 +629,21 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if input.get().trim() == "null" {
         return input_required();
     }
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    let hop = match crate::offload_http::inbound_hop(&headers) {
+        Ok(hop) => hop,
+        Err(()) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "INVALID_ONE_SHOT_METADATA"})),
+            )
+                .into_response();
+        }
+    };
     let (metadata, _) = match ingress.string_maps() {
         Ok(maps) => maps,
         Err(_) => return bad_request(),
@@ -670,7 +787,19 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         }
                     };
                     let dispatch_input = match fresh_sync_input(
-                        &state, &name, generation, &dispatch, input, metadata, &headers,
+                        &state,
+                        &name,
+                        generation,
+                        &dispatch,
+                        input,
+                        metadata,
+                        &headers,
+                        #[cfg(any(
+                            offload_one_shot,
+                            feature = "ordinary-offload-preview",
+                            all(test, unix, feature = "forecasting", offload_profiles)
+                        ))]
+                        hop,
                     ) {
                         Ok(input) => input,
                         Err(response) => return *response,
@@ -868,7 +997,19 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         }
     };
     let dispatch_input = match fresh_sync_input(
-        &state, &name, generation, &dispatch, input, metadata, &headers,
+        &state,
+        &name,
+        generation,
+        &dispatch,
+        input,
+        metadata,
+        &headers,
+        #[cfg(any(
+            offload_one_shot,
+            feature = "ordinary-offload-preview",
+            all(test, unix, feature = "forecasting", offload_profiles)
+        ))]
+        hop,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -1070,6 +1211,12 @@ fn fresh_sync_input(
     input: &RawValue,
     metadata: Option<BTreeMap<String, String>>,
     headers: &HeaderMap,
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    hop: crate::offload_http::InboundHop<'_>,
 ) -> Result<DispatchInput, Box<Response>> {
     let _ = (state, name, generation);
 
@@ -1077,9 +1224,14 @@ fn fresh_sync_input(
         offload_one_shot,
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    if let Some(ingress) = state.offload_ingress() {
+    let one_shot_ingress = state.offload_ingress();
+    #[cfg(any(
+        offload_one_shot,
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    if let Some(ingress) = one_shot_ingress {
         use crate::offload_invocation::{IngressRoute, RouteRefusal};
-        match ingress.select(name, generation, input, headers) {
+        match ingress.select_validated(name, generation, input, headers, hop) {
             Ok(None) => {}
             Ok(Some(route)) => {
                 if dispatch.execution_mode == ExecutionMode::Local {
@@ -1105,7 +1257,58 @@ fn fresh_sync_input(
                     "Workload differs from calibration",
                 )));
             }
+            Err(RouteRefusal::Admission(reason)) => {
+                return Err(Box::new(api_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "ONE_SHOT_ADMISSION_REJECTED",
+                    reason,
+                )));
+            }
             Err(RouteRefusal::Unavailable) => return Err(Box::new(service_unavailable())),
+        }
+    }
+
+    #[cfg(any(
+        offload_one_shot,
+        feature = "ordinary-offload-preview",
+        all(test, unix, feature = "forecasting", offload_profiles)
+    ))]
+    {
+        #[cfg(any(
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
+        ))]
+        let planner_active = one_shot_ingress.is_some();
+        #[cfg(not(any(
+            offload_one_shot,
+            all(test, unix, feature = "forecasting", offload_profiles)
+        )))]
+        let planner_active = false;
+
+        if !planner_active {
+            use crate::offload_http::InboundHop;
+            match hop {
+                InboundHop::Native {
+                    assignment: "cloud",
+                    ..
+                } => {
+                    let input = dispatch_input(dispatch, input, metadata, headers)
+                        .map_err(|()| Box::new(bad_request()))?;
+                    return Ok(match input {
+                        DispatchInput::External(body) => DispatchInput::TerminalCloudHttp(body),
+                        DispatchInput::Local(value) => DispatchInput::TerminalCloudEcho(value),
+                        _ => unreachable!("ordinary input is always local or HTTP"),
+                    });
+                }
+                InboundHop::Original | InboundHop::Legacy => {}
+                InboundHop::Native { .. } => {
+                    return Err(Box::new(api_error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "ONE_SHOT_ADMISSION_REJECTED",
+                        "native assignment gateway unavailable",
+                    )));
+                }
+            }
         }
     }
 
@@ -1502,11 +1705,11 @@ async fn admit_queued(
     trace: Option<String>,
     kind: crate::invocation::InvocationKind,
 ) -> Result<(String, Option<HeaderValue>), AdmissionError> {
-    let ownership = Arc::new(
-        state
-            .invocation()
-            .admit_execution(name, generation, input_bytes)?,
-    );
+    let mut ownership = state
+        .invocation()
+        .admit_execution(name, generation, input_bytes)?;
+    ownership.queue_trace = trace.map(Arc::from);
+    let ownership = Arc::new(ownership);
     let profile = state.config().admission_profile;
 
     // DIRECT has no queue module resolved for admission; Java still runs the
@@ -1561,7 +1764,12 @@ async fn admit_queued(
                 .try_concurrency_direct(name, dispatch.concurrency)
             {
                 Ok(lease) => Some(lease),
-                Err(AdmissionError::Saturated) if dispatch_input.resolve_local_first(true) => None,
+                Err(AdmissionError::Saturated)
+                    if dispatch_input
+                        .resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth)) =>
+                {
+                    None
+                }
                 Err(error) => return Err(error),
             };
         }
@@ -1603,6 +1811,18 @@ async fn admit_queued(
     )?;
 
     if !direct_initial {
+        #[cfg(test)]
+        {
+            let before_enqueue = state
+                .invocation()
+                .before_admission_enqueue
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(before_enqueue) = before_enqueue {
+                before_enqueue(&execution_id);
+            }
+        }
         let queued = queued.expect("queued placement retains its reader");
         if gateway_initial {
             #[cfg(feature = "sync-queue")]
@@ -1641,12 +1861,20 @@ async fn admit_queued(
                                 crate::capacity::ApplicationMetric::QueueRejected,
                             );
                         }
-                        let pressure = matches!(&error, crate::queue::SyncEnqueueError::Rejected(rejection)
-                            if matches!(rejection.reason, crate::sync_queue::SyncQueueRejectReason::Depth
-                                | crate::sync_queue::SyncQueueRejectReason::EstWait));
-                        let redirected = pressure
-                            && (dispatch_input.resolve_local_first(true)
-                                || dispatch_input.resolve_ordinary_pressure(true));
+                        use crate::capacity::OffloadTrigger;
+                        use crate::queue::SyncEnqueueError;
+                        use crate::sync_queue::SyncQueueRejectReason;
+                        let trigger = match &error {
+                            SyncEnqueueError::Rejected(rejection) => match rejection.reason {
+                                SyncQueueRejectReason::Depth => Some(OffloadTrigger::Depth),
+                                SyncQueueRejectReason::EstWait => Some(OffloadTrigger::EstWait),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let redirected = trigger.is_some()
+                            && (dispatch_input.resolve_local_first(trigger)
+                                || dispatch_input.resolve_ordinary_pressure(trigger));
                         if !redirected {
                             state.invocation().cleanup_spawned_admission(
                                 &execution_id,
@@ -1703,7 +1931,8 @@ async fn admit_queued(
                     crate::capacity::ApplicationMetric::QueueRejected,
                 );
                 drop(guard);
-                if !dispatch_input.resolve_local_first(true) {
+                if !dispatch_input.resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth))
+                {
                     state.invocation().cleanup_spawned_admission(
                         &execution_id,
                         name,
@@ -1722,8 +1951,8 @@ async fn admit_queued(
         }
     }
 
-    dispatch_input.resolve_local_first(false);
-    dispatch_input.resolve_ordinary_pressure(false);
+    dispatch_input.resolve_local_first(None);
+    dispatch_input.resolve_ordinary_pressure(None);
     if dispatch_input.bypasses_local_capacity()
         && let Err(error) = state
             .invocation()
@@ -1745,7 +1974,7 @@ async fn admit_queued(
         generation,
         input: dispatch_input,
         idempotency_header: idempotency_key.as_deref().and_then(header_value),
-        trace_id: trace,
+        trace_id: None,
         started_at,
         kind,
     };
@@ -1997,7 +2226,9 @@ fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
                 let Some(value) = value.as_str() else {
                     return Err(());
                 };
-                converted.insert(name.to_ascii_lowercase(), value.to_string());
+                if !name.eq_ignore_ascii_case(crate::invocation::EXECUTION_NODE_HEADER) {
+                    converted.insert(name.to_ascii_lowercase(), value.to_string());
+                }
             }
             Some(converted)
         }
@@ -2016,6 +2247,8 @@ fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
             // `ExecutionCompletionHandler` wraps callback results as
             // `DispatchResult.warm`: callback response headers are not the
             // transport's Retry-After hint.
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         })
     } else {
@@ -2040,6 +2273,8 @@ fn callback_answer(callback: CallbackBody<'_>) -> Result<TerminalAnswer, ()> {
             encoding: None,
             cold_start: false,
             init_duration_ms: None,
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offload_metadata: None,
             retry_hint: None,
         })
     }
@@ -2163,39 +2398,12 @@ fn invoke_response(
     } else {
         DeliveryViewKey::Invocation(status_code)
     };
-    let encoded = state.encoded_delivery_body(
-        DeliveryBodyKey {
-            execution_id: execution_id.to_string(),
-            view,
-        },
-        || serde_json::to_vec(&payload),
-    );
-    let mut response = match encoded {
-        Ok(bytes) => {
-            // Matches axum's `Json` response: the same serde bytes and the
-            // same `application/json` content type, without a second buffer.
-            let mut response = Response::new(Body::from(bytes));
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            response
-        }
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            [(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            )],
-            error.to_string(),
-        )
-            .into_response(),
-    };
     let http_status = match status_code {
         Some(code) if (200..=599).contains(&code) => code as u16,
         _ => 200,
     };
-    *response.status_mut() =
-        StatusCode::from_u16(http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = encoded_invocation_response(state, execution_id, view, status, &payload);
     if let (Some(name), Some(value)) = (header_name("x-execution-id"), header_value(execution_id)) {
         response.headers_mut().insert(name, value);
     }
@@ -2227,6 +2435,50 @@ fn invoke_response(
             }
         }
     }
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    if !archived_timeout && let Some(node) = answer.execution_node().and_then(header_value) {
+        response
+            .headers_mut()
+            .insert(crate::invocation::EXECUTION_NODE_HEADER, node);
+    }
+    response
+}
+
+fn encoded_invocation_response(
+    state: &AppState,
+    execution_id: &str,
+    view: DeliveryViewKey,
+    status: StatusCode,
+    payload: &impl Serialize,
+) -> Response {
+    let encoded = state.encoded_delivery_body(
+        DeliveryBodyKey {
+            execution_id: execution_id.to_string(),
+            view,
+        },
+        || serde_json::to_vec(payload),
+    );
+    let mut response = match encoded {
+        Ok(bytes) => {
+            // Matches axum's `Json` response: the same serde bytes and the
+            // same `application/json` content type, without a second buffer.
+            let mut response = Response::new(Body::from(bytes));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            )],
+            error.to_string(),
+        )
+            .into_response(),
+    };
+    *response.status_mut() = status;
     response
 }
 
@@ -2275,14 +2527,18 @@ fn caller_timeout_response(state: &AppState, function: &str, execution_id: &str)
     state
         .invocation()
         .record_application_metric(function, crate::capacity::ApplicationMetric::Timeout);
-    waiter_timeout(execution_id)
-}
-
-fn waiter_timeout(execution_id: &str) -> Response {
     let mut response = Json(waiter_timeout_response(execution_id)).into_response();
     *response.status_mut() = StatusCode::REQUEST_TIMEOUT;
     if let (Some(name), Some(value)) = (header_name("x-execution-id"), header_value(execution_id)) {
         response.headers_mut().insert(name, value);
+    }
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    if let Some(node) = state.invocation().waiter_execution_node(execution_id)
+        && let Some(value) = header_value(&node)
+    {
+        response
+            .headers_mut()
+            .insert(crate::invocation::EXECUTION_NODE_HEADER, value);
     }
     response
 }
@@ -2332,6 +2588,44 @@ fn sync_waiter_response(state: &AppState, execution_id: &str, answer: &TerminalA
     #[cfg(feature = "sync-queue")]
     if is_queue_timeout(answer) {
         return sync_timeout_refusal(state.queue().sync_retry_after_seconds());
+    }
+    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+    if let Some(crate::invocation::OffloadMetadata::AdmissionRefusal(target)) =
+        &answer.offload_metadata
+        && let Some(message) = answer
+            .error
+            .as_ref()
+            .and_then(|error| error.message.as_deref())
+    {
+        #[derive(Serialize)]
+        struct NativeRefusalResponse<'a> {
+            error: &'static str,
+            message: &'a str,
+        }
+        let mut response = encoded_invocation_response(
+            state,
+            execution_id,
+            DeliveryViewKey::NativeAdmissionRefusal,
+            StatusCode::TOO_MANY_REQUESTS,
+            &NativeRefusalResponse {
+                error: "OFFLOAD_FAILED",
+                message,
+            },
+        );
+        if let Some(hint) = answer
+            .headers
+            .as_ref()
+            .and_then(|headers| headers.get("retry-after"))
+            .and_then(|value| header_value(value))
+        {
+            response.headers_mut().insert("retry-after", hint);
+        }
+        if let Some(target) = header_value(target) {
+            response
+                .headers_mut()
+                .insert("x-nanofaas-offloaded", target);
+        }
+        return response;
     }
     invoke_response(state, execution_id, answer, false)
 }
@@ -2573,6 +2867,20 @@ fn catalog_fail_closed() -> Response {
     )
 }
 
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+fn image_registry_unavailable(image: &str, details: &str) -> Response {
+    api_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "IMAGE_REGISTRY_UNAVAILABLE",
+        &format!("Unable to validate image in registry: {image} ({details})"),
+    )
+}
+
 fn mutation_error_response(error: MutationError) -> Response {
     match error {
         MutationError::Registry(RegistryError::Duplicate) => api_error(
@@ -2603,6 +2911,12 @@ fn mutation_error_response(error: MutationError) -> Response {
             name,
             remaining_resources,
         }) => function_removal_pending(&name, &remaining_resources),
+        #[cfg(any(offload_one_shot, all(test, unix)))]
+        MutationError::ReplicaControlOwned { function } => api_error(
+            StatusCode::CONFLICT,
+            "REPLICA_CONTROL_OWNED",
+            &format!("Replica control is exclusively owned for function '{function}'"),
+        ),
         MutationError::Registry(RegistryError::ManagedUnavailable { reason, .. }) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
@@ -2622,6 +2936,20 @@ fn mutation_error_response(error: MutationError) -> Response {
             "INTERNAL_ERROR",
             "An unexpected error occurred",
         ),
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        MutationError::ProviderUnavailable { function } => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            &format!("No managed deployment provider available for function '{function}'"),
+        ),
+        #[cfg(any(
+            all(test, unix),
+            feature = "container-deployment-provider",
+            all(feature = "containerd-backend", target_os = "linux")
+        ))]
+        MutationError::ImageRegistryUnavailable { image, details } => {
+            image_registry_unavailable(&image, &details)
+        }
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         MutationError::ImageValidation { image, error } => match error {
             ImageValidationError::NotFound => api_error(
@@ -2634,11 +2962,9 @@ fn mutation_error_response(error: MutationError) -> Response {
                 "IMAGE_PULL_AUTH_REQUIRED",
                 &format!("Image pull authentication failed for: {image}"),
             ),
-            ImageValidationError::RegistryUnavailable(details) => api_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "IMAGE_REGISTRY_UNAVAILABLE",
-                &format!("Unable to validate image in registry: {image} ({details})"),
-            ),
+            ImageValidationError::RegistryUnavailable(details) => {
+                image_registry_unavailable(&image, &details)
+            }
             ImageValidationError::Backend | ImageValidationError::InvalidIdentity => {
                 internal_error()
             }
@@ -2731,19 +3057,108 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll};
 
+    #[tokio::test]
+    async fn validation_and_bad_request_errors_keep_their_public_field_order() {
+        for (response, expected) in [
+            (
+                validation_error(vec!["name is required".into()]),
+                r#"{"error":"VALIDATION_ERROR","message":"Request validation failed","details":["name is required"]}"#,
+            ),
+            (
+                bad_request(),
+                r#"{"error":"BAD_REQUEST","message":"Invalid request"}"#,
+            ),
+        ] {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), expected.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_mutation_errors_keep_their_public_status_and_code() {
+        let image = "example.invalid/echo:v1";
+        for (failure, status, code, message_part) in [
+            (
+                MutationError::Provider,
+                500,
+                "INTERNAL_ERROR",
+                "unexpected error",
+            ),
+            (
+                MutationError::ImageValidation {
+                    image: image.into(),
+                    error: ImageValidationError::NotFound,
+                },
+                422,
+                "IMAGE_NOT_FOUND",
+                image,
+            ),
+            (
+                MutationError::ImageValidation {
+                    image: image.into(),
+                    error: ImageValidationError::AuthRequired,
+                },
+                424,
+                "IMAGE_PULL_AUTH_REQUIRED",
+                image,
+            ),
+            (
+                MutationError::Registry(RegistryError::RemovalPending {
+                    name: "echo".into(),
+                    remaining_resources: vec!["nanofaas-echo-r2".into()],
+                }),
+                409,
+                "FUNCTION_REMOVAL_PENDING",
+                "nanofaas-echo-r2",
+            ),
+        ] {
+            let response = mutation_error_response(failure);
+            assert_eq!(response.status().as_u16(), status);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error["error"], code);
+            assert!(
+                error["message"].as_str().unwrap().contains(message_part),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_application_conflict_names_the_function_and_reason() {
+        let response = function_application_pending("echo", "reconcile failed");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let error: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["error"], "FUNCTION_APPLICATION_PENDING");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("echo"), "{message}");
+        assert!(message.contains("reconcile failed"), "{message}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn forecasting_observes_only_external_valid_ingress_for_the_active_generation() {
         use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSettings};
         use crate::generation::FunctionGeneration;
+        use std::sync::atomic::AtomicU64;
         use std::time::Duration;
         use tower::ServiceExt;
 
+        const WINDOW: u64 = 10_000_000_000;
+        static NOW: AtomicU64 = AtomicU64::new(0);
         let observations = ForecastObservations::new(ForecastSettings {
             window: Duration::from_secs(10),
             max_age: Duration::from_secs(10),
             max_functions: 2,
             history: 8,
-            alpha: 0.5,
+            alpha: 1.0,
         })
         .unwrap();
         let state = AppState::new(crate::config::Config {
@@ -2757,17 +3172,19 @@ mod tests {
             Arc::new(
                 crate::forecast_oracle::OracleForecastStore::new(Duration::from_secs(10)).unwrap(),
             ),
-            || 0,
+            || i128::from(NOW.load(Ordering::Relaxed)),
         );
         let app = router(state.clone());
-        let register = Request::post("/v1/functions")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"name":"echo","image":"unused","executionMode":"LOCAL"}"#,
-            ))
-            .unwrap();
+        let register = || {
+            Request::post("/v1/functions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"name":"echo","image":"unused","executionMode":"LOCAL"}"#,
+                ))
+                .unwrap()
+        };
         assert_eq!(
-            app.clone().oneshot(register).await.unwrap().status(),
+            app.clone().oneshot(register()).await.unwrap().status(),
             StatusCode::CREATED
         );
         state.start_background();
@@ -2778,41 +3195,203 @@ mod tests {
             .active_generation("echo")
             .unwrap();
 
-        for (path, body, forwarded) in [
-            ("/v1/functions/echo:invoke", r#"{"input":1}"#, false),
-            ("/v1/functions/echo:invoke", r#"{"input":2}"#, true),
-            ("/v1/functions/echo:enqueue", r#"{"input":3}"#, false),
-            ("/v1/functions/echo:enqueue", r#"{"input":4}"#, true),
-            ("/v1/functions/echo:invoke", "invalid", false),
-            ("/v1/functions/echo:enqueue", r#"{"input":null}"#, false),
-            ("/v1/functions/missing:invoke", r#"{"input":5}"#, false),
-        ] {
+        let send = |path, body: &'static str, forwarded| {
             let mut request = Request::post(path).header("content-type", "application/json");
             if forwarded {
                 request = request.header("X-NanoFaaS-Offload-Hop", "1");
             }
-            app.clone()
-                .oneshot(request.body(Body::from(body)).unwrap())
-                .await
-                .unwrap();
-        }
-        let snapshot = |generation: &FunctionGeneration| {
-            state
-                .forecast_sample(generation, ForecastModel::Ewma, 10_000_000_000)
-                .unwrap()
-                .estimate(10_000_000_000, 20_000_000_000, 10_000_000_000)
+            app.clone().oneshot(request.body(Body::from(body)).unwrap())
         };
-        assert_eq!(snapshot(&generation).rate, Some(0.2));
+        let snapshot = |generation: &FunctionGeneration| {
+            let now = i128::from(NOW.load(Ordering::Relaxed));
+            state
+                .forecast_sample(generation, ForecastModel::Ewma, now)
+                .unwrap()
+                .estimate(now, now + i128::from(WINDOW), now)
+        };
+        let invoke = "/v1/functions/echo:invoke";
+        let enqueue = "/v1/functions/echo:enqueue";
+        let valid = r#"{"input":1}"#;
+
+        for (path, body, status) in [
+            (invoke, "invalid", StatusCode::BAD_REQUEST),
+            (enqueue, r#"{"input":null}"#, StatusCode::BAD_REQUEST),
+            ("/v1/functions/missing:invoke", valid, StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(send(path, body, false).await.unwrap().status(), status);
+        }
+        NOW.store(WINDOW, Ordering::Relaxed);
+        assert_eq!(snapshot(&generation).rate, None);
         assert_eq!(snapshot(&generation).revision, 1);
         let missing = FunctionGeneration::new("missing", 1).unwrap();
         assert_eq!(snapshot(&missing).rate, None);
 
+        for forwarded in [false, false, true] {
+            assert_eq!(
+                send(invoke, valid, forwarded).await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
+        NOW.store(2 * WINDOW, Ordering::Relaxed);
+        assert_eq!(snapshot(&generation).rate, Some(0.2));
+
+        let enqueue_status = if cfg!(feature = "async-queue") {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::NOT_IMPLEMENTED
+        };
+        for forwarded in [false, true] {
+            assert_eq!(
+                send(enqueue, valid, forwarded).await.unwrap().status(),
+                enqueue_status
+            );
+        }
+        NOW.store(3 * WINDOW, Ordering::Relaxed);
+        assert_eq!(snapshot(&generation).rate, Some(0.1));
+
         state.remove_function("echo").await.unwrap();
+        assert_eq!(
+            app.clone().oneshot(register()).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        let replacement = state
+            .invocation()
+            .capacity()
+            .active_generation("echo")
+            .unwrap();
+        assert!(replacement.id > generation.id);
         tokio::time::advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(snapshot(&generation).rate, None);
+        assert_eq!(snapshot(&replacement).rate, None);
+        assert_eq!(
+            send(invoke, valid, false).await.unwrap().status(),
+            StatusCode::OK
+        );
+        NOW.store(4 * WINDOW, Ordering::Relaxed);
+        assert_eq!(snapshot(&replacement).rate, Some(0.1));
         state.begin_shutdown();
         state.join_shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forecasting_counts_one_arrival_for_a_retried_http_invocation() {
+        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        use crate::config::AdmissionProfile;
+        use crate::config::Config;
+        use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSettings};
+        use std::sync::atomic::AtomicU64;
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        const WINDOW_NANOS: u64 = 10_000_000_000;
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        let window = Duration::from_secs(10);
+        let observations = ForecastObservations::new(ForecastSettings {
+            window,
+            max_age: window,
+            max_functions: 1,
+            history: 8,
+            alpha: 1.0,
+        })
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/invoke", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let upstream_attempts = Arc::clone(&attempts);
+        let upstream = Router::new().route(
+            "/invoke",
+            axum::routing::post(move || {
+                let attempt = upstream_attempts.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    if attempt == 0 {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(serde_json::json!("retry")),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(serde_json::json!("recovered")))
+                    }
+                }
+            }),
+        );
+        let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            // Queue builds must publish retries through the engine.
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            admission_profile: AdmissionProfile::FunctionQueue,
+            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            async_enabled: true,
+            retry_initial_backoff: Duration::from_millis(5),
+            retry_max_backoff: Duration::from_millis(5),
+            ..Config::default()
+        })
+        .await
+        .unwrap()
+        .with_forecasting(
+            observations,
+            Arc::new(crate::forecast_oracle::OracleForecastStore::new(window).unwrap()),
+            || i128::from(NOW.load(Ordering::Relaxed)),
+        );
+        let app = router(state.clone());
+        let post = |path, body: Value| {
+            Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let response = app
+            .clone()
+            .oneshot(post(
+                "/v1/functions",
+                serde_json::json!({
+                    "name":"echo", "image":"unused", "executionMode":"EXTERNAL",
+                    "endpointUrl":endpoint, "maxRetries":1,
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let generation = state
+            .invocation()
+            .capacity()
+            .active_generation("echo")
+            .unwrap();
+        state.start_background();
+
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            app.oneshot(post(
+                "/v1/functions/echo:invoke",
+                serde_json::json!({"input":"payload"}),
+            )),
+        )
+        .await
+        .expect("the retried invocation must complete")
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["status"], "success");
+        assert_eq!(answer["output"], "recovered");
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+
+        // Both attempts ran while the observation clock was in the same window.
+        NOW.store(WINDOW_NANOS, Ordering::Relaxed);
+        let now = i128::from(WINDOW_NANOS);
+        let forecast = state
+            .forecast_sample(&generation, ForecastModel::Ewma, now)
+            .unwrap();
+        assert_eq!(forecast.estimate(now, 2 * now, now).rate, Some(0.1));
+
+        state.begin_shutdown();
+        state.join_shutdown().await.unwrap();
+        upstream.abort();
+        assert!(upstream.await.unwrap_err().is_cancelled());
     }
 
     #[derive(Debug)]

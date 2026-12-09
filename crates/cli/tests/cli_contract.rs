@@ -105,6 +105,8 @@ fn function_test_runs_sorted_json_cases_and_reports_mixed_results() {
     );
     assert!(run.stdout.contains("expected http status: 202"));
     assert!(run.stdout.contains("❌ 15-float.json - 15-float.json"));
+    assert!(run.stdout.contains("expected: 1"));
+    assert!(run.stdout.contains("actual:   1.0"));
     assert!(run.stdout.contains("status: error"));
     assert!(run.stdout.contains("30-platform.json - invocation failed"));
     assert!(
@@ -118,9 +120,66 @@ fn function_test_runs_sorted_json_cases_and_reports_mixed_results() {
             .iter()
             .all(|request| request.header("x-timeout-ms") == Some("123"))
     );
-    assert_eq!(requests[0].json()["input"], json!({"count":7}));
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/v1/functions/echo:invoke");
+    assert_eq!(requests[0].json(), invocation_request(json!({"count":7})));
     assert_eq!(requests[1].json()["input"], "AQID");
     assert_eq!(requests[5].json()["input"], "a line\n");
+}
+
+#[test]
+fn function_test_compares_the_marked_http_status_even_if_the_body_says_success() {
+    let home = TempDir::new();
+    let rejected = home.write(
+        "default.json",
+        r#"{"input":0,"expected":{"error":"missing"}}"#,
+    );
+    let accepted = home.write(
+        "explicit.json",
+        r#"{"input":0,"expected":{"error":"missing"},"expectedStatusCode":422}"#,
+    );
+    let response = |status| {
+        FakeResponse::json(
+            status,
+            json!({"status":"success","output":{"error":"missing"}}),
+        )
+        .header("X-NanoFaaS-Function-Status", "true")
+    };
+    for (path, status, exit) in [
+        (&rejected, 404, 1),
+        (&accepted, 422, 0),
+        (&accepted, 200, 1),
+    ] {
+        let server = FakeServer::start(vec![response(status)]);
+        let run = run_cli(
+            &[
+                "fn",
+                "test",
+                "echo",
+                "--payloads",
+                path.to_str().unwrap(),
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, exit);
+        assert!(run.stderr.is_empty());
+        if exit == 0 {
+            assert!(run.stdout.contains("1 passed, 0 failed"));
+        } else {
+            assert!(run.stdout.contains("0 passed, 1 failed"));
+            assert!(
+                run.stdout
+                    .contains(&format!("actual http status:   {status}")),
+                "{}",
+                run.stdout
+            );
+        }
+        assert_eq!(server.request_count(), 1);
+    }
 }
 
 #[test]
@@ -156,6 +215,7 @@ fn function_test_resolves_references_from_a_bare_payload_path() {
 fn deploy_uses_manifest_paths_and_ordered_arguments_before_applying() {
     let home = TempDir::new();
     write_runtime_fixture(&home, "docker");
+    write_runtime_fixture(&home, "podman");
     let recipe = home.write(
         "manifests/function.yaml",
         r#"name: echo
@@ -174,45 +234,82 @@ x-cli:
       A_FIRST: true
 "#,
     );
-    let existing = function_details("echo", "example/echo:1");
-    let server = FakeServer::start(vec![
-        FakeResponse::new(409),
-        FakeResponse::json(200, existing.clone()),
-        FakeResponse::json(200, existing),
-    ]);
-    let (run, args) = run_deploy(&home, &recipe, "docker", &server, "0");
-    assert_exit(&run, 0);
-    assert_eq!(run.stdout, "runtime output\n");
     let context = home.path().join("context space");
-    assert_eq!(
-        args.lines().collect::<Vec<_>>(),
-        [
-            "buildx",
-            "build",
-            "--load",
+    let dockerfile = context.join("Containerfile");
+    for (runtime, prefix) in [
+        ("docker", &["buildx", "build", "--load"][..]),
+        ("podman", &["build"]),
+    ] {
+        let existing = function_details("echo", "example/echo:1");
+        let server = FakeServer::start(vec![
+            FakeResponse::new(409),
+            FakeResponse::json(200, existing.clone()),
+            FakeResponse::json(200, existing),
+        ]);
+        let (run, args) = run_deploy(&home, &recipe, runtime, &server, "0", false);
+        assert_exit(&run, 0);
+        assert_eq!(run.stdout, "runtime output\n");
+        let mut expected = prefix.to_vec();
+        expected.extend([
             "--tag",
             "example/echo:1",
             "--platform",
             "linux/amd64",
             "-f",
-            context.join("Containerfile").to_str().unwrap(),
+            dockerfile.to_str().unwrap(),
             "--build-arg",
             "Z_LAST=literal $(exit 19)",
             "--build-arg",
             "A_FIRST=true",
-            context.to_str().unwrap()
-        ]
+            context.to_str().unwrap(),
+        ]);
+        assert_eq!(args.lines().collect::<Vec<_>>(), expected, "{runtime}");
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.method.as_str())
+                .collect::<Vec<_>>(),
+            ["POST", "GET", "PATCH"]
+        );
+        assert!(requests[0].json().get("x-cli").is_none());
+        assert_eq!(requests[2].json(), json!({"concurrency":2}));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn deploy_rejects_an_invalid_or_absent_manifest_before_build_or_http() {
+    let home = TempDir::new();
+    write_runtime_fixture(&home, "docker");
+    let server = FakeServer::start(vec![]);
+    let missing_image = home.write(
+        "no-image.yaml",
+        "name: echo\nx-cli:\n  build:\n    context: .\n",
     );
-    let requests = server.requests();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|r| r.method.as_str())
-            .collect::<Vec<_>>(),
-        ["POST", "GET", "PATCH"]
+    let blank_image = home.write(
+        "blank-image.yaml",
+        "name: echo\nimage: ' '\nx-cli:\n  build:\n    context: .\n",
     );
-    assert!(requests[0].json().get("x-cli").is_none());
-    assert_eq!(requests[2].json(), json!({"concurrency":2}));
+    let missing_build = home.write("no-build.yaml", "name: echo\nimage: example/echo:1\n");
+    let missing_context = home.write(
+        "no-context.yaml",
+        "name: echo\nimage: example/echo:1\nx-cli:\n  build:\n    dockerfile: Dockerfile\n",
+    );
+    let absent = home.path().join("missing.yaml");
+    for (path, diagnostic) in [
+        (missing_image, "Missing image"),
+        (blank_image, "Missing image"),
+        (missing_build, "Missing x-cli.build"),
+        (missing_context, "Missing x-cli.build.context"),
+        (absent, "Failed to read"),
+    ] {
+        let (run, args) = run_deploy(&home, &path, "docker", &server, "0", false);
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(diagnostic), "{}", run.stderr);
+        assert!(args.is_empty(), "{} unexpectedly built", path.display());
+    }
+    assert_eq!(server.request_count(), 0);
 }
 
 #[cfg(unix)]
@@ -224,25 +321,129 @@ fn deploy_respects_build_failure_and_podman_push_policy() {
     let manifest = "name: echo\nimage: example/echo:1\nx-cli:\n  build:\n    context: .\n";
     let recipe = home.write("function.yaml", manifest);
     let server = FakeServer::start(vec![]);
-    let (run, args) = run_deploy(&home, &recipe, "docker", &server, "17");
+    let (run, args) = run_deploy(&home, &recipe, "docker", &server, "17", false);
     assert_exit(&run, 70);
     assert!(run.stderr.contains("exit code 17"), "{}", run.stderr);
-    assert!(args.starts_with("buildx\nbuild\n--push\n"));
-    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0");
+    let dockerfile = home.path().join("Dockerfile");
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "buildx",
+            "build",
+            "--push",
+            "--tag",
+            "example/echo:1",
+            "-f",
+            dockerfile.to_str().unwrap(),
+            home.path().to_str().unwrap(),
+        ]
+    );
+    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0", false);
     assert_exit(&run, 70);
     assert!(run.stderr.contains("--push is not supported with podman"));
     assert!(args.is_empty());
+    let (run, args) = run_deploy(&home, &recipe, "containerd", &server, "0", false);
+    assert_exit(&run, 70);
+    assert!(
+        run.stderr
+            .contains("Unsupported container runtime: containerd")
+    );
+    assert!(args.is_empty());
     assert_eq!(server.request_count(), 0);
 
-    let recipe = home.write("function.yaml", &format!("{manifest}    push: false\n"));
+    let recipe = home.write(
+        "function.yaml",
+        &format!("{manifest}    push: false\n    platform: '  '\n"),
+    );
     let server = FakeServer::start(vec![FakeResponse::json(
         201,
         function_details("echo", "example/echo:1"),
     )]);
-    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0");
+    let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0", false);
     assert_exit(&run, 0);
-    assert!(args.starts_with("build\n--tag\nexample/echo:1\n-f\n"));
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "build",
+            "--tag",
+            "example/echo:1",
+            "-f",
+            dockerfile.to_str().unwrap(),
+            home.path().to_str().unwrap()
+        ]
+    );
     assert_eq!(server.requests()[0].method, "POST");
+}
+
+#[cfg(unix)]
+#[test]
+fn deploy_applies_the_built_image_and_forwards_replace() {
+    let home = TempDir::new();
+    write_runtime_fixture(&home, "docker");
+    let recipe = home.write(
+        "function.yaml",
+        &format!("{SPEC_YAML}x-cli:\n  build:\n    context: .\n    push: false\n"),
+    );
+    let created = || FakeResponse::json(201, function_details("echo", "example/echo:1"));
+    let conflict = || FakeResponse::new(409);
+    let differing_image = || FakeResponse::json(200, function_details("echo", "example/echo:2"));
+    let cases = [
+        (false, vec![created()], &["POST"][..], 0),
+        (
+            false,
+            vec![conflict(), differing_image()],
+            &["POST", "GET"],
+            70,
+        ),
+        (
+            true,
+            vec![
+                conflict(),
+                differing_image(),
+                FakeResponse::new(204),
+                created(),
+            ],
+            &["POST", "GET", "DELETE", "POST"],
+            0,
+        ),
+        (
+            false,
+            vec![
+                conflict(),
+                FakeResponse::json(200, function_details("echo", "example/echo:1")),
+            ],
+            &["POST", "GET"],
+            0,
+        ),
+        (
+            false,
+            vec![conflict(), FakeResponse::new(404), created()],
+            &["POST", "GET", "POST"],
+            0,
+        ),
+    ];
+    for (replace, responses, methods, expected_exit) in cases {
+        let server = FakeServer::start(responses);
+        let (run, argv) = run_deploy(&home, &recipe, "docker", &server, "0", replace);
+        assert_exit(&run, expected_exit);
+        assert!(argv.starts_with("buildx\nbuild\n--load\n"));
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.method.as_str())
+                .collect::<Vec<_>>(),
+            methods
+        );
+        for request in requests {
+            if request.method == "POST" {
+                assert_eq!(request.target, "/v1/functions");
+                assert_eq!(request.json()["image"], "example/echo:1");
+            } else {
+                assert_eq!(request.target, "/v1/functions/echo");
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -262,6 +463,7 @@ fn run_deploy(
     runtime: &str,
     server: &FakeServer,
     exit: &str,
+    replace: bool,
 ) -> (RunResult, String) {
     let fixture_bin = home.path().join("bin");
     let log = home.write("argv.txt", "");
@@ -275,6 +477,9 @@ fn run_deploy(
     ];
     if runtime != "docker" {
         args.extend(["--runtime", runtime]);
+    }
+    if replace {
+        args.push("--replace");
     }
     let run = run_cli(
         &args,
@@ -311,6 +516,69 @@ fn control_plane_contract_prints_the_original_bytes() {
 }
 
 #[test]
+fn management_commands_report_the_upstream_status_and_error_body() {
+    let home = TempDir::new();
+    let patch = home.write("update.yaml", "concurrency: 3\n");
+    let patch = patch.to_str().unwrap();
+    let cases = [
+        (
+            &["control-plane", "contract"][..],
+            None,
+            "GET",
+            "/openapi.yaml",
+            500,
+        ),
+        (&["fn", "list"], None, "GET", "/v1/functions", 500),
+        (
+            &["fn", "update", "echo", "-f", patch],
+            Some(FUNCTION_MANAGEMENT_SPEC),
+            "PATCH",
+            "/v1/functions/echo",
+            500,
+        ),
+        (
+            &["fn", "replicas", "get", "echo"],
+            Some(FUNCTION_MANAGEMENT_SPEC),
+            "GET",
+            "/v1/functions/echo/replicas",
+            400,
+        ),
+        (
+            &["fn", "replicas", "set", "echo", "2"],
+            Some(FUNCTION_MANAGEMENT_SPEC),
+            "PUT",
+            "/v1/functions/echo/replicas",
+            503,
+        ),
+    ];
+    for (command, contract, method, path, status) in cases {
+        let mut responses = Vec::new();
+        if let Some(contract) = contract {
+            responses.push(FakeResponse::body(200, contract.as_bytes().to_vec()));
+        }
+        responses.push(FakeResponse::body(status, b"operation rejected".to_vec()));
+        let server = FakeServer::start(responses);
+        let endpoint = server.url();
+        let mut args = vec!["--endpoint", &endpoint];
+        args.extend_from_slice(command);
+        let run = run_cli(&args, &[], None, home.path());
+        assert_exit(&run, 70);
+        assert!(run.stdout.is_empty(), "{command:?}");
+        assert!(
+            run.stderr.contains(&format!("Control-plane HTTP {status}")),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.contains("operation rejected"), "{}", run.stderr);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1 + usize::from(contract.is_some()));
+        let request = requests.last().unwrap();
+        assert_eq!(request.method, method);
+        assert_eq!(request.target, path);
+    }
+}
+
+#[test]
 fn control_plane_info_fetches_only_advertised_metadata_and_accepts_a_missing_route() {
     let home = TempDir::new();
     let fetch = |body: &str| FakeResponse::body(200, body.as_bytes().to_vec());
@@ -329,6 +597,7 @@ fn control_plane_info_fetches_only_advertised_metadata_and_accepts_a_missing_rou
                           "build":{"type":"rust"},"runtime":{"javaVersion":null}});
     let server = FakeServer::start(vec![
         fetch(core),
+        FakeResponse::body(200, ASYNC_INVOCATION_SPEC.to_vec()),
         fetch(&enabled),
         FakeResponse::json(200, metadata.clone()),
         fetch(&enabled),
@@ -351,6 +620,13 @@ fn control_plane_info_fetches_only_advertised_metadata_and_accepts_a_missing_rou
                 "asyncInvocation":false,"buildMetadata":false,"runtimeConfig":false}
         })
     );
+    assert_eq!(
+        info(),
+        json!({
+            "metadata":null, "capabilities":{"functionUpdate":false,"replicas":false,
+                "asyncInvocation":true,"buildMetadata":false,"runtimeConfig":false}
+        })
+    );
     let expected = json!({"functionUpdate":true,"replicas":true,"asyncInvocation":true,
                           "buildMetadata":true,"runtimeConfig":true});
     assert_eq!(info(), json!({"metadata":metadata,"capabilities":expected}));
@@ -364,11 +640,31 @@ fn control_plane_info_fetches_only_advertised_metadata_and_accepts_a_missing_rou
         [
             "/openapi.yaml",
             "/openapi.yaml",
+            "/openapi.yaml",
             "/modules/build-metadata",
             "/openapi.yaml",
             "/modules/build-metadata"
         ],
     );
+}
+
+#[test]
+fn control_plane_info_rejects_malformed_openapi_before_fetching_metadata() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::body(200, b"[1, 2".to_vec())]);
+    let run = run_cli(
+        &["control-plane", "info", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(run.stdout.is_empty());
+    assert!(run.stderr.contains("Failed to parse OpenAPI document"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].target, "/openapi.yaml");
 }
 
 #[test]
@@ -469,6 +765,8 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
         ),
         contract(),
         FakeResponse::json(200, json!({"function":"echo","replicas":0})),
+        contract(),
+        FakeResponse::json(200, json!({"function":"echo","replicas":3})),
     ]);
     let run = |operation, replicas: Option<&str>| {
         let endpoint = server.url();
@@ -496,12 +794,11 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
         serde_json::from_str::<Value>(&current.stdout).unwrap(),
         json!({"name":"echo","desiredReplicas":2,"readyReplicas":1})
     );
-    let scaled = run("set", Some("0"));
-    assert_exit(&scaled, 0);
-    assert_eq!(
-        serde_json::from_str::<Value>(&scaled.stdout).unwrap(),
-        json!({"function":"echo","replicas":0})
-    );
+    for (argument, count) in [("0", 0), ("3", 3)] {
+        let scaled = run("set", Some(argument));
+        assert_exit(&scaled, 0);
+        assert_stdout_json(&scaled, &json!({"function":"echo","replicas":count}));
+    }
     let requests = server.requests();
     assert_eq!(
         requests
@@ -513,10 +810,14 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
             ("GET", "/openapi.yaml"),
             ("GET", "/v1/functions/echo/replicas"),
             ("GET", "/openapi.yaml"),
-            ("PUT", "/v1/functions/echo/replicas")
+            ("PUT", "/v1/functions/echo/replicas"),
+            ("GET", "/openapi.yaml"),
+            ("PUT", "/v1/functions/echo/replicas"),
         ]
     );
     assert_eq!(requests[4].json(), json!({"replicas":0}));
+    assert_eq!(requests[6].json(), json!({"replicas":3}));
+    assert_eq!(requests[6].header("content-type"), Some("application/json"));
 }
 
 #[test]
@@ -605,10 +906,110 @@ fn enqueue_uses_the_advertised_contract_and_requires_accepted_status() {
     );
 }
 
+const ASYNC_INVOCATION_SPEC: &[u8] =
+    b"paths:\n  /v1/functions/{name}:enqueue:\n    post:\n      responses:\n        '202': {}\n";
+
+#[test]
+fn enqueue_reads_file_and_stdin_after_discovery() {
+    let home = TempDir::new();
+    let file = home.write("input.json", r#"{"from":"file"}"#);
+    let file_argument = format!("@{}", file.display());
+    for (argument, stdin, source) in [
+        (file_argument.as_str(), None, "file"),
+        ("@-", Some(br#"{"from":"stdin"}"#.as_slice()), "stdin"),
+    ] {
+        let server = FakeServer::start(vec![
+            FakeResponse::body(200, ASYNC_INVOCATION_SPEC.to_vec()),
+            FakeResponse::json(202, json!({"executionId":"e1","status":"queued"})),
+        ]);
+        let run = run_cli(
+            &[
+                "enqueue",
+                "echo",
+                "-d",
+                argument,
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            stdin,
+            home.path(),
+        );
+        assert_exit(&run, 0);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].target, "/openapi.yaml");
+        assert_eq!(requests[1].method, "POST");
+        assert_eq!(requests[1].target, "/v1/functions/echo:enqueue");
+        assert_eq!(
+            requests[1].json(),
+            invocation_request(json!({"from":source}))
+        );
+    }
+}
+
+#[test]
+fn enqueue_rejects_bad_input_without_posting_after_discovery() {
+    let home = TempDir::new();
+    let missing_argument = format!("@{}", home.path().join("missing.json").display());
+    for (argument, message) in [
+        (missing_argument.as_str(), "Failed to read input"),
+        ("{", "Invalid JSON input"),
+    ] {
+        let server = FakeServer::start(vec![FakeResponse::body(
+            200,
+            ASYNC_INVOCATION_SPEC.to_vec(),
+        )]);
+        let run = run_cli(
+            &[
+                "enqueue",
+                "echo",
+                "-d",
+                argument,
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].target, "/openapi.yaml");
+    }
+}
+
+#[test]
+fn enqueue_with_no_route_only_fetches_openapi() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::body(200, b"paths: {}".to_vec())]);
+    let run = run_cli(
+        &["enqueue", "echo", "-d", "{}", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(
+        run.stderr
+            .contains("Asynchronous invocation is not supported")
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].target, "/openapi.yaml");
+}
+
 #[test]
 fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
     let temp = TempDir::new();
-    let values = temp.write("values.yaml", "strategy: shared-queue\n");
+    let values = temp.write(
+        "values.yaml",
+        "strategy: shared-queue\nvalues:\n  logLevel: on\n",
+    );
     let explicit = temp.write(
         "revision.yaml",
         "expectedRevision: 7\nvalues:\n  strategy: per-function\n",
@@ -618,6 +1019,8 @@ fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
         spec(),
         FakeResponse::json(200, json!({"revision":4})),
         FakeResponse::json(200, json!({"revision":5})),
+        spec(),
+        FakeResponse::json(200, json!({"revision":8})),
         spec(),
         FakeResponse::json(409, json!({"currentRevision":9})),
         spec(),
@@ -648,6 +1051,9 @@ fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
         serde_json::from_str::<Value>(&updated.stdout).unwrap(),
         json!({"revision":5})
     );
+    let updated = run("patch", &explicit);
+    assert_exit(&updated, 0);
+    assert_stdout_json(&updated, &json!({"revision":8}));
     let stale = run("patch", &explicit);
     assert_eq!(stale.status.code(), Some(70));
     assert!(
@@ -675,41 +1081,45 @@ fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
             ("GET", "/openapi.yaml"),
             ("PATCH", "/v1/admin/runtime-config/scheduler"),
             ("GET", "/openapi.yaml"),
+            ("PATCH", "/v1/admin/runtime-config/scheduler"),
+            ("GET", "/openapi.yaml"),
             ("POST", "/v1/admin/runtime-config/scheduler/validate"),
         ]
     );
     assert_eq!(
         requests[2].json(),
-        json!({"expectedRevision":4,"values":{"strategy":"shared-queue"}})
+        json!({"expectedRevision":4,"values":{"strategy":"shared-queue","values":{"logLevel":"on"}}})
     );
     assert_eq!(
         requests[4].json(),
         json!({"expectedRevision":7,"values":{"strategy":"per-function"}})
     );
-    assert_eq!(requests[6].json(), json!({"strategy":"shared-queue"}));
+    assert_eq!(requests[6].json(), requests[4].json());
+    assert_eq!(
+        requests[8].json(),
+        json!({"strategy":"shared-queue","values":{"logLevel":"on"}})
+    );
 }
 
 #[test]
 fn runtime_config_get_selects_global_and_namespace_endpoints() {
     let home = TempDir::new();
-    let response = json!({"revision":7,"values":{"strategy":"per-function"}});
+    let namespace_values = json!({"maxQueueWait":"PT2S"});
+    let snapshot = json!({"revision":7,"namespaces":{"con#trol":namespace_values}});
     let spec = || FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec());
     let server = FakeServer::start(vec![
         spec(),
-        FakeResponse::json(200, response.clone()),
+        FakeResponse::json(200, snapshot.clone()),
         spec(),
-        FakeResponse::json(200, response.clone()),
+        FakeResponse::json(200, namespace_values.clone()),
     ]);
     let endpoint = server.url();
-    for namespace in [None, Some("scheduler")] {
+    for (namespace, expected) in [(None, snapshot), (Some("con#trol"), namespace_values)] {
         let mut args = vec!["--endpoint", &endpoint, "control-plane", "config", "get"];
         args.extend(namespace);
         let run = run_cli(&args, &[], None, home.path());
         assert_exit(&run, 0);
-        assert_eq!(
-            serde_json::from_str::<Value>(&run.stdout).unwrap(),
-            response
-        );
+        assert_stdout_json(&run, &expected);
     }
     assert_eq!(
         server
@@ -721,7 +1131,7 @@ fn runtime_config_get_selects_global_and_namespace_endpoints() {
             "/openapi.yaml",
             "/v1/admin/runtime-config",
             "/openapi.yaml",
-            "/v1/admin/runtime-config/scheduler"
+            "/v1/admin/runtime-config/con%23trol"
         ]
     );
 }
@@ -734,6 +1144,8 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
     let spec = || FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec());
     let server = FakeServer::start(vec![
         spec(),
+        FakeResponse::body(404, b"admin disabled".to_vec()),
+        spec(),
         FakeResponse::new(404),
         spec(),
         FakeResponse::json(
@@ -742,6 +1154,19 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         ),
     ]);
     let endpoint = server.url();
+    let disabled = run_cli(
+        &["--endpoint", &endpoint, "control-plane", "config", "get"],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&disabled, 70);
+    assert!(disabled.stdout.is_empty());
+    assert!(
+        disabled
+            .stderr
+            .contains("nanofaas.admin.runtime-config.enabled=true")
+    );
     let missing = run_cli(
         &[
             "--endpoint",
@@ -781,14 +1206,71 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
 }
 
 #[test]
+fn runtime_config_patch_stops_when_a_prerequisite_is_missing() {
+    let home = TempDir::new();
+    let patch = home.write("patch.yaml", "strategy: per-function\n");
+    let absent = home.path().join("absent.yaml");
+    for (spec, file, expected_route, diagnostic) in [
+        (
+            "paths: {}",
+            &patch,
+            None,
+            "Runtime configuration is not supported",
+        ),
+        (
+            ADMIN_SPEC,
+            &patch,
+            Some("/v1/admin/runtime-config"),
+            "nanofaas.admin.runtime-config.enabled=true",
+        ),
+        (ADMIN_SPEC, &absent, None, "Failed to read runtime config"),
+    ] {
+        let server = FakeServer::start(vec![
+            FakeResponse::body(200, spec.as_bytes().to_vec()),
+            FakeResponse::body(404, b"admin disabled".to_vec()),
+        ]);
+        let run = run_cli(
+            &[
+                "--endpoint",
+                &server.url(),
+                "control-plane",
+                "config",
+                "patch",
+                "scheduler",
+                "-f",
+                file.to_str().unwrap(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stdout.is_empty());
+        assert!(run.stderr.contains(diagnostic), "{}", run.stderr);
+        assert!(
+            !run.stderr.contains("Control-plane HTTP 404"),
+            "{}",
+            run.stderr
+        );
+        let requests = server.requests();
+        assert!(requests.iter().all(|request| request.method == "GET"));
+        let expected = [Some("/openapi.yaml"), expected_route]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.target.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
     let home = TempDir::new();
-    let server = FakeServer::start(vec![
-        FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec()),
-        FakeResponse::json(200, json!({"revision": "unknown"})),
-        FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec()),
-    ]);
-    let endpoint = server.url();
     for (spec, message) in [
         (
             "expectedRevision: null\nvalues: {}\n",
@@ -798,7 +1280,25 @@ fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
             "expectedRevision: stale\nvalues: {}\n",
             "'expectedRevision' must be an integer",
         ),
+        (
+            "expectedRevision: 7.5\nvalues: {}\n",
+            "'expectedRevision' must be an integer",
+        ),
+        (
+            "expectedRevision: '7'\nvalues: {}\n",
+            "'expectedRevision' must be an integer",
+        ),
+        (
+            "expectedRevision: 7\nvalues: []\n",
+            "'values' must be an object",
+        ),
+        ("- invalid\n", "must be a YAML object"),
     ] {
+        let server = FakeServer::start(vec![
+            FakeResponse::body(200, ADMIN_SPEC.as_bytes().to_vec()),
+            FakeResponse::json(200, json!({"revision": "unknown"})),
+        ]);
+        let endpoint = server.url();
         let path = home.write("patch.yaml", spec);
         let run = run_cli(
             &[
@@ -817,10 +1317,15 @@ fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
         );
         assert_exit(&run, 70);
         assert!(run.stderr.contains(message), "{}", run.stderr);
+        let requests = server.requests();
+        assert_eq!(requests[0].target, "/openapi.yaml");
+        let fetched_revision = spec.starts_with("expectedRevision: null");
+        assert_eq!(requests.len(), 1 + usize::from(fetched_revision));
+        if fetched_revision {
+            assert_eq!(requests[1].target, "/v1/admin/runtime-config");
+        }
+        assert!(requests.iter().all(|request| request.method == "GET"));
     }
-    let requests = server.requests();
-    assert_eq!(requests.len(), 3);
-    assert!(requests.iter().all(|request| request.method == "GET"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,6 +1864,10 @@ fn help_is_available_at_every_level() {
         &["fn", "apply", "--help"],
         &["fn", "get", "--help"],
         &["fn", "delete", "--help"],
+        &["fn", "replicas", "--help"],
+        &["fn", "update", "--help"],
+        &["control-plane", "info", "--help"],
+        &["control-plane", "config", "patch", "--help"],
         &["invoke", "--help"],
         &["enqueue", "--help"],
         &["exec", "--help"],
@@ -1367,12 +1876,32 @@ fn help_is_available_at_every_level() {
     for args in cases {
         let run = run_cli(args, &[], None, home.path());
         assert_exit(&run, 0);
+        let command = args[..args.len() - 1].join(" ");
+        let expected = ["Usage: nanofaas", &command].join(" ");
         assert!(
-            run.stdout.contains("Usage: nanofaas"),
+            run.stdout.lines().any(|line| line.starts_with(&expected)),
             "help output for {args:?} was: {}",
             run.stdout
         );
     }
+}
+
+#[test]
+fn root_help_lists_the_backend_neutral_commands() {
+    let home = TempDir::new();
+    let run = run_cli(&["--help"], &[], None, home.path());
+    assert_exit(&run, 0);
+    let (_, commands) = run.stdout.split_once("Commands:\n").unwrap();
+    let mut names: Vec<_> = commands
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["control-plane", "deploy", "enqueue", "exec", "fn", "invoke"]
+    );
 }
 
 #[test]
@@ -1392,13 +1921,18 @@ fn help_wins_over_a_broken_config() {
 #[test]
 fn unknown_flag_is_a_usage_error() {
     let home = TempDir::new();
-    let run = run_cli(&["fn", "list", "--bogus"], &[], None, home.path());
-    assert_exit(&run, 2);
-    assert!(
-        run.stderr.contains("Unknown option"),
-        "stderr: {}",
-        run.stderr
-    );
+    for args in [
+        &["fn", "list", "--bogus"][..],
+        &["--namespace", "unused", "fn", "list"],
+    ] {
+        let run = run_cli(args, &[], None, home.path());
+        assert_exit(&run, 2);
+        assert!(
+            run.stderr.contains("Unknown option"),
+            "stderr: {}",
+            run.stderr
+        );
+    }
 }
 
 #[test]
@@ -1481,6 +2015,20 @@ fn list_prints_name_and_image_per_line() {
 }
 
 #[test]
+fn list_prints_nothing_when_there_are_no_functions() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::json(200, json!([]))]);
+    let run = run_cli(
+        &["fn", "list", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert!(run.stdout.is_empty());
+}
+
+#[test]
 fn list_preserves_the_endpoint_base_path() {
     let home = TempDir::new();
     let server = FakeServer::start(vec![FakeResponse::json(200, json!([]))]);
@@ -1514,7 +2062,10 @@ fn global_options_work_at_root_and_fn_positions() {
 #[test]
 fn get_prints_function_json() {
     let home = TempDir::new();
-    let details = function_details("echo", "example/echo:1");
+    let mut details = function_details("echo", "example/echo:1");
+    details["requestedExecutionMode"] = json!("DEPLOYMENT");
+    details["effectiveExecutionMode"] = json!("EXTERNAL");
+    details["deploymentObjects"] = json!({"deployment":"fn-echo","namespace":"nanofaas-test"});
     let server = FakeServer::start(vec![FakeResponse::json(200, details.clone())]);
     let run = run_cli(
         &["fn", "get", "echo", "--endpoint", &server.url()],
@@ -1527,6 +2078,26 @@ fn get_prints_function_json() {
     let requests = server.requests();
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].target, "/v1/functions/echo");
+}
+
+#[test]
+fn get_rejects_an_invalid_json_response() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::body(200, b"not valid JSON".to_vec())]);
+    let run = run_cli(
+        &["fn", "get", "echo", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 70);
+    assert!(run.stdout.is_empty());
+    assert!(
+        run.stderr.contains("Failed to parse JSON"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(server.request_count(), 1);
 }
 
 #[test]
@@ -1555,16 +2126,21 @@ fn get_reports_a_missing_function_as_a_runtime_error() {
 #[test]
 fn function_names_are_percent_encoded_as_path_segments() {
     let home = TempDir::new();
-    let details = function_details("a/b c", "example/echo:1");
+    let name = "a/b c#d?e";
+    let details = function_details(name, "example/echo:1");
     let server = FakeServer::start(vec![FakeResponse::json(200, details.clone())]);
     let run = run_cli(
-        &["fn", "get", "a/b c", "--endpoint", &server.url()],
+        &["fn", "get", name, "--endpoint", &server.url()],
         &[],
         None,
         home.path(),
     );
     assert_exit(&run, 0);
-    assert_eq!(server.requests()[0].target, "/v1/functions/a%2Fb%20c");
+    assert_stdout_json(&run, &details);
+    assert_eq!(
+        server.requests()[0].target,
+        "/v1/functions/a%2Fb%20c%23d%3Fe"
+    );
 }
 
 #[test]
@@ -1672,6 +2248,48 @@ fn apply_posts_the_spec_and_stays_silent_on_201() {
     assert_eq!(requests[0].target, "/v1/functions");
     assert_eq!(requests[0].header("content-type"), Some("application/json"));
     assert_eq!(requests[0].json(), apply_request_body());
+}
+
+#[test]
+fn apply_reports_registration_errors_without_retrying() {
+    let home = TempDir::new();
+    let spec = home.write("echo.yaml", "name: echo\nimage: registry/echo:1\n");
+    let cases = [
+        (
+            FakeResponse::body(500, b"Internal Server Error".to_vec()),
+            "500",
+        ),
+        (
+            FakeResponse::json(422, json!({"error":"IMAGE_NOT_FOUND"})),
+            "Image not found in registry",
+        ),
+        (
+            FakeResponse::json(424, json!({"error":"IMAGE_PULL_AUTH_REQUIRED"})),
+            "Image pull authentication failed",
+        ),
+    ];
+    for (response, message) in cases {
+        let server = FakeServer::start(vec![response]);
+        let run = run_cli(
+            &[
+                "fn",
+                "apply",
+                "-f",
+                spec.to_str().unwrap(),
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].target, "/v1/functions");
+    }
 }
 
 #[test]
@@ -2090,6 +2708,47 @@ fn apply_duplicate_with_a_different_image_is_refused_without_mutation() {
 }
 
 #[test]
+fn apply_replaces_an_immutable_change_without_rolling_back_on_success() {
+    let home = TempDir::new();
+    let spec = home.write("spec.yaml", SPEC_YAML);
+    let server = FakeServer::start(vec![
+        FakeResponse::new(409),
+        FakeResponse::json(200, function_details("echo", "example/echo:2")),
+        FakeResponse::new(204),
+        FakeResponse::json(201, function_details("echo", "example/echo:1")),
+    ]);
+    let run = run_cli(
+        &[
+            "fn",
+            "apply",
+            "-f",
+            spec.to_str().unwrap(),
+            "--replace",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| (request.method.as_str(), request.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("POST", "/v1/functions"),
+            ("GET", "/v1/functions/echo"),
+            ("DELETE", "/v1/functions/echo"),
+            ("POST", "/v1/functions"),
+        ]
+    );
+    assert_eq!(requests[3].json()["image"], "example/echo:1");
+}
+
+#[test]
 fn apply_does_not_overlook_supplied_resources() {
     let home = TempDir::new();
     let spec = home.write(
@@ -2221,17 +2880,28 @@ fn apply_replace_restores_managed_spec_and_replica_count_after_registration_fail
     previous["effectiveExecutionMode"] = json!("DEPLOYMENT");
     previous["deploymentBackend"] = json!("container-local");
     previous["deploymentObjects"] = json!({"providerGenerated":"ignored"});
-    for (scale_response, expected) in [
+    for (registration, scale_response, expected) in [
         (
-            FakeResponse::json(200, json!({"function":"echo","replicas":2})),
+            FakeResponse::json(201, previous.clone()),
+            Some(FakeResponse::json(
+                200,
+                json!({"function":"echo","replicas":2}),
+            )),
             "the previous function was restored",
         ),
         (
-            FakeResponse::new(503),
+            FakeResponse::json(201, previous.clone()),
+            Some(FakeResponse::new(503)),
             "The previous function was re-registered. Restoring its replica count to 2 failed",
         ),
+        (
+            FakeResponse::body(503, b"cannot restore registration".to_vec()),
+            None,
+            "the previous function could not be restored",
+        ),
     ] {
-        let server = FakeServer::start(vec![
+        let scales_replicas = scale_response.is_some();
+        let mut responses = vec![
             FakeResponse::new(409),
             FakeResponse::json(200, previous.clone()),
             FakeResponse::json(
@@ -2240,9 +2910,10 @@ fn apply_replace_restores_managed_spec_and_replica_count_after_registration_fail
             ),
             FakeResponse::new(204),
             FakeResponse::json(400, json!({"error":"IMAGE_NOT_FOUND"})),
-            FakeResponse::json(201, previous.clone()),
-            scale_response,
-        ]);
+            registration,
+        ];
+        responses.extend(scale_response);
+        let server = FakeServer::start(responses);
         let run = run_cli(
             &[
                 "fn",
@@ -2261,27 +2932,38 @@ fn apply_replace_restores_managed_spec_and_replica_count_after_registration_fail
         assert!(run.stderr.contains(expected), "{}", run.stderr);
         assert!(run.stderr.contains("Image not found in registry"));
         let requests = server.requests();
+        let mut expected_requests = vec![
+            ("POST", "/v1/functions"),
+            ("GET", "/v1/functions/echo"),
+            ("GET", "/v1/functions/echo/replicas"),
+            ("DELETE", "/v1/functions/echo"),
+            ("POST", "/v1/functions"),
+            ("POST", "/v1/functions"),
+        ];
+        if scales_replicas {
+            expected_requests.push(("PUT", "/v1/functions/echo/replicas"));
+        } else {
+            assert!(
+                run.stderr.contains("cannot restore registration"),
+                "{}",
+                run.stderr
+            );
+        }
         assert_eq!(
             requests
                 .iter()
                 .map(|r| (r.method.as_str(), r.target.as_str()))
                 .collect::<Vec<_>>(),
-            [
-                ("POST", "/v1/functions"),
-                ("GET", "/v1/functions/echo"),
-                ("GET", "/v1/functions/echo/replicas"),
-                ("DELETE", "/v1/functions/echo"),
-                ("POST", "/v1/functions"),
-                ("POST", "/v1/functions"),
-                ("PUT", "/v1/functions/echo/replicas")
-            ],
+            expected_requests,
         );
         assert_eq!(requests[4].json()["image"], "example/new:1");
         let restore = requests[5].json();
         assert_eq!(restore["image"], "example/old:1");
         assert_eq!(restore["executionMode"], "DEPLOYMENT");
         assert!(restore.get("deploymentObjects").is_none());
-        assert_eq!(requests[6].json(), json!({"replicas":2}));
+        if scales_replicas {
+            assert_eq!(requests[6].json(), json!({"replicas":2}));
+        }
     }
 }
 
@@ -2610,6 +3292,36 @@ fn explicit_config_overrides_the_default_home_config() {
 }
 
 #[test]
+fn endpoint_falls_back_to_localhost_when_config_selects_no_context() {
+    let home = TempDir::new();
+    let absent = home.path().join("absent.yaml");
+    let unselected = home.write(
+        "unselected.yaml",
+        "contexts:\n  dev:\n    endpoint: http://unselected.invalid:9000\n",
+    );
+    let null_contexts = home.write(
+        "null-contexts.yaml",
+        "currentContext: dev\ncontexts: null\n",
+    );
+    for path in [absent, unselected, null_contexts] {
+        // A loopback proxy records the destination without binding the fixed default port.
+        let proxy = FakeServer::start(vec![FakeResponse::json(200, json!([]))]);
+        let run = run_cli(
+            &["fn", "list", "--config", path.to_str().unwrap()],
+            &[("http_proxy", Some(&proxy.url()))],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 0);
+        assert!(run.stdout.is_empty());
+        let requests = proxy.requests();
+        assert_eq!(requests.len(), 1, "{}", path.display());
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].target, "http://localhost:8080/v1/functions");
+    }
+}
+
+#[test]
 fn config_unknown_fields_are_ignored() {
     let home = TempDir::new();
     let server = FakeServer::start(vec![FakeResponse::json(200, json!([]))]);
@@ -2791,6 +3503,23 @@ fn invoke_blank_trace_and_idempotency_headers_are_omitted() {
 }
 
 #[test]
+fn invoke_marked_201_prints_the_body_and_exits_0() {
+    let home = TempDir::new();
+    let body = invocation_response("e1", "success", 201);
+    let server = FakeServer::start(vec![
+        FakeResponse::json(201, body.clone()).header("X-NanoFaaS-Function-Status", "true"),
+    ]);
+    let run = run_cli(
+        &["invoke", "echo", "-d", "{}", "--endpoint", &server.url()],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_stdout_json(&run, &body);
+}
+
+#[test]
 fn invoke_marked_404_prints_the_body_and_exits_1() {
     let home = TempDir::new();
     let body = invocation_response("e2", "error", 404);
@@ -2808,25 +3537,33 @@ fn invoke_marked_404_prints_the_body_and_exits_1() {
 }
 
 #[test]
-fn invoke_platform_502_without_marker_is_a_runtime_error() {
+fn invoke_platform_errors_without_marker_are_runtime_errors() {
     let home = TempDir::new();
-    let server = FakeServer::start(vec![FakeResponse::json(
-        502,
-        json!({"error": "UPSTREAM", "message": "bad gateway"}),
-    )]);
-    let run = run_cli(
-        &["invoke", "echo", "-d", "{}", "--endpoint", &server.url()],
-        &[],
-        None,
-        home.path(),
-    );
-    assert_exit(&run, 70);
-    assert!(run.stdout.is_empty());
-    assert!(
-        run.stderr.contains("Control-plane HTTP 502"),
-        "stderr: {}",
-        run.stderr
-    );
+    for (status, message) in [
+        (404, "function missing"),
+        (502, "bad gateway"),
+        (503, "not ready"),
+    ] {
+        let server = FakeServer::start(vec![FakeResponse::json(
+            status,
+            json!({"error": "UPSTREAM", "message": message}),
+        )]);
+        let run = run_cli(
+            &["invoke", "echo", "-d", "{}", "--endpoint", &server.url()],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 70);
+        assert!(run.stdout.is_empty());
+        assert!(
+            run.stderr.contains(&format!("Control-plane HTTP {status}")),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+        assert_eq!(server.request_count(), 1);
+    }
 }
 
 #[test]
@@ -3047,6 +3784,52 @@ fn exec_get_prints_the_execution_json() {
     );
     assert_eq!(server.requests()[0].method, "GET");
     assert_eq!(server.requests()[0].target, "/v1/executions/e1");
+}
+
+#[test]
+fn exec_watch_stops_on_each_terminal_status() {
+    let home = TempDir::new();
+    for statuses in [&["success"][..], &["timeout"], &["running", "error"]] {
+        let responses = statuses
+            .iter()
+            .map(|status| FakeResponse::json(200, json!({"status": status})))
+            .collect();
+        let server = FakeServer::start(responses);
+        let run = run_cli(
+            &[
+                "exec",
+                "get",
+                "e1",
+                "--watch",
+                "--interval=PT0.001S",
+                "--timeout=PT2S",
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 0);
+        let rows: Vec<Value> = run
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["status"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            statuses
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), statuses.len(), "{statuses:?}");
+        assert!(
+            requests.iter().all(|request| {
+                request.method == "GET" && request.target == "/v1/executions/e1"
+            })
+        );
+    }
 }
 
 #[test]
