@@ -19,6 +19,30 @@ Il [bundle locale Docker one-shot](docs/testing/composition-progress.md#bundle-l
 include il control plane, la funzione di prova originale, l’OpenAPI
 servito, i manifest e i checksum.
 
+## Integrazione continua
+
+La [CI GitHub Actions](.github/workflows/ci.yml) parte sui push a `main`, sulle
+pull request e su richiesta. Come nella CI Java, esegue separatamente i test
+del core, le composizioni con moduli e i controlli architetturali. La matrice
+Rust copre Docker con P2P e offload, Kubernetes e containerd. I test che
+richiedono un daemon reale o fixture esterne sono eseguiti separatamente
+secondo le [istruzioni di accettazione](docs/testing/port-acceptance.md).
+
+Per ripetere i controlli di base in locale con la toolchain del repository:
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace --no-fail-fast
+python3 tools/java-oracles/verify_test_port_inventory.py
+cargo fetch --locked
+cargo fetch --locked --manifest-path tools/architecture/Cargo.toml
+sh scripts/check_architecture.sh
+```
+
+I comandi e le feature dei provider sono nel workflow. Il job containerd
+richiede `protoc`. Il [contratto architetturale](docs/architecture/README.md)
+descrive il perimetro dei controlli, incluse feature, macro e codice dei test.
+
 ## Primi checkpoint del porting
 
 **Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.

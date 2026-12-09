@@ -1,0 +1,79 @@
+name: NanoFaaS Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  core:
+    name: Core workspace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Test workspace without optional modules
+        run: cargo test --locked --workspace --no-fail-fast
+
+  architecture:
+    name: Architecture and test inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the Java test port inventory
+        run: python3 tools/java-oracles/verify_test_port_inventory.py
+      - name: Fetch locked dependencies for offline architecture checks
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/architecture/Cargo.toml
+      - name: Check dependencies, module boundaries and intentional violations
+        run: sh scripts/check_architecture.sh
+
+  providers:
+    name: ${{ matrix.provider }} composition
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Provider configurations are mutually exclusive in the public artifact.
+      matrix:
+        include:
+          - provider: Docker
+            features: build-metadata,runtime-config,async-queue,sync-queue,concurrency-control,autoscaler,p2p-discovery,container-deployment-provider,forecasting,forecasting-wasm,offload
+          - provider: Kubernetes
+            features: k8s-deployment-provider,autoscaler,async-queue,sync-queue,concurrency-control
+          - provider: containerd
+            features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Protobuf compiler
+        if: matrix.provider == 'containerd'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Test control plane composition
+        env:
+          NANOFAAS_CI_FEATURES: ${{ matrix.features }}
+        run: cargo test --locked -p nanofaas-control-plane --no-default-features --features "$NANOFAAS_CI_FEATURES" --no-fail-fast
