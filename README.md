@@ -24,7 +24,8 @@ servito, i manifest e i checksum.
 La [CI GitHub Actions](.github/workflows/ci.yml) parte sui push a `main`, sulle
 pull request e su richiesta. Come nella CI Java, esegue separatamente i test
 del core, le composizioni con moduli e i controlli architetturali. La matrice
-Rust copre Docker con P2P e offload, Kubernetes e containerd. I test che
+Rust esegue i test Docker di libreria e i test di processo per code, P2P e
+offload, oltre ai test mirati dei provider Kubernetes e containerd. I test che
 richiedono un daemon reale o fixture esterne sono eseguiti separatamente
 secondo le [istruzioni di accettazione](docs/testing/port-acceptance.md).
 

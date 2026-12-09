@@ -61,9 +61,11 @@ jobs:
           - provider: Docker
             features: build-metadata,runtime-config,async-queue,sync-queue,concurrency-control,autoscaler,p2p-discovery,container-deployment-provider,forecasting,forecasting-wasm,offload
           - provider: Kubernetes
-            features: k8s-deployment-provider,autoscaler,async-queue,sync-queue,concurrency-control
+            features: k8s-deployment-provider,async-queue,sync-queue,concurrency-control
+            test_filter: kubernetes
           - provider: containerd
             features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control
+            test_filter: containerd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,7 +75,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends protobuf-compiler
-      - name: Test control plane composition
+      # Core integration targets use the default provider on startup. Run them
+      # in the core job and use provider-aware fixtures here.
+      - name: Test Docker, queues, P2P and offload
+        if: matrix.provider == 'Docker'
         env:
           NANOFAAS_CI_FEATURES: ${{ matrix.features }}
-        run: cargo test --locked -p nanofaas-control-plane --no-default-features --features "$NANOFAAS_CI_FEATURES" --no-fail-fast
+        run: >-
+          cargo test --locked -p nanofaas-control-plane --no-default-features
+          --features "$NANOFAAS_CI_FEATURES" --no-fail-fast --lib
+          --test m3_async_queue --test m3_sync_queue --test p2p_membership_process
+          --test offload_runtime_process
+      - name: Test provider contracts and lifecycle
+        if: matrix.test_filter
+        env:
+          NANOFAAS_CI_FEATURES: ${{ matrix.features }}
+          NANOFAAS_CI_TEST_FILTER: ${{ matrix.test_filter }}
+        run: >-
+          cargo test --locked -p nanofaas-control-plane --no-default-features
+          --features "$NANOFAAS_CI_FEATURES" --lib "$NANOFAAS_CI_TEST_FILTER"
