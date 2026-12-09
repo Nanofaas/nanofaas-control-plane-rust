@@ -120,6 +120,19 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
+    def test_concurrency_control_includes_forecasting(self):
+        policy = json.loads(POLICY.read_text())
+        core = policy["core_package"]
+        requested = ("async-queue", "concurrency-control")
+        effective = (*requested, "forecasting")
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertNotIn(requested, profiles)
+        self.assertIn(effective, profiles)
+        packages = normal_packages(ROOT, core, host_target(), requested)
+        self.assertIn("jiff", packages)
+        self.assertNotIn("wasmi", packages)
+        self.assertFalse(forbidden(packages, policy, effective))
+
     def test_private_previews_confine_their_dependencies(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()

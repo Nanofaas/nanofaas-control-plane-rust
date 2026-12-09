@@ -5,7 +5,7 @@ use wasmi::{
     Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
 };
 
-use crate::holt::HoltWeights;
+use crate::forecasting::holt::HoltWeights;
 
 const GUEST: &[u8] = include_bytes!("../assets/forecasting-wasm/holt-v1.wasm");
 const MAX_HISTORY: usize = 100_000;

@@ -15,6 +15,8 @@
 use nanofaas_protocol::FunctionSpec;
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
+use crate::forecasting::holt::HoltWeights;
+
 /// Source `AdaptivePerPodConcurrencyController.BASELINE_DRIFT_PER_TICK`.
 const BASELINE_DRIFT_PER_TICK: f64 = 1.002;
 
@@ -28,7 +30,7 @@ const DEFAULT_HIGH_LOAD_THRESHOLD: f64 = 0.5;
 const DEFAULT_LOW_LOAD_THRESHOLD: f64 = 0.15;
 
 /// Source `LoadForecast` constants.
-const FORECAST_WEIGHTS: crate::holt::HoltWeights = crate::holt::HoltWeights {
+const FORECAST_WEIGHTS: HoltWeights = HoltWeights {
     level: 0.5,
     trend: 0.3,
     damping: 0.8,

@@ -8,7 +8,7 @@ mod java_text;
 mod kubernetes_client;
 mod resolve;
 mod forecast_model;
-mod holt;
+mod forecasting;
 mod scaling_decision;
 #[cfg(test)]
 mod offload_auction_state;

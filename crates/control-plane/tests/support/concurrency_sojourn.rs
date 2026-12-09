@@ -180,7 +180,7 @@ async fn sojourn_governor_distinguishes_end_to_end_time_from_service_at_equal_ba
         state.begin_shutdown();
         drop(leases);
         state.join_shutdown().await.unwrap();
-        assert_eq!(state.queue().reserved_total(), 0);
+        assert!(state.queue().reserved_counts().is_empty());
         assert_eq!(
             FUNCTIONS.map(|name| capacity.state(name).map_or(0, |state| state.in_flight)),
             [0; 2],

@@ -3,6 +3,7 @@ mod concurrency_control;
 mod concurrency_governor;
 #[cfg(test)]
 mod forecast_model;
+mod forecasting;
 mod scaling_decision;
 #[cfg(test)]
 mod flow_units;

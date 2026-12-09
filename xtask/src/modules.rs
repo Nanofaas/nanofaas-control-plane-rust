@@ -164,12 +164,19 @@ fn validate_selection(
 
 pub fn java_default() -> Result<Vec<String>, String> {
     let modules = catalog()?;
-    let names: Vec<_> = modules
+    let mut pending: Vec<_> = modules
         .iter()
         .filter(|(_, module)| module.default_enabled)
         .map(|(name, _)| name.as_str())
         .collect();
-    validate_selection(&modules, &names)
+    // The Rust preset starts with Java's defaults and includes their Rust requirements.
+    let mut selected = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if selected.insert(name) {
+            pending.extend(modules[name].strong.iter().map(String::as_str));
+        }
+    }
+    validate_selection(&modules, &selected.into_iter().collect::<Vec<_>>())
 }
 
 pub fn ensure_buildable(requested: &[String], implemented: &[&str]) -> Result<(), String> {
@@ -205,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn java_default_is_the_eight_module_reference_preset() {
+    fn java_default_includes_the_reference_modules_and_their_rust_requirements() {
         assert_eq!(
             java_default().unwrap(),
             [
@@ -213,6 +220,7 @@ mod tests {
                 "autoscaler",
                 "build-metadata",
                 "concurrency-control",
+                "forecasting",
                 "k8s-deployment-provider",
                 "offload",
                 "runtime-config",
@@ -226,6 +234,8 @@ mod tests {
         for names in [
             &["autoscaler"][..],
             &["concurrency-control"],
+            &["async-queue", "concurrency-control"],
+            &["concurrency-control", "forecasting"],
             &["forecasting-wasm"],
         ] {
             assert!(validate(names).is_err(), "must reject {names:?}");

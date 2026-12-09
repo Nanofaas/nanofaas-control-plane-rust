@@ -16,7 +16,9 @@
     },
     "descriptors/concurrency-control/module.properties": {
       "sourcePath": "platform/modules/concurrency-control/module.properties",
-      "sha256": "3d3e63170b6dccbb1fca9c19395d5a34d432cd8b64e14d3bf6585867b9e55200"
+      "sourceSha256": "3d3e63170b6dccbb1fca9c19395d5a34d432cd8b64e14d3bf6585867b9e55200",
+      "sha256": "897bc045b83e4ba108f771a8f84512ebe8f8cf5b6a6651e5a2f878c523b959df",
+      "rustChange": "requires.strong includes forecasting, which owns the Holt update used by SOJOURN."
     },
     "descriptors/container-deployment-provider/module.properties": {
       "sourcePath": "platform/modules/container-deployment-provider/module.properties",

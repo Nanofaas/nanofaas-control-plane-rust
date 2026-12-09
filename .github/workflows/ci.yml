@@ -61,10 +61,10 @@ jobs:
           - provider: Docker
             features: build-metadata,runtime-config,async-queue,sync-queue,concurrency-control,autoscaler,p2p-discovery,container-deployment-provider,forecasting,forecasting-wasm,offload
           - provider: Kubernetes
-            features: k8s-deployment-provider,async-queue,sync-queue,concurrency-control
+            features: k8s-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
             test_filter: kubernetes
           - provider: containerd
-            features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control
+            features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
             test_filter: containerd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

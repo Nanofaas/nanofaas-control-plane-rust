@@ -22,7 +22,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `http_pool` | HTTP/TLS connection ownership and dispatch | Pool owns connection lifetime; no application or provider knowledge |
 | `concurrency_control` | Controller calculations and value types | Capacity owns the live controller state for each function generation |
 | `concurrency_governor` | Schedule observations and apply controller decisions → registry, queue, capacity and policy | One cancellable task reads the registry snapshot, then uses the existing provider replica observations supplied by the composition root. Each cycle owns up to eight parallel reads with a one-second deadline per read. An unavailable observation leaves that function's controller decision untouched. The capacity owner fences writes by generation. No registry lock is held during provider I/O. |
-| `holt`, `forecast_model` | Holt update and native trend forecasts over complete windows | Value calculations without clocks, locks or generation ownership. SOJOURN keeps its own state and weights |
+| `forecasting::holt`, `forecast_model` | Shared Holt update and native trend forecasts over complete windows | Value calculations without clocks, locks or generation ownership. SOJOURN uses the same Holt update with its own state and weights |
 | `forecast_oracle` | Validate and query versioned Oracle traces | Owns one immutable trace. Clone the snapshot under the read lock, validate outside the write lock and fence publication by revision |
 | `flow_units` | Convert a forecast and demand to the one-shot solver grid. Oracle conversion accumulates exact weighted segments | The converter holds an immutable quantum. A bounded accumulator is local to one query. The epoch builder owns the forecast, profile and Oracle provenance |
 | `service_profiles` | Validate and publish immutable calibration evidence | Store owns the current revisions and enforces retention under one lock. Decoding and hashing precede publication. A caller keeps the acquired snapshot through an epoch |
@@ -289,6 +289,8 @@ fixtures and mixed-node tests, and describe compatibility against the
 tested message subset and ScalaCube version. Consider moving membership
 only when the consumer needs it and it can run independently. Keep
 peer selection, admin settings, persistence and offload in NanoFaaS.
+The [library extraction review](library-extraction.md) ranks this boundary
+alongside the replica solver and Linux containerd support.
 
 ## Increment acceptance
 

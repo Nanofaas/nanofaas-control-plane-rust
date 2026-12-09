@@ -273,9 +273,6 @@ mod scaling_decision;
 ))]
 mod scaling_observation;
 
-#[cfg(any(test, feature = "concurrency-control", feature = "forecasting"))]
-mod holt;
-
 #[cfg(all(
     feature = "concurrency-control",
     not(any(feature = "async-queue", feature = "sync-queue"))

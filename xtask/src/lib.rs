@@ -809,10 +809,10 @@ mod tests {
         assert_eq!(both, ["async-queue", "sync-queue"]);
         assert!(buildability(&both).0);
         let controller_async =
-            resolve_selection(None, Some("async-queue,concurrency-control")).unwrap();
+            resolve_selection(None, Some("async-queue,concurrency-control,forecasting")).unwrap();
         assert!(buildability(&controller_async).0);
         let controller_sync =
-            resolve_selection(None, Some("sync-queue,concurrency-control")).unwrap();
+            resolve_selection(None, Some("sync-queue,concurrency-control,forecasting")).unwrap();
         assert!(buildability(&controller_sync).0);
         assert!(resolve_selection(None, Some("concurrency-control")).is_err());
         assert!(resolve_selection(None, Some("autoscaler")).is_err());
