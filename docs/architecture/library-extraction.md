@@ -7,27 +7,18 @@ dello stato, superficie da mantenere e costo sulle build edge.
 
 | Priorità | Candidato | Perimetro e condizione |
 | --- | --- | --- |
-| 1 | Compatibilità wire ScaleCube | Framing limitato e codec tipizzati per sync/syncAck, gossip, metadata opachi e failure detector. È il primo candidato a crate interno al workspace, con una prova di interoperabilità Java come consumatore indipendente. |
+| 1 | Compatibilità wire ScaleCube | Estratta nel crate privato `nanofaas-scalecube-wire`, con prove di interoperabilità Java. |
 | 2 | Solver di allocazione delle repliche | Calcolo LSP/LSPr, tipi di input e output, limiti di lavoro e memoria, clock monotono passato dal chiamante. Il solver alloca soltanto lo stato del calcolo. L’asta, la quantizzazione dei flussi, la scelta dei peer e l’attuazione restano nel control plane. Valutare l’estrazione quando serve un simulatore o uno strumento di analisi. |
 | 3 | Supporto Linux containerd | [`nanofaas-containerd-transport-probe`](../../tools/containerd-transport-probe/Cargo.toml) è già un crate usato in produzione dal provider. Può diventare un componente con un nome e una sede coerenti con il suo ruolo. Il [runner CNI](../../crates/control-plane/src/containerd_cni.rs) è un confine successivo per un secondo consumatore Linux. Il control plane possiede ancora identità, compensazione, catalogo e recupero. |
 
 ## Primo confine ScaleCube
 
-Il target è il sottoinsieme di ScaleCube **2.7.12** esercitato da NanoFaaS.
-I tipi in [`p2p_membership_sync`](../../crates/control-plane/src/p2p_membership_sync.rs),
-[`p2p_membership_gossip`](../../crates/control-plane/src/p2p_membership_gossip.rs),
-[`p2p_metadata_wire`](../../crates/control-plane/src/p2p_metadata_wire.rs) e
-[`p2p_failure_detector_wire`](../../crates/control-plane/src/p2p_failure_detector_wire.rs)
-dipendono dal limite di [`p2p_frame`](../../crates/control-plane/src/p2p_frame.rs)
-e dalle primitive di [`p2p_java_wire`](../../crates/control-plane/src/p2p_java_wire.rs).
-Spostare questi elementi insieme. Mantenere privata la decodifica Java a basso
-livello e mantenere il rifiuto delle classi estranee ai messaggi tipizzati.
-
-La busta applicativa usa le stesse primitive, ma fissa qualificatori e header
-NanoFaaS. L’estrazione deve riusare i primitivi tramite un confine ristretto per
-header e payload, lasciando al control plane il mapping di `p2p.req`, `p2p.res`
-e `p2p.msg`. Le prove devono verificare sia le buste Java esistenti sia il rifiuto
-di classi, dimensioni e header fuori contratto. Nessun decoder Java generico.
+Il crate [`nanofaas-scalecube-wire`](../../crates/scalecube-wire/README.md)
+incapsula il framing e il sottoinsieme dei messaggi ScaleCube **2.7.12** esercitato
+da NanoFaaS. I primitivi di deserializzazione Java sono privati e i decoder
+sono limitati ai tipi usati dal protocollo. La busta applicativa usa il codec
+per header e payload. L’[adattatore](../../crates/control-plane/src/p2p_application_envelope.rs)
+nel control plane interpreta `p2p.req`, `p2p.res` e `p2p.msg`.
 
 Il [servizio di membership](../../crates/control-plane/src/p2p_membership_service.rs)
 possiede anche richieste e risposte applicative, limiti d’invio, partecipazione
@@ -38,22 +29,12 @@ inventario dei nodi e offload. Valutare trasporto TCP e membership come fasi
 distinte se una seconda applicazione deve entrare in un cluster misto e può
 fornire configurazione e ciclo di vita propri.
 
-### Prove per un’eventuale estrazione
-
-- Eseguire i test del crate anche come pacchetto autonomo. Le fixture oggi
-  puntano fuori dal sorgente con `include_str!`; il pacchetto dovrà avere
-  accesso alle catture Java versionate senza una copia del control plane.
-- Conservare i confronti byte per byte, i limiti e le prove Java–Rust di join
-  e departure. Lasciare nel control plane le regressioni di `request`, `send`,
-  `broadcast` e shutdown. [Fixture e prove miste](../testing/java-test-port/p2p-wire-transport.md).
-- Aggiornare la [politica delle dipendenze](../../tools/architecture-dependencies.json)
-  e le regole sorgente interessate, con una fixture per la dipendenza inversa.
-  Il nuovo crate deve restare fuori dal grafo core. Eseguire la CI, confrontare
-  le build release core e P2P, e controllare dimensione e RSS con lo stesso
-  scenario prima e dopo.
-- Prima di una pubblicazione esterna verificare provenienza, licenze e avvisi
-  del codice portato e delle fixture. Stabilire API e versione del pacchetto
-  quando c’è un consumatore indipendente.
+Le fixture del crate sono incluse nel pacchetto Cargo. Il controllo architetturale
+verifica i checksum delle catture, il grafo core e il divieto di dipendenze
+inverse. Test Java–Rust, comandi e misure release sono nel
+[report di verifica](../testing/control-plane-packages.md). Prima di una
+pubblicazione esterna verificare provenienza, licenze e avvisi delle fixture e
+definire API e versione con un consumatore indipendente.
 
 ## Confini da mantenere interni
 
@@ -79,16 +60,15 @@ fornire configurazione e ciclo di vita propri.
 
 ## Sottomoduli del control plane
 
-Questi scorpori possono essere normali moduli Rust nel crate attuale. Le feature
-di composizione servono quando esiste una configurazione utile in cui l'intera
-funzionalità è assente. I primi tre candidati fanno parte di contratti già usati
-dal core.
+I primi tre confini sono moduli Rust interni e fanno parte dei contratti core.
+Le feature di composizione servono quando esiste una configurazione utile in
+cui l’intera funzionalità è assente.
 
 | Priorità | Candidato | Confine e prove |
 | --- | --- | --- |
-| 1 | Validazione dell’input di invocazione | In [`invocation.rs`](../../crates/control-plane/src/invocation.rs#L110) separare il binding del payload e il conteggio di profondità, larghezza, nodi e byte. Il chiamante passa input e limiti. L'API conserva l'ordine tra prelievo del corpo, rate limit, idempotenza e dispatch; i permessi e il lifetime del payload restano agli owner attuali. Conservare `invocation::validate_input`, le [prove sul conteggio dei token](../../crates/control-plane/tests/input_shape_review.rs) e le [regressioni sul rilascio dei riferimenti](../../crates/control-plane/tests/input_reference_capacity.rs). |
-| 2 | Formato persistente del catalogo | In [`catalog.rs`](../../crates/control-plane/src/catalog.rs#L473) separare il codec dello snapshot, con versione, default Java, validazione e ordinamento. Lo storage conserva la lettura limitata e la sostituzione atomica; il coordinatore conserva le operazioni sui provider, la serializzazione delle mutazioni e la pubblicazione del registro. Verificare anche la precedenza degli errori, il limite di record e il riavvio con [le fixture del catalogo](../../crates/control-plane/tests/catalog_restart.rs). |
-| 3 | Riutilizzo dei corpi di risposta | In [`state.rs`](../../crates/control-plane/src/state.rs#L119) isolare chiave, mappa debole con cap, buffer a dimensione esatta e operazione sincrona di recupero o codifica. `AppState` conserva una sola istanza, l’API seleziona la vista HTTP, `Bytes` tiene vivo il buffer fino alla consegna e i permessi restano ai proprietari attuali. Conservare la serializzazione singola per chiave, la distinzione tra esito di invocazione e stato terminale e le prove di [`delivery_sharing`](../../crates/control-plane/tests/delivery_sharing.rs). |
+| 1 | Validazione dell’input di invocazione | [`invocation_input`](../../crates/control-plane/src/invocation_input.rs) possiede il binding del payload e il conteggio di profondità, larghezza, nodi e byte. Il chiamante passa input e limiti. L'API conserva l'ordine tra prelievo del corpo, rate limit, idempotenza e dispatch; i permessi e il lifetime del payload restano agli owner attuali. Il percorso `invocation::validate_input` è conservato. Vedi le [prove sul conteggio dei token](../../crates/control-plane/tests/input_shape_review.rs) e le [regressioni sul rilascio dei riferimenti](../../crates/control-plane/tests/input_reference_capacity.rs). |
+| 2 | Formato persistente del catalogo | [`catalog_codec`](../../crates/control-plane/src/catalog_codec.rs) possiede versione, default Java, validazione e ordinamento dello snapshot. Lo storage conserva la lettura limitata e la sostituzione atomica; il coordinatore conserva le operazioni sui provider, la serializzazione delle mutazioni e la pubblicazione del registro. Precedenza degli errori, limite di record e riavvio sono coperti dalle [fixture del catalogo](../../crates/control-plane/tests/catalog_restart.rs). |
+| 3 | Riutilizzo dei corpi di risposta | [`delivery_body_cache`](../../crates/control-plane/src/delivery_body_cache.rs) possiede chiave, mappa debole con cap e codifica sincrona. `AppState` conserva una sola istanza, l’API seleziona la vista HTTP, `Bytes` tiene vivo il buffer fino alla consegna e i permessi restano ai proprietari attuali. La serializzazione singola per chiave e le viste distinte sono coperte da [`delivery_sharing`](../../crates/control-plane/tests/delivery_sharing.rs). |
 | 4 | Binding di configurazione all’avvio | In [`startup_input.rs`](../../crates/control-plane/src/startup_input.rs#L1164) separare i parser e l’applicazione delle opzioni di un modulo già coeso, iniziando da containerd o forecasting. Lasciare un unico punto di precedenza CLI/ambiente, un unico inventario delle proprietà riconosciute e una sola finalizzazione di `Config`. Procedere quando si interviene su uno di questi moduli. |
 
 Il [motore dello scheduler](../../crates/control-plane/src/scheduler_engine.rs)

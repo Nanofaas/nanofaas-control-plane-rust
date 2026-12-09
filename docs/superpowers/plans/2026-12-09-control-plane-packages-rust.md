@@ -10,6 +10,8 @@
 
 **Specifica e lavoro a monte** — nel checkout Java `nanofaas/docs/superpowers/specs/2026-12-09-control-plane-packages-design.md` e `nanofaas/docs/superpowers/plans/2026-12-09-control-plane-packages-java.md`. [Analisi Rust](../../architecture/library-extraction.md).
 
+[Report di esecuzione e accettazione](../../testing/control-plane-packages.md).
+
 ## 0. Baseline e consegna Java
 
 - [ ] Per ogni confine registrare lo SHA Java del refactoring, il test che prova il contratto e le fixture consegnate. Usare `728e5100` come riferimento di pianificazione e la revisione già fissata dalle fixture come controllo storico. Verificare che ogni nuova fixture distingua formato, semantica e sola collocazione del sorgente.

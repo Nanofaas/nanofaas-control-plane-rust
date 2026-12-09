@@ -158,7 +158,7 @@ and run the Rust comparison.
 main=it.unimib.datai.nanofaas.modules.p2pdiscovery.MembershipRecordOrderProbe
 java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/record-order.tsv"
 cmp "$scratch/record-order.tsv" "$fixture/record-order.tsv"
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib membership_record_order_matches_pinned_scalecube
+cargo test --locked -p nanofaas-scalecube-wire --lib membership_record_order_matches_pinned_scalecube
 ```
 
 ## ScalaCube metadata wire codec
@@ -173,7 +173,7 @@ synthetic opaque payload spanning three Java block-data records.
 fields, payload bytes and exact encoding. Both tests run with:
 
 ```sh
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync
+cargo test --locked -p nanofaas-scalecube-wire --lib membership::metadata::tests
 ```
 
 With the same pinned jars and compiled classes as above, this probe
@@ -213,7 +213,7 @@ and run the focused Rust tests.
 main=it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMembershipGossipWireProbe
 java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/gossip-multiple.hex"
 cmp "$scratch/gossip-multiple.hex" "$fixture/gossip-multiple.hex"
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync::gossip
+cargo test --locked -p nanofaas-scalecube-wire --lib membership::gossip::tests
 ```
 
 ## Membership namespaces and bootstrap

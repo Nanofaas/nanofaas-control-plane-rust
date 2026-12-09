@@ -1,0 +1,36 @@
+# Verifica dei package del control plane
+
+Il refactoring è stato collaudato su Linux x86-64, con Java 25 tramite il wrapper Gradle e Rust 1.100.1 con il lockfile del progetto. DeepSeek è stato usato su incarichi circoscritti tramite Claude Code con `--effort xhigh`. La revisione dei diff e le verifiche di accettazione sono state eseguite localmente.
+
+| Confine | Java, dopo `728e5100` | Rust, dopo `c3b49a2` | Verifica del contratto |
+| --- | --- | --- | --- |
+| Input di invocazione | `9fe43666` | `6eae47f` | Token JSON grezzi, forma e precedenza dei rifiuti, lifecycle della quota. |
+| Codec del catalogo | `3fb7e6bc`, `b45385a5` | `5be6a56` | Schema e limiti, recupero, ordinamento, errore prima del commit e commit incerto. L’I/O atomico resta nello store. |
+| Wire P2P | `6ff0ec44` | `19af236` | Framing e codec ScaleCube 2.7.12. Protocollo applicativo, socket, task, membership e consegna restano ai rispettivi proprietari. |
+| Cache dei corpi di risposta | Solo Rust | `05e6c99` | `AppState` possiede la cache. Codifica singola per chiave, viste separate e rilascio dopo l’ultimo clone. |
+
+La baseline Rust porta già Holt e la dipendenza `concurrency-control → forecasting` in un commit separato. Il confronto Java `723b29fa..728e5100` include correzioni di comportamento per membership P2P, provisioning Kubernetes e offload. Il porting qui riguarda i confini dei package verificati. I diff delle due serie lasciano invariati gli SDK.
+
+## Prove locali
+
+- Java. Test mirati di deserializzazione, invocazione, persistenza e P2P, ArchUnit con le composizioni `none` e `all`, SpotBugs sul control plane e su `p2p-discovery`. Le fixture negative hanno prodotto gli errori attesi. `processAot` e `compileAotJava` sono passati con i moduli disattivati. L’esecuzione di una native image Java è fuori dalla verifica effettuata.
+- Rust. `cargo fmt --all -- --check` e `cargo test --locked --workspace --no-fail-fast` superati con 1.983 test eseguiti e 31 ignorati, come nella suite sulla baseline. Matrice Linux con i comandi e i target di [CI](../../.github/workflows/ci.yml) superata con 1.757 test Docker, 400 Kubernetes e 59 containerd (2 integrazioni native ignorate). Le prove di offload ordinario hanno eseguito separatamente i 6 casi di `offload_eager_process` contro un binario compilato con `offload`. `python3 tools/java-oracles/verify_test_port_inventory.py` ha verificato 2.676 coppie uniche sorgente e metodo.
+- Catalogo. Il test `loads_and_rewrites_a_known_java_schema_one_snapshot_byte_for_byte` in [`catalog.rs`](../../crates/control-plane/src/catalog.rs) confronta il campione Java storico. I casi invalidi restano nel corpus di test del catalogo.
+- Interoperabilità. `cargo test --locked -p nanofaas-scalecube-wire` ha eseguito 22 prove. Le 11 prove di processo P2P Rust sono passate. I [probe Java–Rust](../../tools/java-oracles/p2p-membership/README.md) hanno eseguito 7 casi di membership e 1 request/reply per ciascuna revisione Java, `8a681ff4a83badd28f8350f68f227737e8cb5ce8` e `6ff0ec44`. Entrambe producono la [cattura wire](../../tools/java-oracles/p2p-cluster-envelope/wire.tsv) byte per byte (`eed558b72f95a05eee49c1c01ba13981d7ac4a201886b50600ff6672d545f6b6`). I checksum delle fixture della nuova crate sono verificati da `python3 scripts/check_architecture_dependencies.py --self-test`.
+
+## Controlli architetturali
+
+`sh scripts/check_architecture.sh` ha superato 2.117 profili Cargo e 10 regole sorgente sia sulla baseline sia sul candidato. Le fixture intenzionali del candidato comprendono 14 prove delle dipendenze e 20 delle regole sorgente. I profili risolvono dipendenze normali e di build per il target Linux. `cargo tree --locked -p nanofaas-control-plane --no-default-features --edges normal,build` conferma anche lo stesso insieme di package e versioni nel core prima e dopo. Il grafo core esclude ScaleCube e Kubernetes, e la fixture inversa verifica che ScaleCube non possa dipendere dal control plane. Il codice `cfg(test)` del core esercita la stessa crate tramite una dev-dependency.
+
+Le [regole sorgente](../architecture/source-rules.md) analizzano percorsi, import e riferimenti risolvibili nei file selezionati. Accorpano i rami `cfg` inline, inclusi i test inline. Le directory di test esterne, i corpi ed espansioni di macro, il codice generato e i riferimenti irrisolti sono fuori da questa garanzia. La baseline segnala 11.681 riferimenti irrisolti e il candidato 11.657. A supporto dei confini interni, i test mirati e la revisione hanno verificato ownership, lock e durata dei corpi in cache.
+
+## Misure edge
+
+Baseline `c3b49a2` e candidato `bdfe01c`, entrambi da checkout puliti e usando `cargo build --locked --release -p nanofaas-control-plane --no-default-features --bin nanofaas-control-plane`. Per P2P aggiungere `--features p2p-discovery`. Dimensioni da `stat` e picco RSS da `VmHWM` in `/proc/<pid>/status`. Tre avvii per combinazione, in memoria su loopback, attesa di `/actuator/health` e poi dieci richieste di salute. Con P2P è abilitato anche il nodo locale. Per gli avvii usare `--experimental-in-memory`, indirizzi distinti di loopback per `--listen` e `--management-listen` e, per P2P, aggiungere `--nanofaas.p2p.enabled=true --nanofaas.p2p.external-host=127.0.0.1`. Il campione descrive l’avvio a riposo.
+
+| Composizione | Byte prima | Byte dopo | Picco RSS mediano prima | Picco RSS mediano dopo |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 7.632.664 | 7.637.288 | 5.256 KiB | 5.104 KiB |
+| P2P | 10.980.040 | 11.013.576 | 6.460 KiB | 6.516 KiB |
+
+L’OpenAPI effettivamente servita da `/openapi.yaml` coincide byte per byte prima e dopo (49.076 byte nel core, 70.724 con P2P). I manifest release confermano composizione core vuota e solo `p2p-discovery` nel profilo P2P. Tra baseline e candidato differiscono i campi di provenienza del commit, del lockfile e del binario. Per ripetere i manifest di distribuzione, eseguire `cargo run --locked -p xtask -- build --preset core --profile release --output <directory>` e poi il corrispondente `build --modules p2p-discovery --profile release --output <directory>`. Usare un target Cargo separato per ogni checkout e confrontare `sourceCommit`, `requestedModules` ed `effectiveModules` negli `artifact-manifest.json`.

@@ -15,7 +15,10 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 | `api`, `state` | HTTP mapping and application composition → orchestration | `AppState` wires shared handles; it must not become a second authority |
 | `server` | Own HTTP listeners and connection tasks → application and module lifecycles | One shutdown sequence closes admission, drains listeners, then joins the module and application owners. The signal deadline applies to listener drain. Offload can defer catalog closure until invocation ownership is drained and the epoch has been released |
 | `catalog_coordinator` | Serialize durable lifecycle mutations → catalog, registry and derived effects | One mutation serialization boundary. Cancellation of a caller does not cancel an accepted mutation. Expired published one-shot ownership stays fenced during recovery. The successor drains to zero and publishes before dispatch reopens |
-| `catalog` | Bounded durable storage and recovery | File snapshot; no API/provider/invocation orchestration |
+| `catalog` | Bounded durable storage and recovery → catalog codec and atomic file | Owns snapshot I/O and atomic replacement. The coordinator owns provider and registry orchestration |
+| `catalog_codec` | Encode and decode catalog snapshots → catalog data types and bounded JSON | Owns schema, validation, defaults and ordering. The caller owns persistence and lifecycle |
+| `invocation_input` | Bind ingress input and validate JSON shape → configured limits | Owns parsing of one input. The API owns admission order and execution owns payload and permits |
+| `delivery_body_cache` | Reuse encoded response bodies across concurrent deliveries | `AppState` owns one cache and the API chooses the view. A single lock serializes lookup and encoding for a key. The cache holds weak references and the response bytes retain the allocation through delivery |
 | `registry`, `capacity`, `generation` | Function lifecycle, physical admission and generation identity | Registry owns specs. Catalog candidates share immutable records and allocate a replacement only for a changed record. The coordinator publishes the candidate after its durable save. Capacity owns the admission kind, generation counters and leases. The generation allocator owns identity |
 | `invocation`, `queue`, scheduler | Attempt execution, logical completion, waiting and selection → admission, transport and policy | Logical result and physical attempt are distinct lifetimes; queued work retains its generation contract |
 | `runtime_config` | Administrative transactions → invocation and scheduler owners | Owns revision, admin metrics and the bounded PATCH worker. Each target owner publishes only its own live settings |
@@ -267,11 +270,12 @@ dependency or abstraction is necessary. Delete superseded mechanisms.
 
 ### P2P transport choice
 
-`p2p-discovery` reuses Tokio TCP. The module implements the framing,
-message types and membership behavior that NanoFaaS uses with ScaleCube
-2.7.12. Mixed-node loopback probes cover admission in both directions
-and removal on departure. Keep the compatibility codecs at the transport
-boundary. [Wire fixtures](../../tools/java-oracles/p2p-cluster-envelope/README.md)
+`p2p-discovery` reuses Tokio TCP. The private
+[`nanofaas-scalecube-wire`](../../crates/scalecube-wire/README.md) crate owns the
+bounded framing, byte envelopes and typed message codecs used with ScaleCube
+2.7.12. Public P2P and its previews opt in to the crate. Core production builds
+exclude it. The control plane owns connections, membership and the application
+qualifiers. [Wire fixtures](../../tools/java-oracles/p2p-cluster-envelope/README.md)
 and [mixed-node probes](../../tools/java-oracles/p2p-membership/README.md#mutual-admission-and-graceful-departure-at-a-java-seed)
 define the verified scope.
 
@@ -282,15 +286,11 @@ membership transport with either library would require a decision about
 mixed-cluster compatibility. [memberlist protocol](https://docs.rs/memberlist/latest/memberlist/#protocol)
 and [GossipSub specification](https://github.com/libp2p/specs/tree/master/pubsub/gossipsub).
 
-Post-porting follow-up if an independent consumer needs ScaleCube
-interoperability. First evaluate extracting the bounded framing and
-typed ScalaCube codecs into one reusable crate. Preserve the Java
-fixtures and mixed-node tests, and describe compatibility against the
-tested message subset and ScalaCube version. Consider moving membership
-only when the consumer needs it and it can run independently. Keep
-peer selection, admin settings, persistence and offload in NanoFaaS.
-The [library extraction review](library-extraction.md) ranks this boundary
-alongside the replica solver and Linux containerd support.
+Consider moving membership into a reusable component when a second consumer
+needs it and can supply its own configuration and lifecycle. The
+[library extraction review](library-extraction.md) ranks the remaining candidates.
+The [package acceptance report](../testing/control-plane-packages.md) records
+verification for the existing boundaries.
 
 ## Increment acceptance
 
