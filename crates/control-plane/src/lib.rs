@@ -51,6 +51,7 @@ mod deployment_result;
 mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
+mod invocation_input;
 mod java_text;
 mod log_event;
 pub mod management;

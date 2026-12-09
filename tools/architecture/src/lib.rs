@@ -235,6 +235,7 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
                 "flow_units",
                 "forecast_model",
                 "forecasting_holt",
+                "invocation_input",
                 "offload_auction_memory",
                 "offload_bids",
                 "offload_solver",
@@ -380,6 +381,7 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
         || matches!(
             (file_stem(source), file_stem(target)),
             ("forecast_model", "forecasting_holt")
+                | ("invocation_input", "config")
                 | ("offload_solver" | "scaling_decision", "java_text")
                 | ("scaling_decision", "spring_number")
         )

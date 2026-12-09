@@ -14,3 +14,4 @@ mod offload_auction_memory;
 #[cfg(test)]
 mod offload_bids;
 mod spring_number;
+mod invocation_input;
