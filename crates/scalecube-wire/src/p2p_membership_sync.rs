@@ -2,25 +2,25 @@
 
 use std::{collections::BTreeMap, io, sync::Arc};
 
-use crate::p2p_frame::MAX_PAYLOAD_BYTES;
-use crate::p2p_java_wire::{
+use crate::frame::MAX_PAYLOAD_BYTES;
+use crate::java_wire::{
     BASE_WIRE_HANDLE, CLASS_DESCRIPTOR, END_BLOCK_DATA, ENUM, NULL, OBJECT, REFERENCE, Reader,
     STREAM_HEADER, STRING, invalid, write_block, write_modified_utf,
 };
 
 #[path = "p2p_failure_detector_wire.rs"]
-pub(crate) mod detector;
+pub mod detector;
 #[path = "p2p_membership_gossip.rs"]
-pub(crate) mod gossip;
+pub mod gossip;
 #[path = "p2p_metadata_wire.rs"]
-pub(crate) mod metadata;
+pub mod metadata;
 
 // The original PeerClusterCodec bounds both SyncData and GossipRequest
 // entry counts before ScalaCube allocates their lists.
-pub(crate) const MAX_RECORDS: usize = 10_000;
+pub const MAX_RECORDS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SyncKind {
+pub enum SyncKind {
     Sync,
     Ack,
 }
@@ -35,7 +35,7 @@ impl SyncKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum MemberStatus {
+pub enum MemberStatus {
     Alive,
     Suspect,
     Leaving,
@@ -64,23 +64,23 @@ impl MemberStatus {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Member {
-    pub(crate) id: String,
-    pub(crate) alias: Option<String>,
-    pub(crate) address: String,
-    pub(crate) namespace: String,
+pub struct Member {
+    pub id: String,
+    pub alias: Option<String>,
+    pub address: String,
+    pub namespace: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct MembershipRecord {
-    pub(crate) member: Arc<Member>,
-    pub(crate) status: MemberStatus,
-    pub(crate) incarnation: i32,
+pub struct MembershipRecord {
+    pub member: Arc<Member>,
+    pub status: MemberStatus,
+    pub incarnation: i32,
 }
 
 impl MembershipRecord {
     /// Compare updates within one peer ID before applying lifecycle rules.
-    pub(crate) fn overrides(&self, current: Option<&Self>) -> bool {
+    pub fn overrides(&self, current: Option<&Self>) -> bool {
         use MemberStatus::{Alive, Dead, Leaving, Suspect};
 
         let Some(current) = current else {
@@ -98,11 +98,11 @@ impl MembershipRecord {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct MembershipSync {
-    pub(crate) kind: SyncKind,
-    pub(crate) sender: String,
-    pub(crate) correlation: String,
-    pub(crate) records: Vec<Arc<MembershipRecord>>,
+pub struct MembershipSync {
+    pub kind: SyncKind,
+    pub sender: String,
+    pub correlation: String,
+    pub records: Vec<Arc<MembershipRecord>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -371,7 +371,7 @@ fn decode_control(bytes: &[u8]) -> io::Result<(Decoder<'_>, ControlHeaders)> {
     ))
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
+pub fn decode(bytes: &[u8]) -> io::Result<MembershipSync> {
     let (mut decoder, headers) = decode_control(bytes)?;
     let kind = match headers.qualifier.as_str() {
         "sc/membership/sync" => SyncKind::Sync,
@@ -530,7 +530,7 @@ fn encode_control(qualifier: &str, sender: &str, correlation: &str) -> io::Resul
     Ok(encoder)
 }
 
-pub(crate) fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
+pub fn encode(message: &MembershipSync) -> io::Result<Vec<u8>> {
     if message.records.len() > MAX_RECORDS {
         return Err(invalid("membership record count exceeds its limit"));
     }
@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn membership_record_order_matches_pinned_scalecube() {
-        let table = include_str!("../../../tools/java-oracles/p2p-membership/record-order.tsv");
+        let table = include_str!("../fixtures/record-order.tsv");
         let fixture: Vec<_> = table
             .lines()
             .map(|line| {
@@ -611,8 +611,7 @@ mod tests {
     }
 
     fn captured(kind: &str) -> Vec<u8> {
-        let table =
-            include_str!("../../../tools/java-oracles/p2p-membership/observed-control-wire.tsv");
+        let table = include_str!("../fixtures/observed-control-wire.tsv");
         let line = table
             .lines()
             .find(|line| line.split('\t').next() == Some(kind))

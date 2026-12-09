@@ -63,6 +63,16 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}" "${CAPTURE_CONTROL:-false}"
 ```
 
+For the refactored Java package at `6ff0ec44`, use the same checked JARs
+and probe sources. In addition to `PeerCluster.java` and its package-private
+`PeerClusterCodec.java` adapter, compile `wire/PeerClusterCodec.java` and
+`wire/ScaleCubeWireCodec.java` from that commit. Keep the two codec sources
+in separate directories because they share a filename. With both classpaths,
+run the ignored `p2p_frame::tests` and
+`rust_request_is_answered_by_the_original_java_peer` library tests with
+`p2p-discovery` enabled and the matching `NANOFAAS_JAVA_*_CLASSPATH` variables.
+Use the original capture SHA for reproducing historical fixtures.
+
 With tracing enabled, a test-only wrapper delegates both directions to the
 original codec and reports each distinct direction, qualifier, Java payload
 class and sorted header names. [Observed message types](observed-message-types.tsv)

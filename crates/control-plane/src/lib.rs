@@ -165,12 +165,13 @@ mod p2p_failure_probe;
 mod p2p_failure_relay;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_file_format;
-#[cfg(any(test, feature = "p2p-membership-preview"))]
+#[cfg(test)]
 mod p2p_frame;
+#[cfg(not(test))]
+#[cfg(feature = "p2p-membership-preview")]
+use nanofaas_scalecube_wire::frame as p2p_frame;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_gossip_rounds;
-#[cfg(any(test, feature = "p2p-membership-preview"))]
-mod p2p_java_wire;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_latency;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -182,7 +183,7 @@ mod p2p_membership_runtime;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
-mod p2p_membership_sync;
+use nanofaas_scalecube_wire::membership as p2p_membership_sync;
 #[cfg(feature = "p2p-discovery")]
 pub mod p2p_messaging;
 #[cfg(any(test, feature = "p2p-membership-preview"))]

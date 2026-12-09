@@ -1,28 +1,28 @@
 //! ScalaCube gossip of membership records, as sent by NanoFaaS peers.
 
 use super::{Class, Decoder, Encoder, MAX_RECORDS, MembershipRecord};
-use crate::p2p_frame::MAX_PAYLOAD_BYTES;
-use crate::p2p_java_wire::{END_BLOCK_DATA, OBJECT, invalid, write_block, write_modified_utf};
+use crate::frame::MAX_PAYLOAD_BYTES;
+use crate::java_wire::{END_BLOCK_DATA, OBJECT, invalid, write_block, write_modified_utf};
 
 const REQUEST: &str = "sc/gossip/req";
 const MEMBERSHIP: &str = "sc/membership/gossip";
 use std::{io, sync::Arc};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Gossip {
-    pub(crate) gossiper_id: String,
-    pub(crate) sequence: i64,
-    pub(crate) record: Arc<MembershipRecord>,
+pub struct Gossip {
+    pub gossiper_id: String,
+    pub sequence: i64,
+    pub record: Arc<MembershipRecord>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct MembershipGossip {
-    pub(crate) sender: String,
-    pub(crate) from: String,
-    pub(crate) entries: Vec<Gossip>,
+pub struct MembershipGossip {
+    pub sender: String,
+    pub from: String,
+    pub entries: Vec<Gossip>,
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipGossip> {
+pub fn decode(bytes: &[u8]) -> io::Result<MembershipGossip> {
     let mut decoder = Decoder::start(bytes)?;
     let mut headers = decoder.headers(&["q", "sender"])?;
     if headers.get("q").map(String::as_str) != Some(REQUEST) || decoder.reader.read_u8()? != OBJECT
@@ -77,7 +77,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MembershipGossip> {
     })
 }
 
-pub(crate) fn encode(message: &MembershipGossip) -> io::Result<Vec<u8>> {
+pub fn encode(message: &MembershipGossip) -> io::Result<Vec<u8>> {
     if message.sender.is_empty() || message.from.is_empty() || message.entries.len() > MAX_RECORDS {
         return Err(invalid("invalid ScalaCube gossip headers or entry count"));
     }
@@ -121,11 +121,10 @@ fn write_utf_block(output: &mut Vec<u8>, value: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::p2p_membership_sync::MemberStatus;
+    use crate::membership::MemberStatus;
 
     fn capture() -> Vec<u8> {
-        let table =
-            include_str!("../../../tools/java-oracles/p2p-membership/observed-control-wire.tsv");
+        let table = include_str!("../fixtures/observed-control-wire.tsv");
         let (_, wire) = table
             .lines()
             .find(|row| row.starts_with("sc/gossip/req\t"))
@@ -162,7 +161,7 @@ mod tests {
 
     #[test]
     fn java_gossip_batch_preserves_membership_and_forwarding_identity() {
-        let wire = include_str!("../../../tools/java-oracles/p2p-membership/gossip-multiple.hex");
+        let wire = include_str!("../fixtures/gossip-multiple.hex");
         let java = decode(&from_hex(wire.trim())).unwrap();
         let reencoded = decode(&encode(&java).unwrap()).unwrap();
         assert_eq!(java, reencoded);
