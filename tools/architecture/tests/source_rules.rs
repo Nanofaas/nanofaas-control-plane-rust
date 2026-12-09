@@ -340,6 +340,7 @@ fn numeric_leaves_reject_orchestration_edges_even_under_cfg_test() {
         edges,
         [
             ("src/catalog_codec.rs", "src/capacity.rs"),
+            ("src/delivery_body_cache.rs", "src/capacity.rs"),
             ("src/flow_units.rs", "src/capacity.rs"),
             ("src/flow_units.rs", "src/spring_number.rs"),
             ("src/forecast_model.rs", "src/concurrency_governor.rs"),

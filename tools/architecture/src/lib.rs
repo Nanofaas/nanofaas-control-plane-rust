@@ -233,6 +233,7 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
             path,
             &[
                 "catalog_codec",
+                "delivery_body_cache",
                 "flow_units",
                 "forecast_model",
                 "forecasting_holt",

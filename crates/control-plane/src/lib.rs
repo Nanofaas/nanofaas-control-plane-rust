@@ -47,6 +47,7 @@ mod containerd_lifecycle;
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_resources;
+mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
 mod deployment_result;
