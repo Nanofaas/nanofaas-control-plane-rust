@@ -63,7 +63,7 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}" "${CAPTURE_CONTROL:-false}"
 ```
 
-For the refactored Java package at `6ff0ec44`, use the same checked JARs
+For the refactored Java package at `4d66918f`, use the same checked JARs
 and probe sources. In addition to `PeerCluster.java` and its package-private
 `PeerClusterCodec.java` adapter, compile `wire/PeerClusterCodec.java` and
 `wire/ScaleCubeWireCodec.java` from that commit. Keep the two codec sources
