@@ -1,0 +1,14 @@
+[package]
+name = "nanofaas-scalecube-wire"
+version = "0.1.0"
+description = "Bounded wire codec for the ScaleCube subset used by NanoFaaS"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "macros"] }

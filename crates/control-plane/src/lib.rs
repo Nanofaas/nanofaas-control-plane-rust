@@ -2,11 +2,13 @@ pub mod api;
 mod atomic_file;
 mod body_buffer;
 pub(crate) mod boot_duration;
+mod bounded_json;
 #[cfg(feature = "build-metadata")]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
 pub(crate) mod catalog;
+mod catalog_codec;
 pub(crate) mod catalog_coordinator;
 #[cfg(any(
     test,
@@ -45,12 +47,14 @@ mod containerd_lifecycle;
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 mod containerd_resources;
+mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
 mod deployment_result;
 mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
+mod invocation_input;
 mod java_text;
 mod log_event;
 pub mod management;
@@ -162,12 +166,13 @@ mod p2p_failure_probe;
 mod p2p_failure_relay;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_file_format;
-#[cfg(any(test, feature = "p2p-membership-preview"))]
+#[cfg(test)]
 mod p2p_frame;
+#[cfg(not(test))]
+#[cfg(feature = "p2p-membership-preview")]
+use nanofaas_scalecube_wire::frame as p2p_frame;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_gossip_rounds;
-#[cfg(any(test, feature = "p2p-membership-preview"))]
-mod p2p_java_wire;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_latency;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -179,7 +184,7 @@ mod p2p_membership_runtime;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
-mod p2p_membership_sync;
+use nanofaas_scalecube_wire::membership as p2p_membership_sync;
 #[cfg(feature = "p2p-discovery")]
 pub mod p2p_messaging;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -272,9 +277,6 @@ mod scaling_decision;
     )
 ))]
 mod scaling_observation;
-
-#[cfg(any(test, feature = "concurrency-control", feature = "forecasting"))]
-mod holt;
 
 #[cfg(all(
     feature = "concurrency-control",

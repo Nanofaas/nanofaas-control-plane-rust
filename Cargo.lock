@@ -1348,6 +1348,7 @@ dependencies = [
  "libc",
  "nanofaas-containerd-transport-probe",
  "nanofaas-protocol",
+ "nanofaas-scalecube-wire",
  "percent-encoding",
  "rand",
  "reqwest",
@@ -1369,6 +1370,13 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nanofaas-scalecube-wire"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

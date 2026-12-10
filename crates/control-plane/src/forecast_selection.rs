@@ -2,7 +2,7 @@
 //! selection when a validated runtime-config transaction commits.
 
 use crate::config::{ForecastProvider, ForecastingConfig};
-use crate::holt::HoltWeights;
+use crate::forecasting::holt::HoltWeights;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ForecastSelection {

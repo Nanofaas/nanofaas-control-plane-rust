@@ -2,7 +2,8 @@
   "core_package": "nanofaas-control-plane",
   "workspace_edges": {
     "nanofaas-protocol": [],
-    "nanofaas-control-plane": ["nanofaas-protocol"],
+    "nanofaas-control-plane": ["nanofaas-protocol", "nanofaas-scalecube-wire"],
+    "nanofaas-scalecube-wire": [],
     "nanofaas-cli": ["nanofaas-protocol"],
     "xtask": []
   },
@@ -31,9 +32,9 @@
     "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core"],
-    "p2p-discovery": ["jiff", "jiff-core", "serde-saphyr"],
-    "p2p-membership-preview": ["jiff", "jiff-core", "serde-saphyr"],
-    "offload-runtime-preview": ["jiff", "jiff-core", "reqwest", "serde-saphyr"],
+    "p2p-discovery": ["jiff", "jiff-core", "nanofaas-scalecube-wire", "serde-saphyr"],
+    "p2p-membership-preview": ["jiff", "jiff-core", "nanofaas-scalecube-wire", "serde-saphyr"],
+    "offload-runtime-preview": ["jiff", "jiff-core", "nanofaas-scalecube-wire", "reqwest", "serde-saphyr"],
     "forecasting-wasm": ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
     "k8s-deployment-provider": [
       "jiff",
@@ -58,6 +59,7 @@
     "kube-runtime",
     "k8s-openapi",
     "nanofaas-containerd-transport-probe",
+    "nanofaas-scalecube-wire",
     "reqwest",
     "serde-saphyr",
     "wasmi",

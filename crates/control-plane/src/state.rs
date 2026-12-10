@@ -15,6 +15,9 @@ use crate::containerd_lifecycle::{
     classify_startup, cleanup_catalog_removal, from_settings as configure_containerd,
     plan_startup_restore, prove_one_shot_membership, supports_ordinary_dispatch,
 };
+#[cfg(test)]
+use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
+use crate::delivery_body_cache::{DeliveryBodyCache, DeliveryBodyKey};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
@@ -39,11 +42,12 @@ use crate::registry::{
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
 use nanofaas_protocol::FunctionResponse;
-use std::collections::HashMap;
 use std::fmt;
+#[cfg(any(test, feature = "forecasting"))]
+use std::sync::Weak;
 #[cfg(feature = "concurrency-control")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -109,114 +113,6 @@ impl std::error::Error for AppStateError {}
 impl From<ConfigError> for AppStateError {
     fn from(error: ConfigError) -> Self {
         Self::Config(error)
-    }
-}
-
-/// Bound on delivery-body metadata entries. The map holds weak body references;
-/// encoded allocations live exactly as long as an HTTP delivery owns them.
-pub(crate) const DELIVERY_BODY_CACHE_CAPACITY: usize = 128;
-
-/// Which public envelope a shared delivery body belongs to.
-///
-/// A terminal execution can be observed through two different schemas: the
-/// `:invoke` response and `GET /v1/executions/{id}`. They must never share an
-/// encoded body, so the view is an explicit part of the cache key rather than
-/// an implicit assumption about the status code.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum DeliveryViewKey {
-    /// Invocation response; the effective status distinguishes the fresh
-    /// callback view (which may keep 0) from the archived view (which maps it
-    /// to null).
-    Invocation(Option<i32>),
-    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-    NativeAdmissionRefusal,
-    /// Archived keyed timeout replay. Java serves a timeout envelope with null
-    /// error/output/headers, a different serialized view from any error or
-    /// success envelope for the same execution id.
-    InvocationTimeout,
-    /// `GET /v1/executions/{id}` terminal status envelope. Only terminal
-    /// snapshots may use this key; live status is mutable and never cached.
-    TerminalExecutionStatus,
-}
-
-/// Identity of one serialized delivery envelope.
-///
-/// Execution ids are unique and never reused. The view is part of the key
-/// because the same immutable terminal answer is serialized with different
-/// fields and timestamps for invocation and status deliveries.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct DeliveryBodyKey {
-    pub(crate) execution_id: String,
-    pub(crate) view: DeliveryViewKey,
-}
-
-/// Exact-sized encoded envelope. `Bytes::from_owner` shares this owner with
-/// every frame and clone, so dropping the `Body` at EOF cannot release the
-/// allocation while downstream bytes are still live.
-pub(crate) struct EncodedBody {
-    bytes: Box<[u8]>,
-}
-
-impl EncodedBody {
-    fn new(bytes: Vec<u8>) -> Self {
-        // A boxed slice retains exactly the encoded length; spare `Vec`
-        // capacity from `serde_json::to_vec` is discarded.
-        Self {
-            bytes: bytes.into_boxed_slice(),
-        }
-    }
-}
-
-impl AsRef<[u8]> for EncodedBody {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-/// `Bytes::from_owner` requires the owner itself to implement `AsRef<[u8]>`;
-/// `Arc<EncodedBody>` only implements `AsRef<EncodedBody>`. This thin wrapper
-/// carries the shared owner into each `Bytes` without exposing a second copy.
-struct BodyOwner(Arc<EncodedBody>);
-
-impl AsRef<[u8]> for BodyOwner {
-    fn as_ref(&self) -> &[u8] {
-        // The first `as_ref` unwraps `Arc<EncodedBody>`; the second yields the
-        // encoded bytes.
-        self.0.as_ref().as_ref()
-    }
-}
-
-/// Bounded weak map of encoded invocation envelopes. Entries never retain a
-/// body; a live entry is upgraded only while a delivery owns the allocation.
-#[derive(Default)]
-struct DeliveryBodyCache {
-    entries: HashMap<DeliveryBodyKey, Weak<EncodedBody>>,
-}
-
-impl DeliveryBodyCache {
-    fn live(&mut self, key: &DeliveryBodyKey) -> Option<Arc<EncodedBody>> {
-        match self.entries.get(key).map(Weak::upgrade) {
-            Some(Some(body)) => Some(body),
-            Some(None) => {
-                self.entries.remove(key);
-                None
-            }
-            None => None,
-        }
-    }
-
-    fn insert(&mut self, key: DeliveryBodyKey, body: &Arc<EncodedBody>) {
-        // Dead owners are cheap to discover and must not consume the bound.
-        self.entries.retain(|_, weak| weak.strong_count() > 0);
-        if self.entries.len() >= DELIVERY_BODY_CACHE_CAPACITY
-            && let Some(victim) = self.entries.keys().next().cloned()
-        {
-            // Simple bounded eviction, no LRU state: an evicted live body
-            // stays owned by its deliveries and is merely reserialized on a
-            // later miss.
-            self.entries.remove(&victim);
-        }
-        self.entries.insert(key, Arc::downgrade(body));
     }
 }
 
@@ -1443,13 +1339,7 @@ impl AppState {
             .delivery_bodies
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(body) = cache.live(&key) {
-            return Ok(Bytes::from_owner(BodyOwner(body)));
-        }
-        let encoded = encode()?;
-        let body = Arc::new(EncodedBody::new(encoded));
-        cache.insert(key, &body);
-        Ok(Bytes::from_owner(BodyOwner(body)))
+        cache.get_or_encode(key, encode)
     }
 
     #[cfg(test)]
@@ -1458,7 +1348,6 @@ impl AppState {
             .delivery_bodies
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
             .len()
     }
 
@@ -1471,9 +1360,7 @@ impl AppState {
             .delivery_bodies
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
-            .get(key)
-            .cloned()
+            .weak(key)
     }
 
     /// Starts one owned background task holding both the retention sweep and

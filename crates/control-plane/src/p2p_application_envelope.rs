@@ -15,21 +15,11 @@
 
 use std::io;
 
-use crate::p2p_frame::MAX_PAYLOAD_BYTES;
-use crate::p2p_java_wire::{
-    ARRAY, BASE_WIRE_HANDLE, CLASS_DESCRIPTOR, END_BLOCK_DATA, NULL, REFERENCE, Reader,
-    STREAM_HEADER, STRING, invalid, truncated, write_block, write_modified_utf,
-};
+use nanofaas_scalecube_wire::byte_envelope;
 
-const MAX_HEADERS: u32 = 16;
-const BYTE_ARRAY_UID: [u8; 8] = [0xac, 0xf3, 0x17, 0xf8, 0x06, 0x08, 0x54, 0xe0];
-const BYTE_ARRAY_FLAGS: u8 = 0x02;
-// TC_ARRAY followed by the Java byte[] class descriptor with serialVersionUID
-// acf317f8060854e0, SC_SERIALIZABLE, no fields and no superclass descriptor.
-const BYTE_ARRAY: [u8; 19] = [
-    0x75, 0x72, 0, 2, b'[', b'B', 0xac, 0xf3, 0x17, 0xf8, 0x06, 0x08, 0x54, 0xe0, 2, 0, 0, 0x78,
-    0x70,
-];
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 
 pub(crate) enum ApplicationMessage<'a> {
     Send {
@@ -56,36 +46,15 @@ pub(crate) fn encode(
         }
         ApplicationMessage::Response { correlation } => ("p2p.res", None, Some(correlation)),
     };
-    let header_count = 2 + u32::from(topic.is_some()) + u32::from(correlation.is_some());
-    let mut envelope = STREAM_HEADER.to_vec();
-    let mut block = header_count.to_be_bytes().to_vec();
-    for (name, value) in [
-        ("q", Some(qualifier)),
-        ("sender", Some(sender)),
-        ("topic", topic),
-        ("cid", correlation),
-    ] {
-        let Some(value) = value else { continue };
-        block.extend_from_slice(&(name.len() as u16).to_be_bytes());
-        block.extend_from_slice(name.as_bytes());
-        write_block(&mut envelope, &block)?;
-        block.clear();
-        envelope.push(STRING);
-        write_modified_utf(&mut envelope, value)?;
-    }
-
-    let max_payload = (MAX_PAYLOAD_BYTES as usize)
-        .saturating_sub(envelope.len() + BYTE_ARRAY.len() + size_of::<u32>());
-    if payload.len() > max_payload {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "P2P envelope too large",
-        ));
-    }
-    envelope.extend_from_slice(&BYTE_ARRAY);
-    envelope.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    envelope.extend_from_slice(payload);
-    Ok(envelope)
+    byte_envelope::encode(
+        &[
+            ("q", Some(qualifier)),
+            ("sender", Some(sender)),
+            ("topic", topic),
+            ("cid", correlation),
+        ],
+        payload,
+    )
 }
 
 /// A decoded inbound application message. Header order is not retained; each
@@ -115,86 +84,9 @@ pub(crate) enum InboundApplication<'a> {
 /// rejected. The returned payload borrows the input; `TC_NULL` is normalized
 /// to an empty slice.
 pub(crate) fn decode(bytes: &[u8]) -> io::Result<InboundApplication<'_>> {
-    if bytes.len() > MAX_PAYLOAD_BYTES as usize {
-        return Err(invalid("P2P application envelope exceeds the frame limit"));
-    }
-    let mut reader = Reader::new(bytes);
-    if reader.read_slice(STREAM_HEADER.len())? != &STREAM_HEADER[..] {
-        return Err(invalid("missing Java object stream header"));
-    }
-    let header_count = reader.read_block_u32()?;
-    if header_count > MAX_HEADERS {
-        return Err(invalid("P2P envelope has too many headers"));
-    }
     let mut headers = Headers::default();
-    let mut strings = Vec::new();
-    for _ in 0..header_count {
-        let name = reader.read_block_utf()?;
-        reader.expect_block_consumed()?;
-        let value = read_header_value(&mut reader, &mut strings)?;
-        headers.set(&name, value)?;
-    }
-    reader.expect_block_consumed()?;
-    let payload = read_payload(&mut reader)?;
-    if !reader.is_empty() {
-        return Err(invalid("trailing bytes after P2P application envelope"));
-    }
+    let payload = byte_envelope::decode(bytes, |name, value| headers.set(name, value))?;
     headers.classify(payload)
-}
-
-fn read_header_value(reader: &mut Reader<'_>, strings: &mut Vec<String>) -> io::Result<String> {
-    match reader.read_u8()? {
-        STRING => {
-            let value = reader.read_raw_utf()?;
-            strings.push(value.clone());
-            Ok(value)
-        }
-        REFERENCE => {
-            let handle = reader.read_u32()?;
-            let index = handle
-                .checked_sub(BASE_WIRE_HANDLE)
-                .ok_or_else(|| invalid("invalid P2P string reference"))?;
-            let index =
-                usize::try_from(index).map_err(|_| invalid("invalid P2P string reference"))?;
-            strings
-                .get(index)
-                .cloned()
-                .ok_or_else(|| invalid("P2P string reference has no earlier value"))
-        }
-        _ => Err(invalid("unsupported P2P header value")),
-    }
-}
-
-fn read_payload<'a>(reader: &mut Reader<'a>) -> io::Result<&'a [u8]> {
-    match reader.read_u8()? {
-        NULL => Ok(&[]),
-        ARRAY => {
-            if reader.read_u8()? != CLASS_DESCRIPTOR {
-                return Err(invalid("P2P payload is not a byte array"));
-            }
-            if reader.read_raw_class_name()? != &b"[B"[..] {
-                return Err(invalid("unsupported P2P payload class"));
-            }
-            if reader.read_slice(BYTE_ARRAY_UID.len())? != &BYTE_ARRAY_UID[..] {
-                return Err(invalid("unexpected byte[] serialVersionUID"));
-            }
-            if reader.read_u8()? != BYTE_ARRAY_FLAGS {
-                return Err(invalid("unexpected byte[] class flags"));
-            }
-            if reader.read_u16()? != 0 {
-                return Err(invalid("unexpected byte[] fields"));
-            }
-            if reader.read_u8()? != END_BLOCK_DATA {
-                return Err(invalid("unexpected byte[] class annotation"));
-            }
-            if reader.read_u8()? != NULL {
-                return Err(invalid("unexpected byte[] superclass"));
-            }
-            let length = usize::try_from(reader.read_u32()?).map_err(|_| truncated())?;
-            reader.read_slice(length)
-        }
-        _ => Err(invalid("unsupported P2P payload")),
-    }
 }
 
 #[derive(Default)]
@@ -271,16 +163,38 @@ impl Headers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::p2p_java_wire::{BLOCK_DATA, BLOCK_DATA_LONG};
+    use nanofaas_scalecube_wire::frame::MAX_PAYLOAD_BYTES;
 
-    #[test]
-    fn modified_utf_uses_java_code_units() {
-        let mut bytes = Vec::new();
-        write_modified_utf(&mut bytes, "a\0😀").unwrap();
-        assert_eq!(
-            bytes,
-            [0, 9, b'a', 0xc0, 0x80, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80]
-        );
+    const STREAM_HEADER: [u8; 4] = [0xac, 0xed, 0, 5];
+    const BASE_WIRE_HANDLE: u32 = 0x7e0000;
+    const BLOCK_DATA: u8 = 0x77;
+    const BLOCK_DATA_LONG: u8 = 0x7a;
+    const NULL: u8 = 0x70;
+    const REFERENCE: u8 = 0x71;
+    const STRING: u8 = 0x74;
+    const BYTE_ARRAY_UID: [u8; 8] = [0xac, 0xf3, 0x17, 0xf8, 0x06, 0x08, 0x54, 0xe0];
+    const BYTE_ARRAY: [u8; 19] = [
+        0x75, 0x72, 0, 2, b'[', b'B', 0xac, 0xf3, 0x17, 0xf8, 0x06, 0x08, 0x54, 0xe0, 2, 0, 0,
+        0x78, 0x70,
+    ];
+
+    fn write_modified_utf(output: &mut Vec<u8>, value: &str) {
+        let length = output.len();
+        output.extend_from_slice(&[0, 0]);
+        for unit in value.encode_utf16() {
+            match unit {
+                1..=0x7f => output.push(unit as u8),
+                0..=0x7ff => output
+                    .extend_from_slice(&[0xc0 | (unit >> 6) as u8, 0x80 | (unit & 0x3f) as u8]),
+                _ => output.extend_from_slice(&[
+                    0xe0 | (unit >> 12) as u8,
+                    0x80 | ((unit >> 6) & 0x3f) as u8,
+                    0x80 | (unit & 0x3f) as u8,
+                ]),
+            }
+        }
+        let bytes = u16::try_from(output.len() - length - 2).unwrap();
+        output[length..length + 2].copy_from_slice(&bytes.to_be_bytes());
     }
 
     #[test]
@@ -327,13 +241,13 @@ mod tests {
         let mut block = (headers.len() as u32).to_be_bytes().to_vec();
         for (name, value) in headers {
             let mut encoded_name = Vec::new();
-            write_modified_utf(&mut encoded_name, name).unwrap();
+            write_modified_utf(&mut encoded_name, name);
             block.extend_from_slice(&encoded_name);
             flush_block(&mut output, &mut block);
             match value {
                 TestValue::String(value) => {
                     output.push(STRING);
-                    write_modified_utf(&mut output, value).unwrap();
+                    write_modified_utf(&mut output, value);
                 }
                 TestValue::Reference(handle) => {
                     output.push(REFERENCE);

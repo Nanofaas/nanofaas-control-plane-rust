@@ -3,37 +3,37 @@
 use std::{io, sync::Arc};
 
 use super::{Class, Member, decode_control, encode_control};
-use crate::p2p_frame::MAX_PAYLOAD_BYTES;
-use crate::p2p_java_wire::{END_BLOCK_DATA, ENUM, NULL, OBJECT, invalid};
+use crate::frame::MAX_PAYLOAD_BYTES;
+use crate::java_wire::{END_BLOCK_DATA, ENUM, NULL, OBJECT, invalid};
 
 const PING: &str = "sc/fdetector/ping";
 const PING_REQ: &str = "sc/fdetector/pingReq";
 const ACK: &str = "sc/fdetector/pingAck";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AckType {
+pub enum AckType {
     DestOk,
     DestGone,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Ping,
     PingReq,
     Ack(AckType),
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct DetectorMessage {
-    pub(crate) sender: String,
-    pub(crate) correlation: String,
-    pub(crate) from: Arc<Member>,
-    pub(crate) to: Arc<Member>,
-    pub(crate) original_issuer: Option<Arc<Member>>,
-    pub(crate) kind: Kind,
+pub struct DetectorMessage {
+    pub sender: String,
+    pub correlation: String,
+    pub from: Arc<Member>,
+    pub to: Arc<Member>,
+    pub original_issuer: Option<Arc<Member>>,
+    pub kind: Kind,
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
+pub fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
     let (mut decoder, headers) = decode_control(bytes)?;
     if !matches!(headers.qualifier.as_str(), PING | PING_REQ | ACK)
         || decoder.reader.read_u8()? != OBJECT
@@ -73,7 +73,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<DetectorMessage> {
     })
 }
 
-pub(crate) fn encode(message: &DetectorMessage) -> io::Result<Vec<u8>> {
+pub fn encode(message: &DetectorMessage) -> io::Result<Vec<u8>> {
     let qualifier = match message.kind {
         Kind::Ping => PING,
         Kind::PingReq if message.original_issuer.is_none() => PING_REQ,
@@ -113,8 +113,7 @@ mod tests {
     use super::*;
 
     fn capture(qualifier: &str) -> Vec<u8> {
-        let table =
-            include_str!("../../../tools/java-oracles/p2p-membership/observed-control-wire.tsv");
+        let table = include_str!("../fixtures/observed-control-wire.tsv");
         let (_, wire) = table
             .lines()
             .find(|row| {
@@ -155,7 +154,7 @@ mod tests {
 
     #[test]
     fn java_destination_gone_round_trips_exactly() {
-        let wire = include_str!("../../../tools/java-oracles/p2p-membership/ping-dest-gone.hex");
+        let wire = include_str!("../fixtures/ping-dest-gone.hex");
         let frame = from_hex(wire.trim());
         let reply = decode(&frame).unwrap();
         assert_eq!(reply.kind, Kind::Ack(AckType::DestGone));
@@ -180,7 +179,7 @@ mod tests {
 
     #[test]
     fn java_ping_request_round_trips_exactly() {
-        let wire = include_str!("../../../tools/java-oracles/p2p-membership/ping-request.hex");
+        let wire = include_str!("../fixtures/ping-request.hex");
         let frame = from_hex(wire.trim());
         let request = decode(&frame).unwrap();
         assert_eq!(request.kind, Kind::PingReq);

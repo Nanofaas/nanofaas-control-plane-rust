@@ -330,7 +330,8 @@ il client applicativo da `AppState::peer_messaging()` dopo l’avvio.
 
 `recipe convert` importa nome e selezione esatta dei moduli da una ricetta
 Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file
-di destinazione nuovo.
+di destinazione nuovo. Prima di convertire una ricetta con
+`concurrency-control`, includere `forecasting` nella lista dei moduli.
 
 ```bash
 cargo run -p xtask --locked -- recipe convert --recipe ../nanofaas/recipes/local-demo.yaml --profile release --output local-demo-rust.yaml
@@ -377,9 +378,13 @@ Il [checkpoint release dei timer](docs/testing/m3-function-timer-release-diagnos
 
 Il [modulo concurrency-control](docs/testing/m3-concurrency-governor-progress.md)
 è accettato: cinque modalità, timer reali, D21/D22, stato associato alla
-generazione e chiusura cancellabile. Richiede almeno una coda e non aggiunge
-dipendenze. Verifica indipendente su sette composizioni, 45 scenari HTTP del
-controller e 68 regressioni dei timer; SDK invariati.
+generazione e chiusura cancellabile. Richiede `forecasting` e almeno una
+coda. Nei manifest e nelle selezioni esplicite di `xtask` vanno indicati tutti
+e tre i moduli, ad esempio `async-queue,concurrency-control,forecasting`.
+Cargo include direttamente `forecasting` come dipendenza della feature
+`concurrency-control`. Il preset Rust `java-default` include questa dipendenza
+oltre ai moduli predefiniti di Java. Il servizio di previsione si attiva a
+runtime con `nanofaas.forecasting.enabled=true`.
 
 Il [release con controller](docs/testing/m3-concurrency-governor-release-diagnostic.md)
 occupa **7,63 MiB** (core **7,17 MiB**). Nel diagnostico locale a 64 funzioni e

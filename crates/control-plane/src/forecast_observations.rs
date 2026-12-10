@@ -275,7 +275,7 @@ impl Series {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::holt::HoltWeights;
+    use crate::forecasting::holt::HoltWeights;
 
     fn seconds(value: i128) -> i128 {
         value * 1_000_000_000

@@ -158,7 +158,7 @@ di assemblare un artefatto e il limite delle prove associate.
 
 | Moduli | Disponibilità nelle ricette | Evidenza e limite |
 |---|---|---|
-| `async-queue`, `sync-queue`, `concurrency-control` | Sì | [Code, scheduler e controllo del carico](#accettazione-sync-queue-e-composizione-asyncsync) |
+| `async-queue`, `sync-queue`, `concurrency-control` | Sì. `concurrency-control` richiede `forecasting` e almeno una coda | [Code, scheduler e controllo del carico](#accettazione-sync-queue-e-composizione-asyncsync) |
 | `autoscaler` | Sì, con almeno una coda | [Ciclo Kubernetes e scale-to-zero su API simulata locale](testing/m4-kubernetes-release-preview.md#release-con-autoscaler-e-coda-sincrona) |
 | `build-metadata`, `runtime-config` | Sì | [Metadati della build](testing/composition-progress.md) e [runtime-config e cambio a caldo](#configurazione-a-caldo) |
 | `forecasting`, `forecasting-wasm` | Sì, WASM richiede `forecasting` | [Release locale e cambio provider a caldo](testing/forecasting-wasm-release.md) |

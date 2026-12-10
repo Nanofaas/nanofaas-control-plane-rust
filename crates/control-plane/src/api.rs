@@ -1,6 +1,7 @@
 use crate::body_buffer::append_within_limit;
 use crate::catalog_coordinator::MutationError;
 use crate::config::LogLevel;
+use crate::delivery_body_cache::{DeliveryBodyKey, DeliveryViewKey};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::deployment_result::ImageValidationError;
 use crate::invocation::{
@@ -15,7 +16,7 @@ use crate::registry::{
     DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError, removal_pending_message,
 };
 use crate::resolve::{capability_refusal, resolve, validate_spec};
-use crate::state::{AppState, DeliveryBodyKey, DeliveryViewKey};
+use crate::state::AppState;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;

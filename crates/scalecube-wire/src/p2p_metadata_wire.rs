@@ -1,27 +1,27 @@
 //! Typed ScalaCube metadata messages. The embedded metadata stays opaque.
 
 use super::{Class, Member, decode_control, encode_control};
-use crate::p2p_frame::MAX_PAYLOAD_BYTES;
-use crate::p2p_java_wire::{END_BLOCK_DATA, OBJECT, invalid, write_block};
+use crate::frame::MAX_PAYLOAD_BYTES;
+use crate::java_wire::{END_BLOCK_DATA, OBJECT, invalid, write_block};
 use std::{io, sync::Arc};
 
 // ObjectOutputStream buffers primitive data in blocks of at most 1024 bytes.
 const JAVA_BLOCK_SIZE: usize = 1024;
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum Payload {
+pub enum Payload {
     Request(Arc<Member>),
     Response { member: Arc<Member>, bytes: Vec<u8> },
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct MetadataEnvelope {
-    pub(crate) sender: String,
-    pub(crate) correlation: String,
-    pub(crate) payload: Payload,
+pub struct MetadataEnvelope {
+    pub sender: String,
+    pub correlation: String,
+    pub payload: Payload,
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> io::Result<MetadataEnvelope> {
+pub fn decode(bytes: &[u8]) -> io::Result<MetadataEnvelope> {
     let (mut decoder, headers) = decode_control(bytes)?;
     let class = match headers.qualifier.as_str() {
         "sc/metadata/req" => Class::MetadataRequest,
@@ -51,7 +51,7 @@ pub(crate) fn decode(bytes: &[u8]) -> io::Result<MetadataEnvelope> {
     })
 }
 
-pub(crate) fn encode(message: &MetadataEnvelope) -> io::Result<Vec<u8>> {
+pub fn encode(message: &MetadataEnvelope) -> io::Result<Vec<u8>> {
     let (qualifier, class, member) = match &message.payload {
         Payload::Request(member) => ("sc/metadata/req", Class::MetadataRequest, member),
         Payload::Response { member, .. } => ("sc/metadata/resp", Class::MetadataResponse, member),
@@ -86,8 +86,7 @@ mod tests {
     use super::*;
 
     fn capture(qualifier: &str) -> Vec<u8> {
-        let table =
-            include_str!("../../../tools/java-oracles/p2p-membership/observed-control-wire.tsv");
+        let table = include_str!("../fixtures/observed-control-wire.tsv");
         let (_, wire) = table
             .lines()
             .find(|row| row.split('\t').next() == Some(qualifier))
@@ -126,8 +125,7 @@ mod tests {
 
     #[test]
     fn captured_java_multiblock_metadata_round_trips_exactly() {
-        let wire =
-            include_str!("../../../tools/java-oracles/p2p-membership/metadata-multiblock.hex");
+        let wire = include_str!("../fixtures/metadata-multiblock.hex");
         let frame = from_hex(wire.trim());
         let decoded = decode(&frame).unwrap();
         let Payload::Response { member, bytes } = &decoded.payload else {

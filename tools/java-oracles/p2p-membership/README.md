@@ -63,6 +63,16 @@ unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   sh "$scratch/classes:$JARS/*" "${PEER_PROBE:-PeerMembershipProbe}" "${CAPTURE_CONTROL:-false}"
 ```
 
+For the refactored Java package at `4d66918f`, use the same checked JARs
+and probe sources. In addition to `PeerCluster.java` and its package-private
+`PeerClusterCodec.java` adapter, compile `wire/PeerClusterCodec.java` and
+`wire/ScaleCubeWireCodec.java` from that commit. Keep the two codec sources
+in separate directories because they share a filename. With both classpaths,
+run the ignored `p2p_frame::tests` and
+`rust_request_is_answered_by_the_original_java_peer` library tests with
+`p2p-discovery` enabled and the matching `NANOFAAS_JAVA_*_CLASSPATH` variables.
+Use the original capture SHA for reproducing historical fixtures.
+
 With tracing enabled, a test-only wrapper delegates both directions to the
 original codec and reports each distinct direction, qualifier, Java payload
 class and sorted header names. [Observed message types](observed-message-types.tsv)
@@ -148,7 +158,7 @@ and run the Rust comparison.
 main=it.unimib.datai.nanofaas.modules.p2pdiscovery.MembershipRecordOrderProbe
 java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/record-order.tsv"
 cmp "$scratch/record-order.tsv" "$fixture/record-order.tsv"
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib membership_record_order_matches_pinned_scalecube
+cargo test --locked -p nanofaas-scalecube-wire --lib membership_record_order_matches_pinned_scalecube
 ```
 
 ## ScalaCube metadata wire codec
@@ -163,7 +173,7 @@ synthetic opaque payload spanning three Java block-data records.
 fields, payload bytes and exact encoding. Both tests run with:
 
 ```sh
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync
+cargo test --locked -p nanofaas-scalecube-wire --lib membership::metadata::tests
 ```
 
 With the same pinned jars and compiled classes as above, this probe
@@ -203,7 +213,7 @@ and run the focused Rust tests.
 main=it.unimib.datai.nanofaas.modules.p2pdiscovery.PeerMembershipGossipWireProbe
 java -cp "$scratch/classes:$JARS/*" "$main" > "$scratch/gossip-multiple.hex"
 cmp "$scratch/gossip-multiple.hex" "$fixture/gossip-multiple.hex"
-cargo test --locked -p nanofaas-control-plane --no-default-features --lib p2p_membership_sync::gossip
+cargo test --locked -p nanofaas-scalecube-wire --lib membership::gossip::tests
 ```
 
 ## Membership namespaces and bootstrap

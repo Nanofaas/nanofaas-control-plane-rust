@@ -1,1 +1,1 @@
-use crate::holt::update;
+use crate::forecasting::holt::update;

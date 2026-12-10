@@ -1,7 +1,7 @@
 //! Native trend estimates over an already detached history of complete windows.
 //! Window storage, clocks and publication belong to the calling forecast source.
 
-use crate::holt::HoltWeights;
+use crate::forecasting::holt::HoltWeights;
 
 const MAX_STEPS: i128 = 4_096;
 const CAP_WINDOWS: usize = 60;

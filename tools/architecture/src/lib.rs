@@ -232,9 +232,12 @@ fn source_matches(rule: RuleId, path: &str) -> bool {
         RuleId::NumericLeafBoundary => is_named_application_module(
             path,
             &[
+                "catalog_codec",
+                "delivery_body_cache",
                 "flow_units",
                 "forecast_model",
-                "holt",
+                "forecasting_holt",
+                "invocation_input",
                 "offload_auction_memory",
                 "offload_bids",
                 "offload_solver",
@@ -379,7 +382,9 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
     source == target
         || matches!(
             (file_stem(source), file_stem(target)),
-            ("forecast_model", "holt")
+            ("catalog_codec", "bounded_json" | "catalog" | "java_text" | "resolve")
+                | ("forecast_model", "forecasting_holt")
+                | ("invocation_input", "config")
                 | ("offload_solver" | "scaling_decision", "java_text")
                 | ("scaling_decision", "spring_number")
         )

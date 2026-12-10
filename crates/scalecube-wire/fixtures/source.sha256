@@ -1,0 +1,7 @@
+eed558b72f95a05eee49c1c01ba13981d7ac4a201886b50600ff6672d545f6b6  tools/java-oracles/p2p-cluster-envelope/wire.tsv
+5198dc059dee1831438ac4d58b8aef1dcd6264b4bb521046f7a5b7e341fa5752  tools/java-oracles/p2p-membership/gossip-multiple.hex
+99b4eebc2ba827810c5a36930af4bd666fb146742e44bf0f783e22b33596774e  tools/java-oracles/p2p-membership/metadata-multiblock.hex
+b56458f1c2ea2819ed102c7d22ceab752055d7e7af0331e0c04870ee383e2240  tools/java-oracles/p2p-membership/observed-control-wire.tsv
+babc50b85482b21111a36fd506ac573484058e6ccbb315e54355520f3e1d17b1  tools/java-oracles/p2p-membership/ping-dest-gone.hex
+ebd78f24e17f131aad6029574134efe4a7044337703437875352146f2fa7e977  tools/java-oracles/p2p-membership/ping-request.hex
+0da92564f2ba5bdcfe0e43e49a82d2a7f2e7130f3b001df9095e261ffdf4f37b  tools/java-oracles/p2p-membership/record-order.tsv

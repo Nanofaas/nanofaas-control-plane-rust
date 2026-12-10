@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check resolved Cargo boundaries. Offline, all legal features, explicit host target."""
+import hashlib
 import argparse
 import itertools
 import json
@@ -120,6 +121,19 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
+    def test_concurrency_control_includes_forecasting(self):
+        policy = json.loads(POLICY.read_text())
+        core = policy["core_package"]
+        requested = ("async-queue", "concurrency-control")
+        effective = (*requested, "forecasting")
+        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertNotIn(requested, profiles)
+        self.assertIn(effective, profiles)
+        packages = normal_packages(ROOT, core, host_target(), requested)
+        self.assertIn("jiff", packages)
+        self.assertNotIn("wasmi", packages)
+        self.assertFalse(forbidden(packages, policy, effective))
+
     def test_private_previews_confine_their_dependencies(self):
         policy = json.loads(POLICY.read_text())
         target = host_target()
@@ -135,7 +149,32 @@ class ViolationFixtures(unittest.TestCase):
                 else:
                     self.assertTrue({"serde-saphyr", "jiff"} <= packages - core_packages)
                     core = next(p for p in metadata(ROOT)["packages"] if p["name"] == policy["core_package"])
-                    self.assertEqual(core["features"]["p2p-membership-preview"], ["dep:serde-saphyr", "dep:jiff"])
+                    self.assertEqual(
+                        core["features"]["p2p-membership-preview"],
+                        ["dep:serde-saphyr", "dep:jiff", "dep:nanofaas-scalecube-wire"],
+                    )
+
+    def test_scalecube_library_fixtures_match_the_pinned_captures(self):
+        fixtures = ROOT / "crates/scalecube-wire/fixtures"
+        for entry in (fixtures / "source.sha256").read_text().splitlines():
+            digest, source = entry.split(maxsplit=1)
+            with self.subTest(source=source):
+                original = (ROOT / source).read_bytes()
+                self.assertEqual(hashlib.sha256(original).hexdigest(), digest)
+                self.assertEqual((fixtures / Path(source).name).read_bytes(), original)
+
+    def test_scalecube_wire_is_optional_and_has_no_reverse_workspace_edge(self):
+        policy = json.loads(POLICY.read_text())
+        data = metadata(ROOT)
+        wire = next(p for p in data["packages"] if p["name"] == "nanofaas-scalecube-wire")
+        core = policy["core_package"]
+        self.assertNotIn(wire["name"], normal_packages(ROOT, core, host_target()))
+        self.assertIn(wire["name"], normal_packages(ROOT, core, host_target(), ("p2p-discovery",)))
+        wire["dependencies"].append({"name": core, "kind": None})
+        self.assertIn(
+            f"forbidden workspace dependency: {wire['name']} -> {core} (normal)",
+            declarations(data, policy),
+        )
 
     def test_offload_composes_without_provider_leakage(self):
         policy = json.loads(POLICY.read_text())
