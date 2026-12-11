@@ -105,6 +105,7 @@ mod concurrency_governor;
 #[path = "modules/offload/api.rs"]
 mod offload_api;
 #[cfg(feature = "runtime-config")]
+#[path = "modules/runtime_config/runtime_config.rs"]
 mod runtime_config;
 #[cfg(feature = "runtime-config")]
 #[path = "modules/runtime_config/api.rs"]
@@ -300,6 +301,7 @@ mod autoscaler_api;
         )
     )
 ))]
+#[path = "modules/autoscaler/scaling_decision.rs"]
 mod scaling_decision;
 
 #[cfg(any(
@@ -312,6 +314,7 @@ mod scaling_decision;
         )
     )
 ))]
+#[path = "modules/autoscaler/scaling_observation.rs"]
 mod scaling_observation;
 
 #[cfg(all(

@@ -49,7 +49,7 @@ use crate::concurrency_control::{
 #[cfg(feature = "concurrency-control")]
 use crate::concurrency_control_api::ControllerDecision;
 use crate::config::MetricsProfile;
-use crate::core_api::{QueueCounters, QueueFunctionSnapshot};
+use crate::core_api::{QueueCounters, QueueFunctionSnapshot, WorkloadMetricsSource};
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
@@ -619,6 +619,35 @@ pub(crate) struct CapacityRegistry {
 impl Default for CapacityRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl WorkloadMetricsSource for CapacityRegistry {
+    /// Bounded snapshot of current active capacity, including unowned entries
+    /// whose fields are needed to interpret a gauge name already present in the
+    /// engine's maintained reservation map. Counters are emitted only for
+    /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
+    fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some((
+                    function.clone(),
+                    QueueFunctionSnapshot {
+                        lifecycle_owned: entry.lifecycle_owned,
+                        in_flight: current.retained,
+                        effective: current.effective,
+                        can_dispatch: current.can_dispatch(),
+                        counters: current.queue_counters,
+                    },
+                ))
+            })
+            .collect()
     }
 }
 
@@ -1252,33 +1281,6 @@ impl CapacityRegistry {
                     SyncQueueFunctionSnapshot {
                         capacity: current.sync_capacity,
                         counters: current.sync_counters,
-                    },
-                ))
-            })
-            .collect()
-    }
-
-    /// Bounded snapshot of current active capacity, including unowned entries
-    /// whose fields are needed to interpret a gauge name already present in the
-    /// engine's maintained reservation map. Counters are emitted only for
-    /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
-    pub(crate) fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
-        let entries = self.inner.entries();
-        entries
-            .iter()
-            .filter_map(|(function, entry)| {
-                let current = entry.current.as_ref()?;
-                if !current.phase.admits_new_work() {
-                    return None;
-                }
-                Some((
-                    function.clone(),
-                    QueueFunctionSnapshot {
-                        lifecycle_owned: entry.lifecycle_owned,
-                        in_flight: current.retained,
-                        effective: current.effective,
-                        can_dispatch: current.can_dispatch(),
-                        counters: current.queue_counters,
                     },
                 ))
             })

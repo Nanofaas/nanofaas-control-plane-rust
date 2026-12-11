@@ -428,6 +428,20 @@ impl DockerLifecycle {
     /// configured namespace before any detach or Engine mutation. A prefix from
     /// another function, namespace or a blank value is not owned by this
     /// lifecycle and must not be deleted.
+    pub(crate) fn persisted_prefix<'a>(
+        &self,
+        objects: &'a BTreeMap<String, String>,
+    ) -> Result<&'a str, DockerLifecycleError> {
+        self.validate_runtime_adapter(objects.get(RUNTIME_ADAPTER_KEY).map(String::as_str))?;
+        objects
+            .get(DEPLOYMENT_PREFIX_KEY)
+            .filter(|prefix| !java_is_blank(prefix))
+            .ok_or(DockerLifecycleError::Identity(
+                "persisted container prefix is missing or blank",
+            ))
+            .map(String::as_str)
+    }
+
     pub(crate) fn validate_deprovision_target(
         &self,
         spec: &FunctionSpec,

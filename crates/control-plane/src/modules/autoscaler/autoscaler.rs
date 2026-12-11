@@ -263,7 +263,7 @@ async fn evaluate(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/autoscaler_idle_window.rs"]
+#[path = "../../../tests/support/autoscaler_idle_window.rs"]
 mod idle_window_tests;
 
 #[cfg(test)]

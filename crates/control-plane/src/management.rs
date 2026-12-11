@@ -1,4 +1,5 @@
 use crate::config::MetricsProfile;
+use crate::core_api::WorkloadMetricsSource;
 use crate::state::AppState;
 use crate::timer::{
     BUCKET_LABELS, FINITE_BUCKETS, FunctionTimerSnapshot, TimerOutcome, TimerPath, TimerSnapshot,
@@ -153,7 +154,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         // Preserve the accepted export order and single capacity snapshot:
         // workload gauges then path counters, before scheduler_active/switch
         // and sync-module families.
-        let capacity = state.invocation().capacity().queue_metric_snapshot();
+        let capacity = state.workload_metrics().queue_metric_snapshot();
         workload_gauge_metrics(&state, &capacity, &mut output);
         #[cfg(feature = "concurrency-control")]
         controller_metrics(&state, &mut output);
@@ -578,7 +579,7 @@ type CapacitySnapshotMap = BTreeMap<String, crate::core_api::QueueFunctionSnapsh
 /// even though its async route is unavailable; no workload gauge is implied.
 #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 fn path_counter_metrics(state: &AppState, output: &mut String) {
-    let capacity = state.invocation().capacity().queue_metric_snapshot();
+    let capacity = state.workload_metrics().queue_metric_snapshot();
     path_counter_metrics_from(&capacity, output);
 }
 

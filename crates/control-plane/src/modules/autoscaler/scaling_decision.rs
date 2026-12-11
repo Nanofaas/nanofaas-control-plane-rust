@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn hexadecimal_target_rounds_at_the_same_binary_boundaries_as_java() {
         let cases =
-            include_str!("../../../tools/java-oracles/autoscaler-metric-targets/results.tsv");
+            include_str!("../../../../../tools/java-oracles/autoscaler-metric-targets/results.tsv");
         assert_eq!(cases.lines().count(), 8);
         for case in cases.lines() {
             let (literal, bits) = case.split_once('\t').unwrap();

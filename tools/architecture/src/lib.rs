@@ -252,6 +252,10 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
                     Some("lib.rs" | "modules/mod.rs")
                 )
                 || source_owner == target_owner
+                || matches!(
+                    (control_plane_source(source), control_plane_source(target)),
+                    (Some("state.rs"), Some("modules/autoscaler/autoscaler.rs"))
+                )
                 || (control_plane_source(source) == Some("forecasting.rs")
                     && target_owner == Some("forecasting")
                     && is_component_api(target)));
@@ -293,7 +297,9 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
         || source_owner == target_owner
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
-            (Some("api.rs"), Some("modules/build_metadata/mod.rs"))
+            (Some("api.rs"), Some("modules/build_metadata/mod.rs" | "modules/runtime_config/runtime_config.rs"))
+            | (Some("state.rs"), Some("modules/autoscaler/autoscaler.rs"))
+            | (Some("state.rs" | "management.rs"), Some("modules/runtime_config/runtime_config.rs"))
                 | (
                     Some("queue.rs"),
                     Some(

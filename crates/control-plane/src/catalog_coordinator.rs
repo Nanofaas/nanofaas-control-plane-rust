@@ -92,10 +92,14 @@ use crate::containerd_lifecycle::{
 use crate::containerd_lifecycle::{PreparedAttempt, prepare};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::deployment_result::ProvisionFailure;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
-use crate::docker_lifecycle::{
-    DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError, RUNTIME_ADAPTER_KEY,
-};
+use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::KubernetesProvider;
 
@@ -394,17 +398,6 @@ enum ManagedBackend<'a> {
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
-enum ProvisionFailure {
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-    ImagePull,
-    Provider(Option<Vec<String>>),
-}
-
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
-))]
 impl ManagedBackend<'_> {
     fn backend_id(&self) -> &str {
         match self {
@@ -534,7 +527,8 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .validate_deprovision_target(
                     &entry.spec,
-                    persisted_container_prefix(provider, entry)
+                    provider
+                        .persisted_prefix(&entry.deployment_metadata.deployment_objects)
                         .map_err(|error| error.to_string())?,
                 )
                 .map_err(|error| error.to_string()),
@@ -552,7 +546,8 @@ impl ManagedBackend<'_> {
             Self::Docker(provider, _) => provider
                 .deprovision(
                     &entry.spec,
-                    persisted_container_prefix(provider, entry)
+                    provider
+                        .persisted_prefix(&entry.deployment_metadata.deployment_objects)
                         .map_err(|error| error.cleanup_resources())?,
                 )
                 .await
@@ -3321,7 +3316,7 @@ pub(crate) async fn reconcile_container_entry(
     entry: &mut CatalogEntry,
     callback_url: Option<&str>,
 ) -> Result<(), DockerLifecycleError> {
-    let prefix = persisted_container_prefix(provider, entry)?;
+    let prefix = provider.persisted_prefix(&entry.deployment_metadata.deployment_objects)?;
     let result = provider
         .reconcile(
             &entry.spec,
@@ -3337,22 +3332,6 @@ pub(crate) async fn reconcile_container_entry(
     entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
     entry.deployment_metadata.deployment_objects = result.deployment_objects;
     Ok(())
-}
-
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-fn persisted_container_prefix<'a>(
-    provider: &DockerLifecycle,
-    entry: &'a CatalogEntry,
-) -> Result<&'a str, DockerLifecycleError> {
-    let objects = &entry.deployment_metadata.deployment_objects;
-    provider.validate_runtime_adapter(objects.get(RUNTIME_ADAPTER_KEY).map(String::as_str))?;
-    objects
-        .get(DEPLOYMENT_PREFIX_KEY)
-        .filter(|prefix| !crate::java_text::java_is_blank(prefix))
-        .ok_or(DockerLifecycleError::Identity(
-            "persisted container prefix is missing or blank",
-        ))
-        .map(String::as_str)
 }
 
 /// Test-only pause inside the blocking save. It lets a test observe an owned

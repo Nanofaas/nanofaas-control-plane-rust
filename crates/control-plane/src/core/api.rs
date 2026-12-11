@@ -23,3 +23,20 @@ pub(crate) struct QueueFunctionSnapshot {
     pub(crate) can_dispatch: bool,
     pub(crate) counters: QueueCounters,
 }
+
+/// Read-only observation of the capacity authority for metrics consumers.
+pub(crate) trait WorkloadMetricsSource {
+    fn queue_metric_snapshot(&self) -> std::collections::BTreeMap<String, QueueFunctionSnapshot>;
+}
+
+/// Bounded catalog projection for observers such as P2P discovery.
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+pub(crate) trait FunctionCatalogView {
+    fn catalog_failed(&self) -> bool;
+
+    fn node_catalog_projection<T>(
+        &self,
+        limit: usize,
+        project: impl FnMut(&nanofaas_protocol::FunctionResponse) -> T,
+    ) -> Option<Vec<T>>;
+}

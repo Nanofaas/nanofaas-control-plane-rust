@@ -3692,7 +3692,9 @@ mod tests {
             crate::invocation::InvocationKind::Sync,
         );
         assert_eq!(
-            shared.capacity().queue_metric_snapshot()["fn"]
+            crate::core_api::WorkloadMetricsSource::queue_metric_snapshot(
+                shared.capacity().as_ref()
+            )["fn"]
                 .counters
                 .replayed,
             [1, 0]

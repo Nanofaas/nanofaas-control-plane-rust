@@ -23,6 +23,7 @@ use jiff::Timestamp;
 
 use crate::{
     AppState,
+    core_api::{FunctionCatalogView, WorkloadMetricsSource},
     p2p_node_information::{
         Category, CategoryStatus, FunctionInfo, FunctionLoad, ImageInventory, MAX_ENTRIES,
         ResourceInfo,
@@ -63,16 +64,21 @@ pub(crate) async fn collect(state: &AppState, id: &str, sharing: Sharing) -> Nod
     }
 }
 
-pub(crate) fn collect_functions(state: &AppState, now: Timestamp) -> Category<Vec<FunctionInfo>> {
-    if state.catalog_failed() {
+pub(crate) fn collect_functions(
+    catalog: &impl FunctionCatalogView,
+    now: Timestamp,
+) -> Category<Vec<FunctionInfo>> {
+    if catalog.catalog_failed() {
         return Category::unavailable("NO_CATALOG");
     }
-    let Some(mut functions) = state.node_catalog_projection(MAX_ENTRIES, |response| FunctionInfo {
-        name: response.name.clone(),
-        execution_mode: response.effective_execution_mode,
-        image: Some(response.image.clone()),
-        backend: response.deployment_backend.clone(),
-    }) else {
+    let Some(mut functions) =
+        catalog.node_catalog_projection(MAX_ENTRIES, |response| FunctionInfo {
+            name: response.name.clone(),
+            execution_mode: response.effective_execution_mode,
+            image: Some(response.image.clone()),
+            backend: response.deployment_backend.clone(),
+        })
+    else {
         return Category::unavailable("LIMIT_EXCEEDED");
     };
     functions.sort_unstable_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
@@ -219,7 +225,7 @@ fn collect_resources(
     };
     names.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     let capacity = if load_available {
-        state.invocation().capacity().queue_metric_snapshot()
+        state.workload_metrics().queue_metric_snapshot()
     } else {
         Default::default()
     };

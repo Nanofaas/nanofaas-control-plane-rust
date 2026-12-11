@@ -210,3 +210,15 @@ pub(crate) trait DispatchReplica {
     fn endpoint_url(&self) -> String;
     fn mark_dispatched(&mut self) -> bool;
 }
+
+/// Provider-side provisioning failure and any exact objects still owned.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+pub(crate) enum ProvisionFailure {
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    ImagePull,
+    Provider(Option<Vec<String>>),
+}

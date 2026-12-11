@@ -59,7 +59,7 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "autoscaler.rs"]
+#[path = "modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
@@ -164,6 +164,21 @@ struct AppStateInner {
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
+}
+
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+impl crate::core_api::FunctionCatalogView for AppState {
+    fn catalog_failed(&self) -> bool {
+        self.catalog_failed()
+    }
+
+    fn node_catalog_projection<T>(
+        &self,
+        limit: usize,
+        project: impl FnMut(&FunctionResponse) -> T,
+    ) -> Option<Vec<T>> {
+        self.with_registry(|registry| registry.node_catalog_projection(limit, project))
+    }
 }
 
 impl AppState {
@@ -1303,13 +1318,8 @@ impl AppState {
         None
     }
 
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) fn node_catalog_projection<T>(
-        &self,
-        limit: usize,
-        project: impl FnMut(&FunctionResponse) -> T,
-    ) -> Option<Vec<T>> {
-        self.with_registry(|registry| registry.node_catalog_projection(limit, project))
+    pub(crate) fn workload_metrics(&self) -> &impl crate::core_api::WorkloadMetricsSource {
+        self.inner.invocation.capacity().as_ref()
     }
 
     pub(crate) fn invocation(&self) -> &Arc<InvocationShared> {

@@ -94,6 +94,14 @@ La suite build-metadata e i 19 test OpenAPI mirati sono passati con
   operazioni sulle repliche (10 contro 8) e nel profilo java-default documenta
   dieci operazioni amministrative one-shot aggiuntive (27 contro 17). Rimangono
   anche differenze negli schemi e nei metadati delle operazioni comuni.
+- Linux ARM64 con Rust 1.100.1, come utente non root, al checkpoint `3362f0a`.
+  La suite workspace ha passato 1.984 test con 31 ignorati. Il profilo Docker
+  con P2P, forecasting WASM e offload ha passato 1.704 test con 16 ignorati.
+  Il filtro containerd ha passato 59 test con 2 integrazioni ignorate.
+  Queste prove usano le fixture dei provider e non richiedono daemon reali.
+- Con la coda sincrona o asincrona selezionata da sola hanno superato 52 casi
+  i target delle code e del controller di concorrenza. I test P2P sono stati
+  ripetuti dopo l'introduzione delle viste di catalogo e capacità nell'API del core.
 - La configurazione client dei provider e la gestione delle lease sono esercitate
   con le fixture del repository. L'inventario Java mantiene le sue 2.676 coppie
   sorgente/metodo e le revisioni storiche da cui derivano.
