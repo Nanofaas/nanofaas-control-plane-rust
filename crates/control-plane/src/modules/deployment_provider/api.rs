@@ -48,6 +48,24 @@ pub(crate) struct ReplicaStatus {
     pub(crate) ready_replicas: i32,
 }
 
+/// A live observation. The caller still validates catalog generation and
+/// commit state after the provider read.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+pub(crate) trait ReplicaObserver {
+    type Target<'a>;
+    type Snapshot;
+
+    fn observe_replicas(
+        &self,
+        target: Self::Target<'_>,
+    ) -> impl std::future::Future<Output = Result<Self::Snapshot, LifecycleOperationFailed>> + Send;
+}
+
 /// Registration outcome independent of the provider's transport and wire DTOs.
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 #[derive(Debug)]
@@ -358,7 +376,7 @@ pub(crate) struct PreparedJournal<P> {
 /// The coordinator saves the pending journal before launch and the published
 /// journal before making the ready membership available to dispatch.
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) trait JournaledLifecycle {
+pub(crate) trait JournaledLifecycle: ReplicaObserver {
     type Prepared: Send + Sync;
     type Ready: Send;
     type Recovery: Send;
@@ -424,6 +442,14 @@ pub(crate) trait JournaledLifecycle {
         max_bytes: usize,
     ) -> impl std::future::Future<Output = Result<RecoveredJournal<Self::Ready>, String>> + Send;
 
+    /// Recheck live membership only after the caller validates the same
+    /// catalog snapshot. The returned status can then be exposed publicly.
+    fn confirm_replica_status(
+        &self,
+        function: &str,
+        observed: Self::Snapshot,
+    ) -> Option<ReplicaStatus>;
+
     fn scale<F, E>(
         &self,
         request: JournaledScale<'_>,
@@ -446,6 +472,13 @@ pub(crate) struct RecoveredJournal<R> {
     pub(crate) membership: R,
     pub(crate) endpoint: Option<String>,
     pub(crate) changed: bool,
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) struct JournaledReplicaTarget<'a> {
+    pub(crate) function: &'a str,
+    pub(crate) objects: &'a BTreeMap<String, String>,
+    pub(crate) max_bytes: usize,
 }
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]

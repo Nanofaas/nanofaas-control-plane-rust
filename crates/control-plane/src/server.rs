@@ -35,6 +35,39 @@ pub async fn bind_listeners(config: &Config) -> io::Result<(TcpListener, TcpList
     ))
 }
 
+#[cfg(offload_one_shot)]
+async fn start_offload_and_membership(
+    state: &AppState,
+) -> io::Result<(
+    Option<crate::p2p_membership_runtime::MembershipRuntime>,
+    Option<crate::offload_runtime::OffloadRuntime>,
+)> {
+    use crate::offload_runtime::OffloadStartup;
+    use crate::p2p_membership_runtime::MembershipRuntime;
+
+    let settings = &state.config().offload_one_shot;
+    if !settings.enabled {
+        return Ok((MembershipRuntime::start(state).await?, None));
+    }
+    let startup = OffloadStartup::new();
+    let membership = MembershipRuntime::start_with_routes(state, |selected| {
+        startup.routes(selected, settings.peer_timeout)
+    })
+    .await?
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "one-shot requires membership"))?;
+    match startup.start(state, &membership) {
+        Ok(runtime) => Ok((Some(membership), Some(runtime))),
+        Err(error) => {
+            let _ = membership.close().await;
+            Err(error)
+        }
+    }
+}
+
+#[cfg(all(test, offload_one_shot))]
+#[path = "../tests/support/offload_startup.rs"]
+mod offload_startup_tests;
+
 pub async fn serve_with_shutdown(
     state: AppState,
     api_listener: TcpListener,
@@ -44,8 +77,7 @@ pub async fn serve_with_shutdown(
     #[cfg(all(feature = "p2p-membership-preview", not(offload_one_shot)))]
     let p2p = crate::p2p_membership_runtime::MembershipRuntime::start(&state).await?;
     #[cfg(offload_one_shot)]
-    let (p2p, mut offload) =
-        crate::offload_runtime::OffloadRuntime::start_with_membership(&state).await?;
+    let (p2p, mut offload) = start_offload_and_membership(&state).await?;
     #[cfg(offload_one_shot)]
     let preserve_catalog = offload.is_some();
     #[cfg(not(offload_one_shot))]

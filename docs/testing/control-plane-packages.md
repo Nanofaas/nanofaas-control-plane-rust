@@ -220,6 +220,14 @@ la destinazione ordinaria. Forecasting costruisce il router Oracle usando il
 proprio store. Runtime-config invia a forecasting il valore di selezione
 validato tramite l'API del modulo.
 
+Tutti e tre i provider espongono la lettura delle repliche tramite il
+contratto di osservazione. Il core conserva i controlli sulla generazione
+previsti per ciascun backend. Per containerd il catalogo ricontrolla il commit
+e il provider conferma che le identità osservate siano ancora quelle ammesse. Il server avvia P2P e offload. Offload
+riceve soltanto il client applicativo e le viste dei peer, mentre il server
+chiude P2P se l'avvio di offload fallisce. La prova di avvio parziale verifica
+che la porta P2P sia di nuovo disponibile.
+
 ### Lavoro residuo
 
 Restano i collegamenti espliciti di avvio e integrazione elencati dal

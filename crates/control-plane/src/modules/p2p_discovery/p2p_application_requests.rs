@@ -26,6 +26,19 @@ pub(crate) struct ApplicationClient {
     selection: Option<PeerSelection>,
 }
 
+#[cfg(offload_one_shot)]
+impl crate::p2p_api::ApplicationRequests for ApplicationClient {
+    async fn request(
+        &self,
+        peer: &str,
+        topic: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> io::Result<Vec<u8>> {
+        ApplicationClient::request(self, peer, topic, payload, timeout).await
+    }
+}
+
 impl ApplicationClient {
     #[cfg(any(test, offload_one_shot, feature = "p2p-discovery"))]
     pub(crate) fn with_selection(mut self, selection: PeerSelection) -> Self {

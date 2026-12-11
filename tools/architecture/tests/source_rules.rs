@@ -414,6 +414,10 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
                 "src/modules/offload/ingress.rs",
                 "src/modules/p2p_discovery/membership.rs",
             ),
+            (
+                "src/modules/offload/offload_runtime.rs",
+                "src/modules/p2p_discovery/p2p_membership_runtime.rs",
+            ),
             ("src/api.rs", "src/modules/offload/offload_http.rs"),
             ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
             ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),

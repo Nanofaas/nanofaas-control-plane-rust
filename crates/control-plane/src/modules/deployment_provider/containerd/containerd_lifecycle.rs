@@ -23,7 +23,8 @@ use crate::container_one_shot::{OneShotLease, OneShotReplica};
 use crate::container_ports::{FUNCTION_PORT, host_url};
 use crate::container_readiness::ReadinessProbe;
 use crate::deployment_result::{
-    CONTAINERD_ATTEMPT_RECORD_KEY, RecoveredJournal, RecoveryAction, ReplicaStatus,
+    CONTAINERD_ATTEMPT_RECORD_KEY, JournaledReplicaTarget, LifecycleOperationFailed,
+    RecoveredJournal, RecoveryAction, ReplicaStatus,
 };
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
@@ -367,6 +368,29 @@ pub(crate) struct ContainerdDriver<'a> {
     pub(crate) admission: Option<&'a Arc<ContainerdAdmission>>,
 }
 
+pub(crate) struct ObservedReplicaStatus {
+    status: ReplicaStatus,
+    tracked: Vec<String>,
+}
+
+impl crate::deployment_result::ReplicaObserver for ContainerdDriver<'_> {
+    type Target<'a> = JournaledReplicaTarget<'a>;
+    type Snapshot = ObservedReplicaStatus;
+
+    async fn observe_replicas(
+        &self,
+        target: Self::Target<'_>,
+    ) -> Result<Self::Snapshot, LifecycleOperationFailed> {
+        let admission = self.admission.ok_or(LifecycleOperationFailed)?;
+        let tracked = admission.tracked_attempts(target.function);
+        let status =
+            observe_tracked_replicas(self.config, target.objects, &tracked, target.max_bytes)
+                .await
+                .map_err(|_| LifecycleOperationFailed)?;
+        Ok(ObservedReplicaStatus { status, tracked })
+    }
+}
+
 impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
     type Prepared = PreparedDeployment;
     type Ready = ReadyMembership;
@@ -515,6 +539,15 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
             membership,
             changed,
         })
+    }
+
+    fn confirm_replica_status(
+        &self,
+        function: &str,
+        observed: Self::Snapshot,
+    ) -> Option<ReplicaStatus> {
+        let admission = self.admission?;
+        (admission.tracked_attempts(function) == observed.tracked).then_some(observed.status)
     }
 
     async fn scale<F, E>(
@@ -2032,7 +2065,7 @@ pub(crate) async fn recover_single_member(
 
 /// Count healthy, exact tracked attempts without extending startup readiness
 /// waits to a management read. Reserved but unpublished attempts are excluded.
-pub(crate) async fn observe_tracked_replicas(
+async fn observe_tracked_replicas(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     tracked: &[String],

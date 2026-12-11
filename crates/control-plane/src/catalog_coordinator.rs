@@ -84,14 +84,20 @@ use tokio::time::Instant;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdConfig, ContainerdDriver, LifecycleError, cleanup_catalog_removal,
-    empty_desired_objects, observe_tracked_replicas, supports_ordinary_dispatch,
+    empty_desired_objects, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{PreparedAttempt, prepare};
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix),
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+use crate::deployment_result::ReplicaObserver;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::{
-    CONTAINERD_BACKEND_ID, JournalPreparationFailure, JournaledLifecycle, JournaledScale,
-    JournaledScaleFailure, PreparedJournal,
+    CONTAINERD_BACKEND_ID, JournalPreparationFailure, JournaledLifecycle, JournaledReplicaTarget,
+    JournaledScale, JournaledScaleFailure, PreparedJournal,
 };
 #[cfg(any(
     test,
@@ -789,15 +795,18 @@ impl CatalogCoordinator {
             }
             record.entry.deployment_metadata.clone()
         };
-        let tracked = admission.tracked_attempts(name);
-        let status = observe_tracked_replicas(
+        let provider = ContainerdDriver {
             config,
-            &observed_target.deployment_objects,
-            &tracked,
-            self.limits.max_bytes,
-        )
-        .await
-        .map_err(|_| MutationError::Provider)?;
+            admission: Some(admission),
+        };
+        let observed = provider
+            .observe_replicas(JournaledReplicaTarget {
+                function: name,
+                objects: &observed_target.deployment_objects,
+                max_bytes: self.limits.max_bytes,
+            })
+            .await
+            .map_err(|_| MutationError::Provider)?;
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
@@ -806,9 +815,12 @@ impl CatalogCoordinator {
             let record = registry.replica_target(name)?;
             record.generation == generation && record.entry.deployment_metadata == observed_target
         };
-        if !unchanged || admission.tracked_attempts(name) != tracked {
+        if !unchanged {
             return Err(MutationError::Provider);
         }
+        let status = provider
+            .confirm_replica_status(name, observed)
+            .ok_or(MutationError::Provider)?;
         Ok((status.desired_replicas, status.ready_replicas))
     }
 
@@ -1626,9 +1638,9 @@ impl CatalogCoordinator {
             return Err(MutationError::Provider);
         }
         provider
-            .replica_status(name, replicas)
+            .observe_replicas((name, replicas))
             .await
-            .ok_or(MutationError::Provider)
+            .map_err(|_| MutationError::Provider)
     }
 
     #[cfg(any(offload_one_shot, all(test, unix)))]

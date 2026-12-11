@@ -334,6 +334,22 @@ impl crate::deployment_result::ImageInventorySource for KubernetesProvider {
     }
 }
 
+impl crate::deployment_result::ReplicaObserver for KubernetesProvider {
+    type Target<'a> = &'a str;
+    type Snapshot = ReplicaStatus;
+
+    async fn observe_replicas(
+        &self,
+        target: Self::Target<'_>,
+    ) -> Result<Self::Snapshot, crate::deployment_result::LifecycleOperationFailed> {
+        use crate::deployment_result::LifecycleOperationFailed;
+
+        self.replica_status(target)
+            .await
+            .map_err(|_| LifecycleOperationFailed)
+    }
+}
+
 impl crate::deployment_result::ReplicaAdmission for KubernetesProvider {
     type Lease = ManagedReplicaLease;
 

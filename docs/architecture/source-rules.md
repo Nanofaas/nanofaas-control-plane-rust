@@ -1,4 +1,4 @@
-# Source-boundary rules (version 21)
+# Source-boundary rules (version 22)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -50,6 +50,13 @@ the offload HTTP implementation is forbidden. Forecasting supplies the
 Oracle router from its own store and exposes the validated selection value to
 runtime configuration. Fixtures reject direct imports of the concurrency
 formulas by capacity and of the offload HTTP implementation by the router.
+
+Version 22 uses the provider replica observation contract for Kubernetes,
+Docker and containerd. The catalog checks generation and commit state before
+accepting a containerd observation, and the provider rechecks the exact
+tracked membership. The server composes P2P and offload. Offload uses the
+P2P application transport and endpoint views from `p2p_api`. The nested
+fixture forbids offload from importing the membership runtime directly.
 
 ## Scope
 

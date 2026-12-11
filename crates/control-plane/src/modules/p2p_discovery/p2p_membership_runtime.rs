@@ -358,30 +358,6 @@ impl MembershipRuntime {
         self.remote_information.endpoints()
     }
 
-    #[cfg(offload_one_shot)]
-    pub(crate) fn local_endpoint(&self) -> Option<Arc<Endpoint>> {
-        self.active_endpoint_reader()()
-    }
-
-    /// Read the membership owner's current application session without I/O.
-    /// The same publication serves the endpoint wire responder.
-    #[cfg(offload_one_shot)]
-    pub(crate) fn active_endpoint_reader(
-        &self,
-    ) -> impl Fn() -> Option<Arc<Endpoint>> + Clone + Send + Sync + use<> {
-        let session = self.application_session.clone();
-        move || {
-            let session = session.as_ref()?;
-            session.has_changed().ok()?;
-            session.borrow().clone()
-        }
-    }
-
-    #[cfg(offload_one_shot)]
-    pub(crate) fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
-        self.remote_information.endpoint_reader()
-    }
-
     #[cfg(any(test, offload_one_shot))]
     pub(crate) fn application_client(&self) -> crate::p2p_application_requests::ApplicationClient {
         self.service
@@ -414,6 +390,32 @@ impl MembershipRuntime {
             .and(closed)
             .and(remote)
             .and(persisted)
+    }
+}
+
+#[cfg(offload_one_shot)]
+impl crate::p2p_api::ApplicationPeers for MembershipRuntime {
+    type Requests = crate::p2p_application_requests::ApplicationClient;
+
+    /// Read the membership owner's current application session without I/O.
+    /// The same publication serves the endpoint wire responder.
+    fn active_endpoint_reader(
+        &self,
+    ) -> impl Fn() -> Option<Arc<Endpoint>> + Clone + Send + Sync + 'static {
+        let session = self.application_session.clone();
+        move || {
+            let session = session.as_ref()?;
+            session.has_changed().ok()?;
+            session.borrow().clone()
+        }
+    }
+
+    fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + Send + Sync + 'static {
+        self.remote_information.endpoint_reader()
+    }
+
+    fn application_client(&self) -> Self::Requests {
+        MembershipRuntime::application_client(self)
     }
 }
 

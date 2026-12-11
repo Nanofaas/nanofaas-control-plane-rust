@@ -368,8 +368,7 @@ fn existing_module_wiring(source: &str, target: &str) -> bool {
             | (Some("api.rs"), Some("modules/offload/offload_profile_http.rs"))
             | (Some("state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
             | (Some("server.rs"), Some("modules/offload/offload_runtime.rs"))
-            | (Some("server.rs" | "modules/offload/offload_runtime.rs"),
-               Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
+            | (Some("server.rs"), Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
             | (Some("startup_input.rs"), Some("modules/p2p_discovery/p2p_endpoint.rs" | "modules/p2p_discovery/p2p_settings.rs"))
             | (Some("state.rs"), Some("modules/p2p_discovery/p2p_messaging.rs"))
             // Inline integration fixtures exercise the backing stores.
@@ -377,7 +376,6 @@ fn existing_module_wiring(source: &str, target: &str) -> bool {
             | (Some("modules/offload/offload_epoch_input.rs"), Some(
                 "modules/forecasting/forecasting.rs" | "modules/forecasting/forecast_oracle.rs"
             ))
-            | (Some("modules/offload/offload_runtime.rs"), Some("modules/p2p_discovery/p2p_state_file.rs"))
             | (Some("modules/offload/offload_scheduled_service.rs"), Some("modules/p2p_discovery/p2p_membership_service.rs"))
     )
 }

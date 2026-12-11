@@ -20,6 +20,33 @@ pub(crate) type SubscriptionFuture =
 
 pub(crate) type PeerSelection = Arc<dyn Fn(&Arc<Member>) -> bool + Send + Sync>;
 
+/// Application traffic and detached views of the current membership.
+/// The application never owns the listener or changes the live peer table.
+#[cfg(offload_one_shot)]
+pub(crate) trait ApplicationPeers {
+    type Requests: ApplicationRequests;
+
+    fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + Send + Sync + 'static;
+
+    fn active_endpoint_reader(
+        &self,
+    ) -> impl Fn() -> Option<Arc<Endpoint>> + Clone + Send + Sync + 'static;
+
+    fn application_client(&self) -> Self::Requests;
+}
+
+/// Bounded request traffic selected by the membership owner.
+#[cfg(offload_one_shot)]
+pub(crate) trait ApplicationRequests: Clone + Send + Sync + 'static {
+    fn request(
+        &self,
+        peer: &str,
+        topic: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> impl Future<Output = std::io::Result<Vec<u8>>> + Send;
+}
+
 type ApplicationResponse = Arc<dyn Fn(&Arc<Member>) -> Option<Vec<u8>> + Send + Sync>;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]

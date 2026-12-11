@@ -13,6 +13,12 @@ use crate::containerd_lifecycle::{
 #[cfg(test)]
 use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
 use crate::delivery_body_cache::{DeliveryBodyCache, DeliveryBodyKey};
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::deployment_result::ReplicaObserver;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::deployment_result::{
     CONTAINERD_BACKEND_ID, JournaledLifecycle, RecoveredJournal, RecoveryAction,
@@ -1099,7 +1105,7 @@ impl AppState {
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
             let status = provider
-                .replica_status(name)
+                .observe_replicas(name)
                 .await
                 .map_err(|_| MutationError::Provider)?;
             return self.with_registry(|registry| {
@@ -1229,9 +1235,9 @@ impl AppState {
         };
         let (desired, one_shot) = current()?;
         let status = provider
-            .replica_status(&target.function, desired)
+            .observe_replicas((target.function.as_str(), desired))
             .await
-            .ok_or(MutationError::Provider)?;
+            .map_err(|_| MutationError::Provider)?;
         if one_shot && current()? != (desired, one_shot) {
             return Err(MutationError::Provider);
         }

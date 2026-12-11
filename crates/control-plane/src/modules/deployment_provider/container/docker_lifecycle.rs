@@ -102,6 +102,22 @@ impl crate::deployment_result::ImageInventorySource for DockerLifecycle {
     }
 }
 
+impl crate::deployment_result::ReplicaObserver for DockerLifecycle {
+    type Target<'a> = (&'a str, i32);
+    type Snapshot = ReplicaStatus;
+
+    async fn observe_replicas(
+        &self,
+        target: Self::Target<'_>,
+    ) -> Result<Self::Snapshot, crate::deployment_result::LifecycleOperationFailed> {
+        use crate::deployment_result::LifecycleOperationFailed;
+
+        self.replica_status(target.0, target.1)
+            .await
+            .ok_or(LifecycleOperationFailed)
+    }
+}
+
 impl crate::deployment_result::ReplicaAdmission for DockerLifecycle {
     type Lease = DockerLease;
 
