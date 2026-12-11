@@ -99,6 +99,13 @@ La suite build-metadata e i 19 test OpenAPI mirati sono passati con
   con P2P, forecasting WASM e offload ha passato 1.704 test con 16 ignorati.
   Il filtro containerd ha passato 59 test con 2 integrazioni ignorate.
   Queste prove usano le fixture dei provider e non richiedono daemon reali.
+- Ripetuti i due profili Linux dopo l'estrazione delle viste core e lo spostamento
+  di autoscaler e runtime-config. Lo snapshot `2481cd7` conferma 1.704 test
+  Docker e 59 containerd, con gli stessi test ignorati.
+- Sulla revisione Java `2ecd0e8ae`, `assembleRecipe -Precipe=recipes/local-demo.yaml`
+  ha creato le immagini locali del control plane e delle funzioni word-stats
+  Java Lite e Python. La conversione e la validazione Rust selezionano
+  `async-queue,container-deployment-provider`.
 - Con la coda sincrona o asincrona selezionata da sola hanno superato 52 casi
   i target delle code e del controller di concorrenza. I test P2P sono stati
   ripetuti dopo l'introduzione delle viste di catalogo e capacità nell'API del core.
