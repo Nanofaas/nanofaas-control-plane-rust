@@ -1,6 +1,10 @@
 import it.unimib.datai.nanofaas.common.runtime.HandlerResponse;
 import it.unimib.datai.nanofaas.sdk.lite.FunctionContext;
 import it.unimib.datai.nanofaas.sdk.lite.NanofaasRuntime;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Map;
 
 public final class JavaLiteSdkFunction {
@@ -9,6 +13,14 @@ public final class JavaLiteSdkFunction {
                 .port(Integer.parseInt(System.getenv("PORT")))
                 .functionName("sdk-probe")
                 .handler(request -> {
+                    var starts = System.getenv("SDK_PROBE_HANDLER_STARTS");
+                    if (starts != null) {
+                        try {
+                            Files.writeString(Path.of(starts), "+", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                        } catch (java.io.IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    }
                     var input = (Map<?, ?>) request.input();
                     var status = ((Number) input.get("status")).intValue();
                     if (status == 201) {
