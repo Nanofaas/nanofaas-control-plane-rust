@@ -286,9 +286,6 @@ fn print_usage() {
             "  --nanofaas.container-local.namespace NAME          Ownership namespace (NANOFAAS_CONTAINERLOCAL_NAMESPACE)."
         );
         println!(
-            "  --nanofaas.container-local.callback-url URL        Runtime callback address (NANOFAAS_CONTAINERLOCAL_CALLBACKURL)."
-        );
-        println!(
             "  --nanofaas.container-local.cpuset CPUS             CPU affinity (NANOFAAS_CONTAINERLOCAL_CPUSET)."
         );
         println!(
