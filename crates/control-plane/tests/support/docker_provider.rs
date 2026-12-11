@@ -109,7 +109,7 @@ async fn ordinary_admission_rotates_and_uses_the_capped_global_limit() {
         let provider = provider_for(&fake, &runtime, false).await;
         let mut spec = provider_spec();
         spec.concurrency = Some(concurrency);
-        provider.provision(&spec, 2, None).await.unwrap();
+        provider.provision(&spec, 2).await.unwrap();
 
         let leases: Vec<_> = (0..4)
             .map(|_| provider.acquire_ordinary().expect("ordinary admission"))
@@ -175,14 +175,14 @@ async fn scale_and_rollout_apply_capacity_with_the_function_timeout() {
         assert!(provider.acquire_ordinary().is_none());
     };
 
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
     assert_admission(1, 1);
-    provider.scale_up(&spec, 3, None).await.unwrap();
+    provider.scale_up(&spec, 3).await.unwrap();
     assert_admission(3, 3);
 
     spec.timeout_ms = Some(5000);
     spec.concurrency = Some(2);
-    provider.update_spec(&spec, 3, true, None).await.unwrap();
+    provider.update_spec(&spec, 3, true).await.unwrap();
     assert_admission(3, 6);
 
     let requests = fake.requests();
@@ -227,7 +227,7 @@ async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
     let provider = provider_for(&fake, &runtime, false).await;
     let mut spec = provider_spec();
     spec.concurrency = Some(1);
-    let first = provider.provision(&spec, 1, None).await.unwrap();
+    let first = provider.provision(&spec, 1).await.unwrap();
     let mut old = provider.acquire_ordinary().unwrap();
     let pool = HttpPool::new(PoolConfig {
         max_connections: 1,
@@ -239,7 +239,7 @@ async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
         .acquire(&format!("http://{}/invoke", runtime.addr))
         .await
         .unwrap();
-    let middle = provider.reconcile(&spec, 1, None).await.unwrap();
+    let middle = provider.reconcile(&spec, 1).await.unwrap();
     assert_ne!(first.deployment_objects, middle.deployment_objects);
 
     let request = Request::post(transport.path_and_query())
@@ -262,7 +262,7 @@ async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
     ));
     drop(transport);
     let mut preceding_replacement = provider.acquire_ordinary().unwrap();
-    let renewed = provider.reconcile(&spec, 1, None).await.unwrap();
+    let renewed = provider.reconcile(&spec, 1).await.unwrap();
     assert_ne!(middle.deployment_objects, renewed.deployment_objects);
     assert!(!preceding_replacement.mark_dispatched());
 
@@ -300,12 +300,12 @@ async fn ordinary_delete_uses_the_committed_timeout_after_failed_recovery() {
     let provider = provider_for(&fake, &runtime, false).await;
     let mut spec = provider_spec();
     spec.timeout_ms = Some(80);
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
     let mut active = provider.acquire_ordinary().unwrap();
     assert!(active.mark_dispatched());
 
     spec.timeout_ms = Some(1);
-    assert!(provider.reconcile(&spec, 1, None).await.is_err());
+    assert!(provider.reconcile(&spec, 1).await.is_err());
     let started = Instant::now();
     timeout(Duration::from_secs(1), provider.deprovision())
         .await
@@ -342,7 +342,7 @@ async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 2));
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
     let provider = provider_for(&fake, &runtime, true).await;
-    provider.provision(&provider_spec(), 2, None).await.unwrap();
+    provider.provision(&provider_spec(), 2).await.unwrap();
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
     assert_eq!(lease.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
     assert!(provider.acquire_one_shot("exec", 2).is_none());
@@ -443,7 +443,7 @@ async fn background_observer_frees_a_slot_only_after_a_matching_receipt() {
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         !runtime
@@ -517,7 +517,7 @@ async fn lagging_release_receipts_follow_the_configured_observer_interval() {
     provider.readiness_poll = interval;
     let provider = Arc::new(provider);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
 
     for active_probes in [1, 3] {
         let execution = format!("lagged-{active_probes}");
@@ -587,7 +587,7 @@ async fn immediate_release_proof_does_not_strand_the_next_acquisition() {
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
 
     for iteration in 0..64 {
         let execution = format!("current-{iteration}");
@@ -636,7 +636,7 @@ async fn release_admission_wait_is_bounded_and_fenced_by_a_new_pause() {
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
 
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
@@ -723,7 +723,7 @@ async fn a_send_that_races_observer_start_is_not_missed() {
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
     assert!(lease.mark_dispatched());
@@ -756,7 +756,7 @@ async fn one_observer_releases_two_simultaneous_sent_replicas_independently() {
     }
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 2, None).await.unwrap();
+    provider.provision(&provider_spec(), 2).await.unwrap();
     runtime.set_method_reply(
         "GET",
         "/runtime/executions/one",
@@ -812,7 +812,7 @@ async fn canceled_http_keeps_the_sent_slot_until_the_observer_sees_release() {
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
     runtime.push("POST", "/invoke", Reply::Hold);
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
@@ -874,7 +874,7 @@ async fn shutdown_aborts_a_blocked_receipt_probe_and_joins_the_observer() {
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     provider.start_release_observer();
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     runtime.set_method_reply("GET", EXECUTION_PATH, Reply::Hold);
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
     assert!(lease.mark_dispatched());
@@ -918,7 +918,7 @@ async fn cancelled_and_timed_out_deletes_keep_the_slot_until_a_later_drain() {
     runtime.push("GET", EXECUTION_PATH, Reply::Hold);
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
     let provider = provider_for(&fake, &runtime, true).await;
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
     assert!(lease.mark_dispatched());
     drop(lease);
@@ -977,9 +977,9 @@ async fn reconcile_reuses_the_slot_for_the_same_engine_id_and_incarnation() {
     runtime.push("GET", EXECUTION_PATH, receipt("RELEASED", 1));
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
 
-    let (reconciled, ()) = tokio::join!(provider.reconcile(&spec, 1, None), async {
+    let (reconciled, ()) = tokio::join!(provider.reconcile(&spec, 1), async {
         timeout(Duration::from_secs(1), async {
             while runtime
                 .requests()
@@ -1031,7 +1031,7 @@ async fn reconciled_replacement_ignores_a_late_receipt_from_the_old_slot() {
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = Arc::new(provider_for(&fake, &runtime, true).await);
     let spec = provider_spec();
-    let original = provider.provision(&spec, 1, None).await.unwrap();
+    let original = provider.provision(&spec, 1).await.unwrap();
     let mut old = provider.acquire_one_shot("old-work", 1).unwrap();
     let endpoint = old.endpoint_url().to_owned();
     assert!(old.mark_dispatched());
@@ -1081,13 +1081,13 @@ async fn reconciled_replacement_ignores_a_late_receipt_from_the_old_slot() {
         0
     );
     assert!(matches!(
-        provider.reconcile(&spec, 1, None).await,
+        provider.reconcile(&spec, 1).await,
         Err(DockerProviderError::AdoptionProofMissing(_))
     ));
     assert!(provider.acquire_one_shot("too-early", 1).is_none());
     assert_eq!(
         provider
-            .provision(&spec, 1, None)
+            .provision(&spec, 1)
             .await
             .unwrap()
             .deployment_objects,
@@ -1096,7 +1096,7 @@ async fn reconciled_replacement_ignores_a_late_receipt_from_the_old_slot() {
 
     status["activeHandlers"] = json!(0);
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, status));
-    let reconciled = provider.reconcile(&spec, 1, None).await.unwrap();
+    let reconciled = provider.reconcile(&spec, 1).await.unwrap();
     assert_ne!(
         original.deployment_objects["invocationTargetInstance"],
         reconciled.deployment_objects["invocationTargetInstance"]
@@ -1148,7 +1148,7 @@ async fn status_during_admission_pause_preserves_the_retained_replica() {
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = provider_for(&fake, &runtime, true).await;
-    provider.provision(&provider_spec(), 1, None).await.unwrap();
+    provider.provision(&provider_spec(), 1).await.unwrap();
 
     let requests_before_pause = runtime.requests().len();
     let pause = provider
@@ -1251,7 +1251,7 @@ async fn retained_admission_requires_the_current_provider_pause_and_keeps_occupi
             runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
             runtime.push("GET", "/runtime/status", Reply::Json(200, idle_status()));
         }
-        pool.provision(&provider_spec(), 2, None).await.unwrap();
+        pool.provision(&provider_spec(), 2).await.unwrap();
     }
     let engine_requests = fake.requests().len();
 
@@ -1361,7 +1361,7 @@ async fn named_network_provision_publishes_after_the_whole_batch() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let result = provider
-        .provision(&provider_spec(), 2, None)
+        .provision(&provider_spec(), 2)
         .await
         .expect("provision");
     assert_eq!(result.endpoint_url, None);
@@ -1432,8 +1432,8 @@ async fn runtime_constraints_are_kept_when_the_provider_grows() {
         .await
         .with_runtime_constraints(Some("0-1".to_owned()), true);
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
-    provider.scale_up(&spec, 2, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
+    provider.scale_up(&spec, 2).await.unwrap();
 
     let requests = fake.requests();
     let creates: Vec<_> = requests
@@ -1467,7 +1467,7 @@ async fn provision_is_idempotent_after_publication() {
 
     let first = tokio::time::timeout(
         Duration::from_secs(2),
-        provider.provision(&provider_spec(), 1, None),
+        provider.provision(&provider_spec(), 1),
     )
     .await
     .expect("idempotent provision must not self-lock")
@@ -1475,7 +1475,7 @@ async fn provision_is_idempotent_after_publication() {
     let before = fake.requests().len();
     let second = tokio::time::timeout(
         Duration::from_secs(2),
-        provider.provision(&provider_spec(), 1, None),
+        provider.provision(&provider_spec(), 1),
     )
     .await
     .expect("idempotent provision must not self-lock")
@@ -1496,7 +1496,7 @@ async fn zero_desired_provision_does_not_pull_or_create() {
 
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        provider.provision(&provider_spec(), 0, None),
+        provider.provision(&provider_spec(), 0),
     )
     .await
     .expect("zero provision must not self-lock")
@@ -1515,7 +1515,7 @@ async fn function_metadata_mismatch_is_rejected_before_io() {
     spec.name = Some("other".to_owned());
 
     let error = provider
-        .provision(&spec, 1, None)
+        .provision(&spec, 1)
         .await
         .expect_err("name mismatch");
     assert!(matches!(error, DockerProviderError::InvalidSpec(_)));
@@ -1540,7 +1540,7 @@ async fn conflict_rolls_back_only_created_ids() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .provision(&provider_spec(), 2, None)
+        .provision(&provider_spec(), 2)
         .await
         .expect_err("conflict");
     assert!(matches!(
@@ -1571,7 +1571,7 @@ async fn failed_start_rolls_back_the_acknowledged_id() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .provision(&provider_spec(), 1, None)
+        .provision(&provider_spec(), 1)
         .await
         .expect_err("start failure");
     assert!(matches!(
@@ -1602,7 +1602,7 @@ async fn failed_rollback_retains_non_routable_residual_ids() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .provision(&provider_spec(), 1, None)
+        .provision(&provider_spec(), 1)
         .await
         .expect_err("start failure");
     assert!(matches!(
@@ -1619,12 +1619,12 @@ async fn failed_rollback_retains_non_routable_residual_ids() {
     );
     let before = fake.requests().len();
     let next = provider
-        .provision(&provider_spec(), 1, None)
+        .provision(&provider_spec(), 1)
         .await
         .expect_err("pending removal refuses provision");
     assert!(matches!(next, DockerProviderError::InvalidSpec(_)));
     let reconcile = provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect_err("pending removal refuses reconcile before I/O");
     assert!(matches!(reconcile, DockerProviderError::InvalidSpec(_)));
@@ -1682,7 +1682,7 @@ async fn failed_middle_removal_keeps_only_the_surviving_id_for_retry() {
     let runtime = Fixture::start().await;
     runtime.set_method_reply("GET", "/health", Reply::Status(200));
     let provider = provider_for(&fake, &runtime, false).await;
-    provider.provision(&provider_spec(), 3, None).await.unwrap();
+    provider.provision(&provider_spec(), 3).await.unwrap();
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
 
     let DockerProviderError::Cleanup(failures) = provider.deprovision().await.unwrap_err() else {
@@ -1695,10 +1695,7 @@ async fn failed_middle_removal_keeps_only_the_surviving_id_for_retry() {
     assert!(provider.acquire_ordinary().is_none());
 
     let before_retry = fake.requests().len();
-    let reconcile = provider
-        .reconcile(&provider_spec(), 3, None)
-        .await
-        .unwrap_err();
+    let reconcile = provider.reconcile(&provider_spec(), 3).await.unwrap_err();
     assert!(matches!(
         reconcile,
         DockerProviderError::InvalidSpec(message) if message.contains("removal is pending")
@@ -1754,7 +1751,7 @@ async fn retry_delete_preserves_distinct_ids_for_the_same_replica_index() {
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
 
     let error = provider.deprovision().await.unwrap_err();
     assert!(matches!(error, DockerProviderError::Cleanup(failures) if failures.len() == 2));
@@ -1779,7 +1776,7 @@ async fn retry_delete_preserves_distinct_ids_for_the_same_replica_index() {
     );
 
     provider.deprovision().await.unwrap();
-    provider.provision(&spec, 0, None).await.unwrap();
+    provider.provision(&spec, 0).await.unwrap();
     runtime.shutdown().await;
 }
 
@@ -1803,7 +1800,7 @@ async fn failed_second_readiness_does_not_publish_the_batch() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .provision(&provider_spec(), 2, None)
+        .provision(&provider_spec(), 2)
         .await
         .expect_err("second readiness fails");
     assert!(
@@ -1849,7 +1846,7 @@ async fn newly_started_one_shot_requires_idle_proof_before_ready() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .provision(&provider_spec(), 1, None)
+        .provision(&provider_spec(), 1)
         .await
         .expect_err("busy runtime is not ready");
     assert!(matches!(
@@ -1887,7 +1884,7 @@ async fn reconcile_adopts_with_idle_proof_and_creates_missing_replica() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let result = provider
-        .reconcile(&provider_spec(), 2, None)
+        .reconcile(&provider_spec(), 2)
         .await
         .expect("reconcile");
     assert_eq!(result.endpoint_url, None);
@@ -1937,7 +1934,7 @@ async fn reconciliation_fills_a_gap_without_replacing_the_higher_replica() {
         runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     }
     let provider = provider_for(&fake, &runtime, false).await;
-    provider.reconcile(&provider_spec(), 3, None).await.unwrap();
+    provider.reconcile(&provider_spec(), 3).await.unwrap();
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
 
     let requests = fake.requests();
@@ -1983,7 +1980,7 @@ async fn reconciliation_replaces_stopped_and_missing_replicas_only() {
     let mut spec = provider_spec();
     spec.concurrency = Some(3);
 
-    provider.reconcile(&spec, 3, None).await.unwrap();
+    provider.reconcile(&spec, 3).await.unwrap();
     let requests = fake.requests();
     let mutations: Vec<_> = requests
         .iter()
@@ -2042,10 +2039,7 @@ async fn reconciliation_rolls_back_only_new_replicas_after_readiness_failure() {
     runtime.set_method_reply("GET", "/health", Reply::Status(503));
     let provider = provider_for(&fake, &runtime, false).await;
 
-    let error = provider
-        .reconcile(&provider_spec(), 3, None)
-        .await
-        .unwrap_err();
+    let error = provider.reconcile(&provider_spec(), 3).await.unwrap_err();
     assert!(matches!(
         error,
         DockerProviderError::ReadinessFailed(name) if name == "nanofaas-echo-r3"
@@ -2088,10 +2082,7 @@ async fn reconciliation_rejects_duplicate_replica_indexes_before_mutation() {
     let runtime = Fixture::start().await;
     let provider = provider_for(&fake, &runtime, false).await;
 
-    let error = provider
-        .reconcile(&provider_spec(), 2, None)
-        .await
-        .unwrap_err();
+    let error = provider.reconcile(&provider_spec(), 2).await.unwrap_err();
     assert!(matches!(
         error,
         DockerProviderError::InvalidSpec(message) if message.contains("duplicate replica index")
@@ -2130,11 +2121,11 @@ async fn successful_empty_discovery_replaces_stale_state() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     provider
-        .provision(&provider_spec(), 1, None)
+        .provision(&provider_spec(), 1)
         .await
         .expect("initial provision");
     provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect("reconcile replaces stale observation");
     let creates: Vec<_> = fake
@@ -2164,7 +2155,7 @@ async fn reconcile_discovery_failure_does_not_mutate() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect_err("discovery failure");
     assert!(matches!(
@@ -2192,7 +2183,7 @@ async fn reconcile_one_shot_proof_missing_does_not_mutate() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect_err("busy runtime cannot be adopted");
     assert!(matches!(
@@ -2236,7 +2227,7 @@ async fn incomplete_multi_replica_reconciliation_keeps_admission_paused() {
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    let original = provider.provision(&spec, 2, None).await.unwrap();
+    let original = provider.provision(&spec, 2).await.unwrap();
     let previous_pause = provider.pause_admission().unwrap();
     let initial_requests = fake.requests().len();
 
@@ -2253,14 +2244,14 @@ async fn incomplete_multi_replica_reconciliation_keeps_admission_paused() {
             );
         }
         runtime.push("GET", "/runtime/status", Reply::Status(503));
-        let error = provider.reconcile(&spec, 2, None).await.unwrap_err();
+        let error = provider.reconcile(&spec, 2).await.unwrap_err();
         assert!(matches!(
             error,
             DockerProviderError::AdoptionProofMissing(name) if name == format!("nanofaas-echo-r{failed_replica}")
         ));
         assert_eq!(
             provider
-                .provision(&spec, 2, None)
+                .provision(&spec, 2)
                 .await
                 .unwrap()
                 .deployment_objects,
@@ -2277,7 +2268,7 @@ async fn incomplete_multi_replica_reconciliation_keeps_admission_paused() {
 
     runtime.push("GET", "/runtime/status", Reply::Json(200, first_proof));
     runtime.push("GET", "/runtime/status", Reply::Json(200, second_proof));
-    let recovered = provider.reconcile(&spec, 2, None).await.unwrap();
+    let recovered = provider.reconcile(&spec, 2).await.unwrap();
     assert_ne!(
         recovered.deployment_objects["invocationTargetInstance"],
         original.deployment_objects["invocationTargetInstance"]
@@ -2327,17 +2318,17 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    let original = provider.provision(&spec, 1, None).await.unwrap();
+    let original = provider.provision(&spec, 1).await.unwrap();
     let pause = provider.pause_admission().unwrap();
 
     runtime.set_method_reply("GET", "/runtime/status", Reply::Status(503));
     assert!(matches!(
-        provider.reconcile(&spec, 1, None).await,
+        provider.reconcile(&spec, 1).await,
         Err(DockerProviderError::AdoptionProofMissing(name)) if name == "nanofaas-echo-r1"
     ));
     assert_eq!(
         provider
-            .provision(&spec, 1, None)
+            .provision(&spec, 1)
             .await
             .unwrap()
             .deployment_objects,
@@ -2355,7 +2346,7 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
     assert_eq!(fake.requests().len(), 5);
 
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, idle_status()));
-    let recovered = provider.reconcile(&spec, 1, None).await.unwrap();
+    let recovered = provider.reconcile(&spec, 1).await.unwrap();
     assert_ne!(
         recovered.deployment_objects["invocationTargetInstance"],
         original.deployment_objects["invocationTargetInstance"]
@@ -2372,7 +2363,7 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
         let mut status = idle_status();
         status["incarnation"] = json!(incarnation);
         runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, status));
-        let replacement = provider.reconcile(&spec, 1, None).await.unwrap();
+        let replacement = provider.reconcile(&spec, 1).await.unwrap();
         assert_ne!(
             replacement.deployment_objects["invocationTargetInstance"],
             previous.deployment_objects["invocationTargetInstance"]
@@ -2417,7 +2408,7 @@ async fn old_pause_cannot_reopen_the_same_replica_after_empty_membership() {
     runtime.set_method_reply("GET", "/runtime/status", Reply::Json(200, idle_status()));
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
     let endpoint = provider
         .acquire_one_shot("initial", 1)
         .unwrap()
@@ -2425,7 +2416,7 @@ async fn old_pause_cannot_reopen_the_same_replica_after_empty_membership() {
     let pause = provider.pause_admission().unwrap();
 
     for desired in [0, 1] {
-        provider.reconcile(&spec, desired, None).await.unwrap();
+        provider.reconcile(&spec, desired).await.unwrap();
         assert_eq!(provider.replica_status(desired).ready_replicas, desired);
         assert!(!provider.resume_admission(&pause, ResumeAdmission::RequireIdle, None));
         assert!(provider.acquire_one_shot("old-token", 1).is_none());
@@ -2460,7 +2451,7 @@ async fn stopped_one_shot_discovery_is_rejected_before_mutation() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     let error = provider
-        .reconcile(&provider_spec(), 2, None)
+        .reconcile(&provider_spec(), 2)
         .await
         .expect_err("stopped one-shot discovery is rejected");
     assert!(matches!(error, DockerProviderError::InvalidSpec(_)));
@@ -2489,7 +2480,7 @@ async fn ordinary_reconcile_uses_health_not_idle_proof() {
     let provider = provider_for(&fake, &runtime, false).await;
 
     provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect("ordinary health adoption");
     assert_eq!(
@@ -2524,7 +2515,7 @@ async fn reconcile_removes_excess_running_replicas_highest_first() {
     let provider = provider_for(&fake, &runtime, true).await;
 
     provider
-        .reconcile(&provider_spec(), 1, None)
+        .reconcile(&provider_spec(), 1)
         .await
         .expect("scale down");
     let deletes: Vec<_> = fake
@@ -2584,7 +2575,7 @@ async fn ordinary_scale_down_removes_highest_first_and_keeps_the_target() {
     }
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 3, None).await.expect("provision");
+    let initial = provider.provision(&spec, 3).await.expect("provision");
     let target = initial
         .deployment_objects
         .get("invocationTargetInstance")
@@ -2614,10 +2605,7 @@ async fn ordinary_scale_down_removes_highest_first_and_keeps_the_target() {
     );
     assert_eq!(provider.replica_status(1).ready_replicas, 1);
 
-    let after = provider
-        .provision(&spec, 1, None)
-        .await
-        .expect("idempotent");
+    let after = provider.provision(&spec, 1).await.expect("idempotent");
     assert_eq!(
         after.deployment_objects.get("invocationTargetInstance"),
         Some(&target)
@@ -2657,7 +2645,7 @@ async fn one_shot_scale_down_keeps_a_busy_retained_replica_without_probing() {
     }
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 3, None).await.expect("provision");
+    let initial = provider.provision(&spec, 3).await.expect("provision");
     let target = initial
         .deployment_objects
         .get("invocationTargetInstance")
@@ -2693,10 +2681,7 @@ async fn one_shot_scale_down_keeps_a_busy_retained_replica_without_probing() {
         "retained one-shot replicas must not be re-probed during live scale"
     );
     assert_eq!(provider.replica_status(1).ready_replicas, 1);
-    let after = provider
-        .provision(&spec, 1, None)
-        .await
-        .expect("idempotent");
+    let after = provider.provision(&spec, 1).await.expect("idempotent");
     assert_eq!(
         after.deployment_objects.get("invocationTargetInstance"),
         Some(&target)
@@ -2727,7 +2712,7 @@ async fn ordinary_scale_down_keeps_capacity_while_a_departing_lease_drains() {
     let provider = provider_for(&fake, &runtime, false).await;
     let mut spec = provider_spec();
     spec.concurrency = Some(1);
-    provider.provision(&spec, 3, None).await.unwrap();
+    provider.provision(&spec, 3).await.unwrap();
     drop(provider.acquire_ordinary().unwrap());
     drop(provider.acquire_ordinary().unwrap());
     let mut departing = provider.acquire_ordinary().unwrap();
@@ -2787,7 +2772,7 @@ async fn ordinary_scale_down_retry_keeps_confirmed_removals_and_fences_only_the_
     }
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 3, None).await.unwrap();
+    let initial = provider.provision(&spec, 3).await.unwrap();
     let result = provider.scale_down(&spec, 1).await;
     assert!(matches!(
         result,
@@ -2815,7 +2800,7 @@ async fn ordinary_scale_down_retry_keeps_confirmed_removals_and_fences_only_the_
     assert_eq!(provider.replica_status(1).ready_replicas, 1);
     assert_eq!(
         provider
-            .provision(&spec, 1, None)
+            .provision(&spec, 1)
             .await
             .unwrap()
             .deployment_objects,
@@ -2855,7 +2840,7 @@ async fn one_shot_scale_down_keeps_the_busy_replica_until_physical_release() {
     runtime.set_method_reply("GET", EXECUTION_PATH, receipt("ACTIVE", 1));
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
     assert!(lease.mark_dispatched());
     drop(lease);
@@ -2922,7 +2907,7 @@ async fn ordinary_scale_down_stops_on_a_busy_departing_replica_without_delete() 
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let initial = provider.provision(&spec, 1).await.expect("provision");
     let target = initial
         .deployment_objects
         .get("invocationTargetInstance")
@@ -2941,10 +2926,7 @@ async fn ordinary_scale_down_stops_on_a_busy_departing_replica_without_delete() 
     );
     assert_eq!(provider.replica_status(0).ready_replicas, 1);
     assert!(provider.acquire_ordinary().is_some());
-    let after = provider
-        .provision(&spec, 0, None)
-        .await
-        .expect("idempotent");
+    let after = provider.provision(&spec, 0).await.expect("idempotent");
     assert_eq!(
         after.deployment_objects.get("invocationTargetInstance"),
         Some(&target)
@@ -2995,7 +2977,7 @@ async fn sparse_scale_up_starts_only_the_missing_middle_index() {
     );
 
     provider
-        .scale_up(&spec, 3, None)
+        .scale_up(&spec, 3)
         .await
         .expect("only the missing index starts");
     let creates: Vec<_> = fake
@@ -3009,10 +2991,7 @@ async fn sparse_scale_up_starts_only_the_missing_middle_index() {
         vec!["/v1.44/containers/create?name=nanofaas-echo-r2"]
     );
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
-    let after = provider
-        .provision(&spec, 3, None)
-        .await
-        .expect("idempotent");
+    let after = provider.provision(&spec, 3).await.expect("idempotent");
     assert_eq!(
         after.deployment_objects.get("invocationTargetInstance"),
         Some(&target)
@@ -3045,7 +3024,7 @@ async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let initial = provider.provision(&spec, 1).await.expect("provision");
     let target = initial
         .deployment_objects
         .get("invocationTargetInstance")
@@ -3056,7 +3035,7 @@ async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     assert!(retained.mark_dispatched());
 
     let error = provider
-        .scale_up(&spec, 4, None)
+        .scale_up(&spec, 4)
         .await
         .expect_err("r3 readiness fails");
     assert!(matches!(error, DockerProviderError::ReadinessFailed(_)));
@@ -3067,7 +3046,7 @@ async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     );
     assert_eq!(
         provider
-            .provision(&spec, 3, None)
+            .provision(&spec, 3)
             .await
             .expect("idempotent")
             .deployment_objects
@@ -3103,7 +3082,7 @@ async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     assert_eq!(deletes, ["/v1.44/containers/id-3?force=1"]);
 
     provider
-        .scale_up(&spec, 3, None)
+        .scale_up(&spec, 3)
         .await
         .expect("retry starts the missing r3");
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
@@ -3140,10 +3119,10 @@ async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
     runtime.push("GET", "/health", Reply::Json(200, json!({"status":"up"})));
     let provider = provider_for(&fake, &runtime, false).await;
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.expect("provision");
+    provider.provision(&spec, 1).await.expect("provision");
 
     let error = provider
-        .scale_up(&spec, 3, None)
+        .scale_up(&spec, 3)
         .await
         .expect_err("cleanup failure");
     assert!(matches!(
@@ -3154,7 +3133,7 @@ async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
     assert_eq!(provider.replica_status(3).ready_replicas, 2);
 
     assert!(matches!(
-        provider.reconcile(&spec, 3, None).await,
+        provider.reconcile(&spec, 3).await,
         Err(DockerProviderError::Cleanup(failures)) if failures.len() == 1
     ));
     assert_eq!(provider.replica_status(3).ready_replicas, 2);
@@ -3166,7 +3145,7 @@ async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
     );
 
     provider
-        .scale_up(&spec, 3, None)
+        .scale_up(&spec, 3)
         .await
         .expect("retry cleans the known id and starts r3");
     let deletes: Vec<_> = fake
@@ -3208,7 +3187,7 @@ async fn one_shot_scale_up_probes_only_new_replicas() {
     }
     let provider = provider_for(&fake, &runtime, true).await;
     let spec = provider_spec();
-    let initial = provider.provision(&spec, 1, None).await.expect("provision");
+    let initial = provider.provision(&spec, 1).await.expect("provision");
     let target = initial
         .deployment_objects
         .get("invocationTargetInstance")
@@ -3221,7 +3200,7 @@ async fn one_shot_scale_up_probes_only_new_replicas() {
     let probes_before = runtime.requests().len();
 
     provider
-        .scale_up(&spec, 3, None)
+        .scale_up(&spec, 3)
         .await
         .expect("two new one-shot replicas start");
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
@@ -3232,7 +3211,7 @@ async fn one_shot_scale_up_probes_only_new_replicas() {
     );
     assert_eq!(
         provider
-            .provision(&spec, 3, None)
+            .provision(&spec, 3)
             .await
             .expect("idempotent")
             .deployment_objects
@@ -3262,7 +3241,7 @@ async fn new_incarnation_probe_does_not_block_dispatch_to_existing_replica() {
     provider.readiness_deadline = Duration::from_secs(3);
     let provider = Arc::new(provider);
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
     let mut existing = provider.acquire_one_shot("accepted", 1).unwrap();
     assert_eq!(
         existing.endpoint_url(),
@@ -3283,7 +3262,7 @@ async fn new_incarnation_probe_does_not_block_dispatch_to_existing_replica() {
     let growth = tokio::spawn({
         let provider = provider.clone();
         let spec = spec.clone();
-        async move { provider.scale_up(&spec, 2, None).await }
+        async move { provider.scale_up(&spec, 2).await }
     });
     let bound = Duration::from_secs(2);
     timeout(bound, async {
@@ -3336,7 +3315,7 @@ async fn stale_one_shot_poll_cannot_hide_a_new_replica() {
     provider.readiness_deadline = Duration::from_secs(3);
     let provider = Arc::new(provider);
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
 
     let old_health = Arc::new(Gate::new(2));
     runtime.push(
@@ -3366,7 +3345,7 @@ async fn stale_one_shot_poll_cannot_hide_a_new_replica() {
         "/runtime/status",
         Reply::Json(200, second_status.clone()),
     );
-    timeout(bound, provider.scale_up(&spec, 2, None))
+    timeout(bound, provider.scale_up(&spec, 2))
         .await
         .expect("scale-up finishes while the old poll is blocked")
         .unwrap();
@@ -3431,10 +3410,10 @@ async fn assert_cancelled_scale_up_cleanup(during_start: bool) {
     let mut provider = provider_for(&fake, &runtime, false).await;
     provider.readiness_deadline = Duration::from_secs(5);
     let spec = provider_spec();
-    provider.provision(&spec, 1, None).await.unwrap();
+    provider.provision(&spec, 1).await.unwrap();
 
     tokio::select! {
-        result = provider.scale_up(&spec, 2, None) => panic!("scale-up returned early: {result:?}"),
+        result = provider.scale_up(&spec, 2) => panic!("scale-up returned early: {result:?}"),
         result = timeout(Duration::from_secs(2), async {
             loop {
                 let reached_barrier = if during_start {
@@ -3456,7 +3435,7 @@ async fn assert_cancelled_scale_up_cleanup(during_start: bool) {
     let mut retained = provider.acquire_ordinary().unwrap();
     assert_eq!(retained.backend(), "id-1");
     assert!(retained.mark_dispatched());
-    provider.scale_up(&spec, 2, None).await.unwrap();
+    provider.scale_up(&spec, 2).await.unwrap();
     assert_eq!(provider.replica_status(2).ready_replicas, 2);
     let next = provider.acquire_ordinary().unwrap();
     assert_eq!(

@@ -125,10 +125,6 @@ pub const DEFAULT_RETRY_MAX_OUTSTANDING: usize = 264;
     feature = "container-deployment-provider"
 ))]
 pub const DEFAULT_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
-/// Java `nanofaas.k8s.callback-url` default from `application.yml`.
-#[cfg(feature = "k8s-deployment-provider")]
-pub const DEFAULT_K8S_CALLBACK_URL: &str =
-    "http://control-plane.default.svc.cluster.local:8080/v1/internal/executions";
 
 /// Java `nanofaas.defaults`: values substituted by the resolver when a
 /// function registration omits `timeoutMs`, `concurrency`, `queueSize` or
@@ -266,7 +262,6 @@ pub struct ContainerLocalConfig {
     pub network_name: Option<String>,
     pub bind_host: String,
     pub namespace: Option<String>,
-    pub callback_url: Option<String>,
     pub cpuset: Option<String>,
     pub strict_memory: bool,
     pub readiness_timeout: Duration,
@@ -281,7 +276,6 @@ impl Default for ContainerLocalConfig {
             network_name: None,
             bind_host: "127.0.0.1".to_owned(),
             namespace: None,
-            callback_url: None,
             cpuset: None,
             strict_memory: false,
             readiness_timeout: DEFAULT_CONTAINER_READINESS_TIMEOUT,
@@ -335,7 +329,6 @@ pub struct ContainerdDeploymentConfig {
     pub systemd_cgroup: bool,
     pub cgroups_path: String,
     pub cpuset: Option<String>,
-    pub callback_url: Option<String>,
     pub readiness_timeout: Duration,
     pub readiness_poll_interval: Duration,
 }
@@ -419,7 +412,6 @@ pub struct ContainerdDeploymentOverrides {
     pub systemd_cgroup: Option<bool>,
     pub cgroups_path: Option<String>,
     pub cpuset: Option<String>,
-    pub callback_url: Option<String>,
     pub readiness_timeout: Option<Duration>,
     pub readiness_poll_interval: Option<Duration>,
 }
@@ -498,9 +490,6 @@ impl ContainerdDeploymentOverrides {
             cgroups_path: text(self.cgroups_path, DEFAULT_CONTAINERD_CGROUPS_PATH),
             cpuset: self
                 .cpuset
-                .filter(|value| !crate::java_text::java_is_blank(value)),
-            callback_url: self
-                .callback_url
                 .filter(|value| !crate::java_text::java_is_blank(value)),
             readiness_timeout: self
                 .readiness_timeout
@@ -832,10 +821,6 @@ pub struct Config {
     /// namespace.
     #[cfg(feature = "k8s-deployment-provider")]
     pub k8s_namespace: Option<String>,
-    /// Java `nanofaas.k8s.callback-url`, passed to the provider's resource
-    /// builder. A blank value omits the `CALLBACK_URL` pod environment.
-    #[cfg(feature = "k8s-deployment-provider")]
-    pub k8s_callback_url: String,
     /// Pull policy shared by registration validation and function Deployment.
     #[cfg(feature = "k8s-deployment-provider")]
     pub k8s_image_pull_policy: Option<String>,
@@ -1005,8 +990,6 @@ impl Default for Config {
             retry_max_outstanding: DEFAULT_RETRY_MAX_OUTSTANDING,
             #[cfg(feature = "k8s-deployment-provider")]
             k8s_namespace: None,
-            #[cfg(feature = "k8s-deployment-provider")]
-            k8s_callback_url: DEFAULT_K8S_CALLBACK_URL.to_string(),
             #[cfg(feature = "k8s-deployment-provider")]
             k8s_image_pull_policy: None,
             #[cfg(any(

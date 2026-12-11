@@ -206,7 +206,6 @@ impl AppState {
         let provider = Some(Arc::new(
             crate::kubernetes_provider::KubernetesProvider::from_environment(
                 config.k8s_namespace.as_deref(),
-                Some(config.k8s_callback_url.as_str()),
                 config.k8s_image_pull_policy.as_deref(),
             )
             .await
@@ -215,32 +214,24 @@ impl AppState {
         #[cfg(test)]
         let provider: Option<Arc<KubernetesProvider>> = None;
         #[cfg(all(feature = "container-deployment-provider", not(test)))]
-        let (container_provider, container_callback) = {
+        let container_provider = {
             let lifecycle = crate::docker_lifecycle::DockerLifecycle::from_config(
                 &config.container_local,
                 std::env::var_os("DOCKER_HOST").as_deref(),
             )
             .await
             .map_err(|error| AppStateError::Provider(error.to_string()))?;
-            (
-                Some(Arc::new(lifecycle)),
-                config.container_local.callback_url.clone(),
-            )
+            Some(Arc::new(lifecycle))
         };
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         #[cfg(test)]
         let container_provider: Option<Arc<DockerLifecycle>> = None;
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        #[cfg(test)]
-        let container_callback: Option<String> = None;
         Self::build(
             config,
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             provider,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             container_provider,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            container_callback,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             None,
         )
@@ -255,8 +246,6 @@ impl AppState {
         Self::build(
             config,
             Some(provider),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             None,
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
@@ -291,14 +280,12 @@ impl AppState {
     pub(crate) async fn new_with_container_provider(
         config: Config,
         provider: Arc<DockerLifecycle>,
-        callback_url: Option<String>,
     ) -> Result<Self, AppStateError> {
         Self::build(
             config,
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             None,
             Some(provider),
-            callback_url,
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
             None,
         )
@@ -319,8 +306,6 @@ impl AppState {
             None,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             None,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            None,
             Some(containerd),
         )
         .await
@@ -333,8 +318,6 @@ impl AppState {
         >,
         #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
         container_provider: Option<Arc<DockerLifecycle>>,
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        container_callback: Option<String>,
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
@@ -433,10 +416,7 @@ impl AppState {
                         .recovery_entry(&name)
                         .expect("known recovery record");
                     match crate::catalog_coordinator::reconcile_managed_entry(
-                        &crate::managed_deployment::ManagedBackend::Docker(
-                            provider,
-                            container_callback.as_deref(),
-                        ),
+                        &crate::managed_deployment::ManagedBackend::Docker(provider),
                         &mut entry,
                     )
                     .await
@@ -555,8 +535,6 @@ impl AppState {
                 provider,
                 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
                 container_provider,
-                #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-                container_callback,
                 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
                 containerd,
                 catalog_limits,

@@ -24,7 +24,7 @@ async fn autoscaler_restarts_idle_window_after_failed_observations_and_immediate
     let provider = KubernetesProvider::new(
         SharedTokenClient::for_watch(kube_config).unwrap(),
         "probe".into(),
-        KubernetesResourceBuilder::new(None, None),
+        KubernetesResourceBuilder::new(None),
     );
     let state = AppState::new_with_managed_provider(
         crate::Config {

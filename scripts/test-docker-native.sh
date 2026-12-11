@@ -169,8 +169,7 @@ start_control_plane() {
             "$product_image" /bin/nanofaas --listen 0.0.0.0:28080 --management-listen 0.0.0.0:28081 \
             --catalog-path /data/catalog.json \
             --nanofaas.container-local.runtime-adapter=docker-java \
-            "--nanofaas.container-local.network-name=$network" \
-            "--nanofaas.container-local.callback-url=http://$plane_name:28080/v1/internal/executions")
+            "--nanofaas.container-local.network-name=$network")
         ip=$(runtime_at inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$control_plane")
     fi
     api="http://$ip:28080/v1/functions"

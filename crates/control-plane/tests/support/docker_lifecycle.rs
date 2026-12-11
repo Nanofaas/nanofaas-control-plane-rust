@@ -64,7 +64,6 @@ async fn image_inventory_collector_reports_a_docker_cache_snapshot() {
             ..Default::default()
         },
         Arc::new(manager(&fake, &runtime).await),
-        None,
     )
     .await
     .unwrap();
@@ -156,7 +155,7 @@ async fn failed_catalog_save_after_delete_reconciles_before_restoring_availabili
             config.max_lifetime,
         )
         .unwrap();
-        let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+        let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
             .await
             .unwrap();
         state.register_function(resolved).await.unwrap();
@@ -274,7 +273,6 @@ async fn local_http_registration_does_not_contact_the_configured_docker_engine()
             ..Default::default()
         },
         Arc::new(manager(&fake, &runtime).await),
-        None,
     )
     .await
     .unwrap();
@@ -348,7 +346,6 @@ async fn docker_pull_failure_rolls_back_http_registration_and_allows_managed_ret
                 ..Default::default()
             },
             Arc::new(manager(&fake, &runtime).await),
-            None,
         )
         .await
         .unwrap();
@@ -470,7 +467,6 @@ async fn ordinary_docker_releases_the_replica_before_returning_the_result() {
             ..Default::default()
         },
         provider.clone(),
-        None,
     )
     .await
     .unwrap();
@@ -565,7 +561,6 @@ async fn docker_patch_changes_admission_without_replacing_replicas() {
             ..Default::default()
         },
         lifecycle.clone(),
-        None,
     )
     .await
     .unwrap();
@@ -665,7 +660,6 @@ async fn docker_replica_status_stays_readable_during_another_registration() {
             ..Default::default()
         },
         Arc::new(manager(&fake, &runtime).await),
-        None,
     )
     .await
     .unwrap();
@@ -763,7 +757,7 @@ async fn docker_registration_rejects_image_pull_secrets_before_engine_io() {
     function.image_pull_secrets = Some(vec![Some("registry-secret".to_owned())]);
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, lifecycle, None)
+    let state = AppState::new_with_container_provider(config, lifecycle)
         .await
         .unwrap();
     let before = fake.requests().len();
@@ -826,17 +820,17 @@ async fn two_functions_share_one_engine_and_allocate_distinct_host_ports() {
     let prefix_b = lifecycle.prefix_for("echo-b");
 
     lifecycle
-        .provision(&ordinary, 1, None)
+        .provision(&ordinary, 1)
         .await
         .expect("ordinary provision");
     let result_b = lifecycle
-        .provision(&one_shot, 1, None)
+        .provision(&one_shot, 1)
         .await
         .expect("one-shot provision");
     assert_eq!(lifecycle.backend_id(), "container-local");
     assert_eq!(lifecycle.tracked_count(), 2);
     let before = fake.requests().len();
-    assert!(lifecycle.provision(&ordinary, -1, None).await.is_err());
+    assert!(lifecycle.provision(&ordinary, -1).await.is_err());
     assert_eq!(
         lifecycle.tracked_count(),
         2,
@@ -929,7 +923,7 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
     let (prefix, original_target) = {
         let first = manager(&fake, &runtime).await;
         let result = first
-            .provision(&one_shot, 1, None)
+            .provision(&one_shot, 1)
             .await
             .expect("initial one-shot provision");
         (
@@ -941,7 +935,7 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
 
     let recovered = manager(&fake, &runtime).await;
     let result = recovered
-        .reconcile(&one_shot, 1, None, &prefix)
+        .reconcile(&one_shot, 1, &prefix)
         .await
         .expect("recover from persisted identity");
     assert_eq!(
@@ -969,7 +963,7 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
     let other_prefix = container_prefix("echo-a", None);
     for wrong_prefix in ["", " ", other_prefix.as_str()] {
         assert!(matches!(
-            recovered.reconcile(&one_shot, 1, None, wrong_prefix).await,
+            recovered.reconcile(&one_shot, 1, wrong_prefix).await,
             Err(DockerProviderError::Identity(_))
         ));
         assert!(matches!(
@@ -1027,7 +1021,7 @@ async fn one_shot_registration_is_public_and_starts_the_release_observer() {
         config.max_lifetime,
     )
     .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     let registered = state.register_function(resolved).await.unwrap();
@@ -1084,7 +1078,7 @@ async fn recovered_one_shot_slot_is_released_by_the_observer_after_dispatch() {
     let one_shot = spec("echo-b", true);
     let lifecycle = manager(&fake, &runtime).await;
     lifecycle
-        .reconcile(&one_shot, 1, None, &prefix)
+        .reconcile(&one_shot, 1, &prefix)
         .await
         .expect("recover one-shot identity");
     runtime.set_method_reply(
@@ -1150,12 +1144,12 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
     let function = spec("echo", false);
 
     let original = lifecycle
-        .reconcile(&function, 1, None, legacy_prefix)
+        .reconcile(&function, 1, legacy_prefix)
         .await
         .unwrap();
     let saved_prefix = &original.deployment_objects["containerNamePrefix"];
     assert_eq!(saved_prefix, legacy_prefix);
-    lifecycle.set_replicas(&function, 2, None).await.unwrap();
+    lifecycle.set_replicas(&function, 2).await.unwrap();
     assert_eq!(
         lifecycle
             .replica_status("echo", 2)
@@ -1181,7 +1175,7 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
     drop(lifecycle);
     let restarted = manager(&fake, &runtime).await;
     let recovered = restarted
-        .reconcile(&function, 2, None, saved_prefix)
+        .reconcile(&function, 2, saved_prefix)
         .await
         .unwrap();
     assert_eq!(
@@ -1233,7 +1227,7 @@ async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
     function.execution_mode = None;
 
     let result = lifecycle
-        .reconcile(&function, 1, None, legacy_prefix)
+        .reconcile(&function, 1, legacy_prefix)
         .await
         .unwrap();
     assert_eq!(
@@ -1297,7 +1291,6 @@ async fn docker_recovery_never_republishes_a_saved_deployment_as_external() {
             ..Default::default()
         },
         provider,
-        None,
     )
     .await
     .unwrap();
@@ -1339,7 +1332,7 @@ async fn delete_with_a_busy_one_shot_replica_keeps_the_catalog_record_unavailabl
         config.max_lifetime,
     )
     .unwrap();
-    let state = crate::AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = crate::AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(resolved).await.unwrap();
@@ -1468,14 +1461,8 @@ async fn delete_retries_the_same_identity_and_releases_only_confirmed_removals()
     let lifecycle = manager(&fake, &runtime).await;
     let spec_a = spec("echo-a", false);
     let spec_b = spec("echo-b", false);
-    lifecycle
-        .provision(&spec_a, 1, None)
-        .await
-        .expect("provision a");
-    lifecycle
-        .provision(&spec_b, 1, None)
-        .await
-        .expect("provision b");
+    lifecycle.provision(&spec_a, 1).await.expect("provision a");
+    lifecycle.provision(&spec_b, 1).await.expect("provision b");
 
     let error = lifecycle
         .deprovision(&spec_a, &prefix_a)
@@ -1538,7 +1525,7 @@ async fn safe_failed_registration_releases_vacant_but_rollback_residue_is_retain
     let spec_b = spec("echo-b", false);
 
     lifecycle
-        .provision(&spec_a, 1, None)
+        .provision(&spec_a, 1)
         .await
         .expect_err("start failure without cleanup ownership");
     assert_eq!(
@@ -1548,7 +1535,7 @@ async fn safe_failed_registration_releases_vacant_but_rollback_residue_is_retain
     );
 
     let error = lifecycle
-        .provision(&spec_b, 1, None)
+        .provision(&spec_b, 1)
         .await
         .expect_err("failed rollback keeps residual ownership");
     assert!(matches!(
@@ -1643,13 +1630,10 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     .unwrap();
     let other =
         crate::resolve::resolve(other, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(
-        config,
-        Arc::new(manager(&fake, &runtime).await),
-        None,
-    )
-    .await
-    .unwrap();
+    let state =
+        AppState::new_with_container_provider(config, Arc::new(manager(&fake, &runtime).await))
+            .await
+            .unwrap();
     let catalog = state
         .invocation()
         .wake_up_catalog
@@ -1787,13 +1771,10 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
     );
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(
-        config,
-        Arc::new(manager(&fake, &runtime).await),
-        None,
-    )
-    .await
-    .unwrap();
+    let state =
+        AppState::new_with_container_provider(config, Arc::new(manager(&fake, &runtime).await))
+            .await
+            .unwrap();
     state.register_function(function).await.unwrap();
     state.scale_function("echo", 2).await.unwrap();
     assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
@@ -1861,7 +1842,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap()
     };
     let (original, replacement) = (function(), function());
-    let state = AppState::new_with_container_provider(config, provider, None)
+    let state = AppState::new_with_container_provider(config, provider)
         .await
         .unwrap();
     state.register_function(original).await.unwrap();
@@ -2200,7 +2181,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -2380,13 +2361,10 @@ async fn offload_ack_loss_and_recovery_are_published_by_the_activation_route() {
         let resolved =
             crate::resolve::resolve(function, config.function_defaults, config.max_lifetime)
                 .unwrap();
-        let state = AppState::new_with_container_provider(
-            config,
-            Arc::new(manager(&fake, &runtime).await),
-            None,
-        )
-        .await
-        .unwrap();
+        let state =
+            AppState::new_with_container_provider(config, Arc::new(manager(&fake, &runtime).await))
+                .await
+                .unwrap();
         state.register_function(resolved).await.unwrap();
         (fake, runtime, state)
     }
@@ -5476,7 +5454,7 @@ async fn registered_one_shot_app(
     .unwrap();
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, provider, None)
+    let state = AppState::new_with_container_provider(config, provider)
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -6413,7 +6391,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     })).unwrap();
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -7126,7 +7104,7 @@ async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_
     let resolved =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, provider, None)
+    let state = AppState::new_with_container_provider(config, provider)
         .await
         .unwrap();
     state.register_function(resolved.clone()).await.unwrap();
@@ -7324,7 +7302,7 @@ async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
     )
     .unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -7549,7 +7527,7 @@ async fn docker_one_shot_transfers_memory_only_after_the_previous_function_drain
         catalog_path: fake.socket().with_extension("json"),
         ..Config::default()
     };
-    let state = AppState::new_with_container_provider(config.clone(), provider, None)
+    let state = AppState::new_with_container_provider(config.clone(), provider)
         .await
         .unwrap();
     // The growing function sorts before the shrinking one.
@@ -7697,7 +7675,7 @@ async fn verify_transfer_after_physical_drain(busy_replicas: usize) {
         catalog_path: fake.socket().with_extension("json"),
         ..Config::default()
     };
-    let state = AppState::new_with_container_provider(config.clone(), Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config.clone(), Arc::clone(&provider))
         .await
         .unwrap();
     for name in ["z-shrink", "a-grow"] {
@@ -7922,7 +7900,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8180,7 +8158,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8486,7 +8464,7 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
     let provider = Arc::new(manager(&fake, &runtime).await);
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8626,7 +8604,7 @@ async fn docker_one_shot_recovers_an_expired_published_epoch_after_drain() {
         config.max_lifetime,
     )
     .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8761,7 +8739,7 @@ async fn docker_one_shot_provider_is_repaused_when_capacity_rejects_publication(
         config.max_lifetime,
     )
     .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8828,7 +8806,7 @@ async fn docker_one_shot_expiry_during_catalog_save_keeps_admission_closed() {
         config.max_lifetime,
     )
     .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -8934,7 +8912,7 @@ async fn docker_one_shot_status_feeds_the_plan_with_fresh_installed_capacity() {
         config.max_lifetime,
     )
     .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&lifecycle), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&lifecycle))
         .await
         .unwrap();
     state.register_function(resolved).await.unwrap();
@@ -9016,7 +8994,7 @@ async fn docker_one_shot_discards_a_probe_after_re_registration() {
     };
     let registered = resolve();
     let replacement = resolve();
-    let state = AppState::new_with_container_provider(config, provider, None)
+    let state = AppState::new_with_container_provider(config, provider)
         .await
         .unwrap();
     state.register_function(registered).await.unwrap();
@@ -9113,11 +9091,11 @@ async fn docker_only_provisioned_one_shot_functions_issue_admission_tokens() {
     );
     let lifecycle = manager(&fake, &runtime).await;
     lifecycle
-        .provision(&spec("ordinary", false), 1, None)
+        .provision(&spec("ordinary", false), 1)
         .await
         .unwrap();
     lifecycle
-        .provision(&spec("one-shot", true), 1, None)
+        .provision(&spec("one-shot", true), 1)
         .await
         .unwrap();
 
@@ -9152,10 +9130,7 @@ async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
     }
     let lifecycle = manager(&fake, &runtime).await;
     for name in ["echo-a", "echo-b"] {
-        lifecycle
-            .provision(&spec(name, true), 1, None)
-            .await
-            .unwrap();
+        lifecycle.provision(&spec(name, true), 1).await.unwrap();
     }
 
     let reserved = lifecycle.acquire("echo-a", "reserved", 1).unwrap();
@@ -9236,9 +9211,9 @@ async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
     }
     let lifecycle = manager(&fake, &runtime).await;
     let function = spec("echo", true);
-    lifecycle.provision(&function, 1, None).await.unwrap();
+    lifecycle.provision(&function, 1).await.unwrap();
     let old = lifecycle.pause_one_shot_admission("echo").unwrap();
-    lifecycle.set_replicas(&function, 2, None).await.unwrap();
+    lifecycle.set_replicas(&function, 2).await.unwrap();
     assert!(!lifecycle.resume_one_shot_admission("echo", &old, RetainOccupied));
     assert!(lifecycle.acquire("echo", "new", 1).is_none());
     let current = lifecycle.pause_one_shot_admission("echo").unwrap();
@@ -9269,10 +9244,7 @@ async fn docker_one_shot_pause_invalidates_in_flight_ready_observation() {
         Reply::Json(200, one_shot_status("process-a", 0)),
     );
     let lifecycle = Arc::new(manager(&fake, &runtime).await);
-    lifecycle
-        .provision(&spec("echo", true), 1, None)
-        .await
-        .unwrap();
+    lifecycle.provision(&spec("echo", true), 1).await.unwrap();
     let gate = Arc::new(Gate::new(2));
     runtime.push("GET", "/health", Reply::Status(200));
     runtime.push(
@@ -9372,7 +9344,7 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap()
     };
     let (function, replacement) = (resolve(), resolve());
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -9553,7 +9525,7 @@ impl OriginalSdkWorker {
         )
         .unwrap();
         lifecycle
-            .reconcile(&spec("echo", true), 1, None, &prefix)
+            .reconcile(&spec("echo", true), 1, &prefix)
             .await
             .unwrap();
 
@@ -9879,7 +9851,6 @@ impl ManagedErrorWorker {
                 ..crate::Config::default()
             },
             Arc::clone(&provider),
-            None,
         )
         .await
         .unwrap();
@@ -10334,7 +10305,6 @@ async fn docker_one_shot_preaccepted_call_uses_free_replica_after_retained_rotat
             ..Config::default()
         },
         Arc::clone(&provider),
-        None,
     )
     .await
     .unwrap();
@@ -10533,7 +10503,6 @@ async fn docker_one_shot_waiter_dispatches_once_to_the_replacement() {
                 ..Default::default()
             },
             lifecycle.clone(),
-            None,
         )
         .await
         .unwrap();
@@ -10862,7 +10831,7 @@ async fn exercise_queued_replica_shrink(
             },
         )
         .unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     let target = generation_of(&state, "echo");
@@ -11154,7 +11123,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
     function.concurrency = Some(3);
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();
@@ -11323,7 +11292,7 @@ async fn docker_one_shot_retires_failed_or_not_yet_started_preparation() {
     function.concurrency = Some(2);
     let function =
         crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(function).await.unwrap();

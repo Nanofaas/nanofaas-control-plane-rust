@@ -83,7 +83,6 @@ start() {
         --nanofaas.container-local.runtime-adapter=docker-java \
         --nanofaas.container-local.namespace="$id" \
         --nanofaas.container-local.network-name="$network" \
-        --nanofaas.container-local.callback-url="http://$name:28080/v1/internal/executions" \
         --nanofaas.p2p.enabled=true --nanofaas.p2p.external-host="$name" \
         --nanofaas.p2p.admin.enabled=true --nanofaas.p2p.port=7946 \
         --nanofaas.p2p.node-id="$id" --nanofaas.p2p.invocation-uri="http://$name:28080/" \

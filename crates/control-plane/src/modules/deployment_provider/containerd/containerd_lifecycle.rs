@@ -51,7 +51,6 @@ pub(crate) struct ContainerdConfig {
     pub(crate) plugin_directory: PathBuf,
     pub(crate) config_directory: PathBuf,
     pub(crate) network_name: String,
-    pub(crate) callback_url: Option<String>,
     pub(crate) cpuset: Option<String>,
     /// Bounded RPC and management observation timeout.
     pub(crate) timeout: Duration,
@@ -123,7 +122,6 @@ pub(crate) fn from_settings(
         plugin_directory: settings.cni_plugin_directory,
         config_directory: settings.cni_config_directory,
         network_name: settings.network_name,
-        callback_url: settings.callback_url,
         cpuset: settings.cpuset,
         timeout: Duration::from_secs(8),
         availability_timeout: Some(settings.availability_timeout),
@@ -1136,7 +1134,7 @@ impl PreparedAttempt {
         config: &ContainerdConfig,
         spec: &FunctionSpec,
     ) -> Result<String, LifecycleError> {
-        let environment: Vec<_> = runtime_environment(spec, config.callback_url.as_deref())
+        let environment: Vec<_> = runtime_environment(spec)
             .into_iter()
             .map(|(key, value)| format!("{key}={value}"))
             .collect();

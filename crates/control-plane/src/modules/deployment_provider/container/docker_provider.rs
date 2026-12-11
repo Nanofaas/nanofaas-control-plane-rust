@@ -751,7 +751,6 @@ impl DockerProvider {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
     ) -> Result<ProvisionResult, DockerProviderError> {
         validate_spec(spec, &self.function)?;
         validate_desired(desired_replicas)?;
@@ -773,7 +772,7 @@ impl DockerProvider {
         }
 
         let candidates: BTreeMap<i32, ObservedReplica> = self
-            .create_replicas(spec, callback_url, 1..=desired_replicas)
+            .create_replicas(spec, 1..=desired_replicas)
             .await?
             .into_iter()
             .collect();
@@ -788,7 +787,6 @@ impl DockerProvider {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
     ) -> Result<ProvisionResult, DockerProviderError> {
         validate_spec(spec, &self.function)?;
         validate_desired(desired_replicas)?;
@@ -932,7 +930,7 @@ impl DockerProvider {
         // Lazy, proportional to actual candidates. Do not allocate a
         // 1..=desired vector; the API can carry i32::MAX.
         let missing = (1..=desired_replicas).filter(|index| !candidates.contains_key(index));
-        let started = self.create_replicas(spec, callback_url, missing).await?;
+        let started = self.create_replicas(spec, missing).await?;
         candidates.extend(started);
 
         Ok(self.publish_ready(spec, candidates))
@@ -1082,7 +1080,6 @@ impl DockerProvider {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         validate_spec(spec, &self.function)?;
         validate_desired(desired_replicas)?;
@@ -1112,8 +1109,7 @@ impl DockerProvider {
         let image = image(spec)?;
         self.runtime.ensure_image(image).await?;
         for index in std::iter::once(first).chain(missing) {
-            self.start_live_replica(spec, image, index, callback_url)
-                .await?;
+            self.start_live_replica(spec, image, index).await?;
         }
         Ok(())
     }
@@ -1126,7 +1122,6 @@ impl DockerProvider {
         spec: &FunctionSpec,
         desired_replicas: i32,
         rollout: bool,
-        callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         validate_spec(spec, &self.function)?;
         validate_desired(desired_replicas)?;
@@ -1167,8 +1162,7 @@ impl DockerProvider {
                     self.drain_and_remove_replica(spec, index, pool.as_deref())
                         .await?;
                 }
-                self.start_live_replica(spec, image, index, callback_url)
-                    .await?;
+                self.start_live_replica(spec, image, index).await?;
             }
         }
 
@@ -1185,11 +1179,10 @@ impl DockerProvider {
         spec: &FunctionSpec,
         image: &str,
         index: i32,
-        callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         let handle = self
             .runtime
-            .create_container(self.run_spec(spec, image, index, callback_url)?)
+            .create_container(self.run_spec(spec, image, index)?)
             .await?;
         // Hold the acknowledged ID from create through start and
         // readiness. Neither await can leave it outside observed state.
@@ -1585,7 +1578,6 @@ impl DockerProvider {
     async fn create_replicas(
         &self,
         spec: &FunctionSpec,
-        callback_url: Option<&str>,
         indices: impl Iterator<Item = i32>,
     ) -> Result<Vec<(i32, ObservedReplica)>, DockerProviderError> {
         let mut indices = indices.peekable();
@@ -1596,7 +1588,7 @@ impl DockerProvider {
         self.runtime.ensure_image(image).await?;
         let mut created = Vec::new();
         for index in indices {
-            let run_spec = match self.run_spec(spec, image, index, callback_url) {
+            let run_spec = match self.run_spec(spec, image, index) {
                 Ok(run_spec) => run_spec,
                 Err(error) => return Err(self.rollback_error(error, &created, None).await),
             };
@@ -1714,7 +1706,6 @@ impl DockerProvider {
         spec: &FunctionSpec,
         image: &str,
         index: i32,
-        callback_url: Option<&str>,
     ) -> Result<RunContainerSpec, DockerProviderError> {
         let (bind_host, host_port, network) = match &self.placement {
             DockerPlacement::Network(name) => (None, None, Some(name.clone())),
@@ -1733,9 +1724,7 @@ impl DockerProvider {
             name: format!("{}-r{index}", self.identity.prefix()),
             image: image.to_owned(),
             command: spec.command.clone().unwrap_or_default(),
-            env: runtime_environment(spec, callback_url)
-                .into_iter()
-                .collect(),
+            env: runtime_environment(spec).into_iter().collect(),
             labels: labels(&self.identity, index),
             resources: spec.resources.clone(),
             bind_host,

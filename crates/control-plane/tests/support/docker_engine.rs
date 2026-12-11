@@ -1050,9 +1050,7 @@ async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
             name: "nanofaas-echo-r1".into(),
             image: "example/echo:latest".into(),
             command: Vec::new(),
-            env: runtime_environment(&function, Some("http://control-plane:8080"))
-                .into_iter()
-                .collect(),
+            env: runtime_environment(&function).into_iter().collect(),
             labels: BTreeMap::new(),
             resources: None,
             bind_host: None,
@@ -1067,7 +1065,6 @@ async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
         assert_eq!(
             body["Env"],
             json!([
-                "CALLBACK_URL=http://control-plane:8080",
                 "EXECUTION_MODE=STDIO",
                 "FUNCTION_NAME=echo",
                 format!(

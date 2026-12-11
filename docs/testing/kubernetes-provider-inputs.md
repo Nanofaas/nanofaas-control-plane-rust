@@ -39,7 +39,7 @@ saved managed records before capacity publication.
 | `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` | Override the default in-cluster endpoint `https://kubernetes.default.svc/` only as a pair. A non-`u16` port fails startup. |
 | `POD_NAMESPACE` | Provider resource namespace fallback. |
 | `nanofaas.k8s.namespace` / `NANOFAAS_K8S_NAMESPACE` | Provider resource namespace override. A raw nonblank value wins without trimming; blank falls through to `POD_NAMESPACE` then `default`. This is distinct from the kubeconfig context namespace. |
-| `nanofaas.k8s.callback-url` / `NANOFAAS_K8S_CALLBACKURL` | Passed to the resource builder; Java default `http://control-plane.default.svc.cluster.local:8080/v1/internal/executions`. A blank value omits the pod `CALLBACK_URL` environment. |
+| `nanofaas.k8s.callback-url` / `NANOFAAS_K8S_CALLBACKURL` | Obsolete. An explicit setting produces a startup warning. Warm pods complete through their HTTP response. |
 | `nanofaas.registry.restore-retry-interval` / `NANOFAAS_REGISTRY_RESTORERETRYINTERVAL` | Positive duration using the existing Boot duration parser; Java default 30s. Only failed startup reconciles are retried. |
 
 The adapter copies only these five process-environment names (`KUBECONFIG`,

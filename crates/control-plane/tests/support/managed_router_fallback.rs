@@ -22,7 +22,7 @@ async fn managed_dispatch_does_not_fall_back_to_an_explicit_endpoint() {
     let provider = KubernetesProvider::new(
         SharedTokenClient::for_watch(kube_config).unwrap(),
         "default".into(),
-        KubernetesResourceBuilder::new(None, None),
+        KubernetesResourceBuilder::new(None),
     );
     let state = AppState::new_with_managed_provider(
         Config {
