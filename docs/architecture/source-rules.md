@@ -1,4 +1,4 @@
-# Source-boundary rules (version 17)
+# Source-boundary rules (version 18)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -24,17 +24,19 @@ The checker evaluates source-visible dependency syntax extracted by
 paths, and visible macro/attribute paths. It does **not** build a type graph, a
 call graph, or evaluate runtime reachability.
 
-Only flat files in the control-plane source tree (`crates/control-plane/src/*.rs`)
-participate in the rules. Test targets are included in extraction so parser and
-resolution diagnostics are visible, but sources under `tests/` do not
-participate in any rule. A nested Rust file under `crates/control-plane/src/`
-is a fatal unsupported-layout condition: the flat selectors would otherwise
-silently ignore it, so relocation must add explicit component ownership first.
+The checker covers flat production files and nested files under registered
+owners in `crates/control-plane/src/modules/`. Test targets still contribute
+extraction diagnostics. A nested production source outside a registered
+directory is fatal. `src/core/api.rs` is the kernel extension contract.
+The 12 module owners include the mandatory execution runtime and the
+deployment provider family. The async queue and WASM forecasting owners
+reserve API paths for future contracts.
 
 ## Rule table
 
 | Rule | Source | Forbidden internal target |
 | --- | --- | --- |
+| `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue and offload APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
 | `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
 | `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |

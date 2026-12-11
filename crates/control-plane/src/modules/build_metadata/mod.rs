@@ -10,7 +10,6 @@
 //! `modules` as null rather than guessing a git revision or a clean tree.
 
 use axum::Json;
-use serde::Serialize;
 use std::sync::LazyLock;
 
 /// Actual Cargo profile and optimization level, written by `build.rs`.
@@ -18,42 +17,8 @@ mod profile {
     include!(concat!(env!("OUT_DIR"), "/build_profile.rs"));
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildMetadata {
-    pub version: Option<String>,
-    pub revision: Option<String>,
-    pub dirty: Option<bool>,
-    pub modules: Option<Vec<String>>,
-    pub build: Build,
-    pub runtime: Runtime,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Build {
-    pub r#type: String,
-    pub variant: Option<String>,
-    pub optimization: Option<String>,
-    pub base_images: BaseImages,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BaseImages {
-    pub builder: Option<String>,
-    pub runtime: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Runtime {
-    pub architecture: Option<String>,
-    pub kernel_version: Option<String>,
-    pub java_version: Option<String>,
-    pub vm: Option<String>,
-    pub garbage_collectors: Option<Vec<String>>,
-}
+pub mod api;
+pub use api::{BaseImages, Build, BuildMetadata, Runtime};
 
 /// Raw inputs, kept separate so the parsing and normalization rules can be
 /// tested without depending on the live environment.

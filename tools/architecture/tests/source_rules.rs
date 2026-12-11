@@ -391,3 +391,28 @@ fn p2p_transport_keeps_membership_above_the_frame_layer() {
     assert_eq!(violations[0].target, "src/p2p_membership_service.rs");
     assert_eq!(violations[0].kind, ImportKind::Use);
 }
+
+#[test]
+fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
+    let rule = RuleId::ModuleContractBoundary;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let edges: std::collections::BTreeSet<_> = report(&evaluation, rule)
+        .violations
+        .iter()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
+            ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
+            (
+                "src/modules/deployment_provider/backend.rs",
+                "src/modules/build_metadata/implementation.rs"
+            ),
+        ]
+        .into_iter()
+        .collect()
+    );
+}

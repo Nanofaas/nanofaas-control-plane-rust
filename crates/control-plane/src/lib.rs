@@ -4,6 +4,7 @@ mod body_buffer;
 pub(crate) mod boot_duration;
 mod bounded_json;
 #[cfg(feature = "build-metadata")]
+#[path = "modules/build_metadata/mod.rs"]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;

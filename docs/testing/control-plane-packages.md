@@ -62,3 +62,15 @@ concurrency-control, forecasting, k8s-deployment-provider, offload,
 runtime-config e sync-queue. `cargo test --locked --offline -p xtask` passa su
 macOS ARM64. I manifest degli altri oracoli continuano a identificare le
 revisioni da cui derivano le loro fixture.
+
+## Primo modulo
+
+Il controllo dei sorgenti riconosce le directory registrate e verifica
+gli import tra API e implementazioni. La fixture di architettura verifica
+anche tre archi vietati, compreso il re-export dell'implementazione.
+
+`build_metadata::api::BuildMetadata` espone i dati. Il produttore conserva
+la risoluzione una tantum. La prova HTTP confronta il JSON servito con
+la serializzazione della vista Rust, mantenendo i campi nullabili.
+La suite build-metadata e i 19 test OpenAPI mirati sono passati con
+`--features build-metadata,runtime-config` su macOS ARM64.
