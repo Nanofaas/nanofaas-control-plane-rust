@@ -42,7 +42,7 @@ Il riferimento strutturale Java è `2ecd0e8ae298569347a18b292f0db3a0d473e7f0`
 con il plugin Gradle `0.1.5`. Il riferimento per l'interoperabilità warm
 sarà quello della [issue Java #371](https://github.com/Nanofaas/nanofaas/issues/371).
 
-## Composizione
+### Composizione
 
 `tests/composition/source.json` registra percorso upstream e SHA-256 per
 ognuno dei 13 descrittori copiati byte per byte con `git show`. I tre provider
@@ -63,7 +63,7 @@ runtime-config e sync-queue. `cargo test --locked --offline -p xtask` passa su
 macOS ARM64. I manifest degli altri oracoli continuano a identificare le
 revisioni da cui derivano le loro fixture.
 
-## Primo modulo
+### Primo modulo
 
 Il controllo dei sorgenti riconosce le directory registrate e verifica
 gli import tra API e implementazioni. La fixture di architettura verifica
@@ -74,3 +74,40 @@ la risoluzione una tantum. La prova HTTP confronta il JSON servito con
 la serializzazione della vista Rust, mantenendo i campi nullabili.
 La suite build-metadata e i 19 test OpenAPI mirati sono passati con
 `--features build-metadata,runtime-config` su macOS ARM64.
+
+
+### Verifiche dell'incremento strutturale
+
+- Il checker dei sorgenti ha superato le 22 fixture in `source_rules` e la scansione del repository.
+  Rileva le dichiarazioni `#[path] mod` che attraversano un confine e riconosce i backend
+  dalle directory anche quando un file viene rinominato. Il controllo Cargo passa sui
+  2.117 profili del target `aarch64-apple-darwin`.
+- I cinque target `build_metadata`, `m3_async_queue`, `m3_sync_queue`,
+  `m3_queue_metrics` e `m3_concurrency_control` hanno superato 57 casi con le
+  feature `build-metadata,runtime-config,async-queue,sync-queue,concurrency-control`.
+  Passano anche le prove mirate dell'endpoint P2P e dell'inventario Kubernetes
+  su API simulata.
+- Con Gradle 0.1.5 e il build script Cargo ho confrontato i documenti OpenAPI
+  generati per core, java-default, Kubernetes e Docker. I quattro documenti
+  Rust coincidono byte per byte con Rust `1bb8dba`. I profili a provider singolo
+  dichiarano le stesse operazioni nei due port. Nel core Java documenta due
+  operazioni sulle repliche (10 contro 8) e nel profilo java-default documenta
+  dieci operazioni amministrative one-shot aggiuntive (27 contro 17). Rimangono
+  anche differenze negli schemi e nei metadati delle operazioni comuni.
+- La configurazione client dei provider e la gestione delle lease sono esercitate
+  con le fixture del repository. L'inventario Java mantiene le sue 2.676 coppie
+  sorgente/metodo e le revisioni storiche da cui derivano.
+
+### Lavoro residuo
+
+La famiglia deployment ha un contratto comune per risultati, lease e
+inventario. Il catalogo conserva percorsi distinti per la mutazione persistente
+di containerd e per Kubernetes/Docker. Le eccezioni ai confini nominano i
+chiamanti dei facade ancora coinvolti. Completare il passaggio per
+provisioning, scala, rimozione e ammissione mantenendo la pubblicazione
+dello stato dopo la persistenza e l'ownership delle lease.
+
+Completare la migrazione delle implementazioni rimaste piatte, il confronto
+dei pacchetti e le nuove misure di footprint e drain. Per le prove warm,
+fissare la revisione Java che integra #371 e verificare separatamente il
+watchdog one-shot.
