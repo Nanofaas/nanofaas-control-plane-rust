@@ -35,7 +35,7 @@ async fn state_with_kubernetes(fixture: &Fixture) -> AppState {
     let provider = Arc::new(KubernetesProvider::new(
         client,
         "fixture".into(),
-        KubernetesResourceBuilder::new(None, None),
+        KubernetesResourceBuilder::new(None),
     ));
     AppState::new_with_managed_provider(
         Config {

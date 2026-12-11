@@ -16,7 +16,7 @@ pub(crate) enum ManagedBackend<'a> {
     #[cfg(any(test, feature = "k8s-deployment-provider"))]
     Kubernetes(&'a KubernetesProvider),
     #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-    Docker(&'a DockerLifecycle, Option<&'a str>),
+    Docker(&'a DockerLifecycle),
 }
 
 impl ManagedLifecycle for ManagedBackend<'_> {
@@ -25,7 +25,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             Self::Kubernetes(provider) => provider.backend_id(),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider.backend_id(),
+            Self::Docker(provider) => provider.backend_id(),
         }
     }
 
@@ -37,7 +37,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(RegistrationFailure::Image),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(_, _)
+            Self::Docker(_)
                 if spec
                     .image_pull_secrets
                     .as_ref()
@@ -48,7 +48,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 ))
             }
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(_, _) => Ok(()),
+            Self::Docker(_) => Ok(()),
         }
     }
 
@@ -67,8 +67,8 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(|_| LifecycleOperationFailed),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .set_replicas(spec, replicas, *callback)
+            Self::Docker(provider) => provider
+                .set_replicas(spec, replicas)
                 .await
                 .map_err(|_| LifecycleOperationFailed),
         }
@@ -86,8 +86,8 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(|_| LifecycleOperationFailed),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .update_spec(target.spec, target.desired_replicas, _rollout, *callback)
+            Self::Docker(provider) => provider
+                .update_spec(target.spec, target.desired_replicas, _rollout)
                 .await
                 .map_err(|_| LifecycleOperationFailed),
         }
@@ -98,7 +98,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             Self::Kubernetes(provider) => provider.recovery_result(spec),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => {
+            Self::Docker(provider) => {
                 let name = spec.name.as_deref().expect("resolved function name");
                 ProvisionResult {
                     endpoint_url: None,
@@ -125,16 +125,18 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(|error| ProvisionFailure::Provider(error.cleanup_resources())),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .provision(spec, _desired_replicas, *callback)
-                .await
-                .map_err(|error| {
-                    if error.is_image_pull_failure() {
-                        ProvisionFailure::ImagePull
-                    } else {
-                        ProvisionFailure::Provider(error.cleanup_resources())
-                    }
-                }),
+            Self::Docker(provider) => {
+                provider
+                    .provision(spec, _desired_replicas)
+                    .await
+                    .map_err(|error| {
+                        if error.is_image_pull_failure() {
+                            ProvisionFailure::ImagePull
+                        } else {
+                            ProvisionFailure::Provider(error.cleanup_resources())
+                        }
+                    })
+            }
         }
     }
 
@@ -145,7 +147,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .validate_deprovision_target(target.spec, target.objects)
                 .map_err(|error| error.to_string()),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider
+            Self::Docker(provider) => provider
                 .validate_deprovision_target(
                     target.spec,
                     provider
@@ -170,7 +172,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(|error| error.cleanup_resources()),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider
+            Self::Docker(provider) => provider
                 .deprovision(
                     target.spec,
                     provider
@@ -195,12 +197,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => {
+            Self::Docker(provider) => {
                 let prefix = provider
                     .persisted_prefix(target.objects)
                     .map_err(|error| error.to_string())?;
                 provider
-                    .reconcile(target.spec, target.desired_replicas, *callback, prefix)
+                    .reconcile(target.spec, target.desired_replicas, prefix)
                     .await
                     .map_err(|error| error.to_string())
             }

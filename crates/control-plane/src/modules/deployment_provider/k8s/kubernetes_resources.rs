@@ -37,20 +37,16 @@ pub(crate) enum BuildError {
 }
 
 pub(crate) struct KubernetesResourceBuilder {
-    callback_url: Option<String>,
     image_pull_policy: String,
 }
 
 impl KubernetesResourceBuilder {
-    pub(crate) fn new(callback_url: Option<&str>, image_pull_policy: Option<&str>) -> Self {
+    pub(crate) fn new(image_pull_policy: Option<&str>) -> Self {
         let image_pull_policy = match image_pull_policy {
             Some(value) if !java_is_blank(value) => value.to_string(),
             _ => "Always".to_string(),
         };
-        Self {
-            callback_url: callback_url.map(str::to_string),
-            image_pull_policy,
-        }
+        Self { image_pull_policy }
     }
 
     pub(crate) fn validation_pod(&self, spec: &FunctionSpec) -> k8s_openapi::api::core::v1::Pod {
@@ -216,7 +212,7 @@ impl KubernetesResourceBuilder {
     }
 
     pub(crate) fn environment(&self, spec: &FunctionSpec) -> Vec<EnvVar> {
-        runtime_environment(spec, self.callback_url.as_deref())
+        runtime_environment(spec)
             .into_iter()
             .map(|(name, value)| EnvVar {
                 name,

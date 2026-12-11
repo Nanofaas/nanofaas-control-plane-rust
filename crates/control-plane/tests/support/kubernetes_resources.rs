@@ -3,8 +3,9 @@
 //! The 59-row JSONL file is authoritative. Inputs are reconstructed from the
 //! fixture itself; expected resources are never copied into this module. All
 //! recorded inputs, including null imagePullSecret elements, are now
-//! representable by the standard nullable-element binding and are compared
-//! exactly.
+//! representable by the standard nullable-element binding. Deployment rows
+//! predate the removal of warm callbacks, so the comparison drops only that
+//! obsolete environment variable from the historical reference.
 
 use crate::kubernetes_resources::{BuildError, KubernetesResourceBuilder, is_headless};
 use k8s_openapi::api::apps::v1::Deployment;
@@ -45,7 +46,6 @@ struct EnvEntry {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FixtureProperties {
-    callback_url: Option<String>,
     image_pull_policy: Option<String>,
 }
 
@@ -212,10 +212,7 @@ fn to_spec(input: &FixtureSpec) -> FunctionSpec {
 }
 
 fn builder_for(input: &FixtureSpec) -> KubernetesResourceBuilder {
-    KubernetesResourceBuilder::new(
-        input.properties.callback_url.as_deref(),
-        input.properties.image_pull_policy.as_deref(),
-    )
+    KubernetesResourceBuilder::new(input.properties.image_pull_policy.as_deref())
 }
 
 fn minimal_spec() -> FunctionSpec {
@@ -264,7 +261,14 @@ fn pod_spec(deployment: &Deployment) -> &PodSpec {
 
 fn assert_serialized<T: serde::Serialize>(id: &str, label: &str, actual: &T, expected: &Value) {
     let actual = serde_json::to_value(actual).expect("serialize resource");
-    assert_eq!(actual, *expected, "{id} {label}");
+    let mut expected = expected.clone();
+    if let Some(env) = expected
+        .pointer_mut("/spec/template/spec/containers/0/env")
+        .and_then(Value::as_array_mut)
+    {
+        env.retain(|entry| entry["name"] != "CALLBACK_URL");
+    }
+    assert_eq!(actual, expected, "{id} {label}");
 }
 
 #[test]
@@ -329,7 +333,7 @@ fn matches_all_published_resource_builder_rows() {
                 "{} output env order",
                 row.id
             );
-            let deployment = KubernetesResourceBuilder::new(None, None)
+            let deployment = KubernetesResourceBuilder::new(None)
                 .deployment(&spec)
                 .expect("binding deployment");
             assert_serialized(
@@ -429,7 +433,7 @@ fn deployment_and_service_preserve_name_and_internal_floor() {
         metrics: None,
         concurrency_control: None,
     });
-    let builder = KubernetesResourceBuilder::new(None, None);
+    let builder = KubernetesResourceBuilder::new(None);
     let deployment = builder.deployment(&spec).expect("deployment");
     assert_eq!(deployment.metadata.name.as_deref(), Some("fn-myFunc"));
     assert_eq!(deployment.spec.unwrap().replicas, Some(3));
@@ -460,7 +464,7 @@ fn hpa_preserves_order_of_resource_and_external_metrics() {
         ]),
         concurrency_control: None,
     });
-    let hpa = KubernetesResourceBuilder::new(None, None)
+    let hpa = KubernetesResourceBuilder::new(None)
         .hpa(&spec)
         .expect("hpa")
         .expect("hpa present");
@@ -474,7 +478,7 @@ fn hpa_preserves_order_of_resource_and_external_metrics() {
 fn image_pull_policy_defaults_follow_java_blank() {
     let spec = minimal_spec();
     for policy in [None, Some(""), Some("   "), Some("\u{001C}")] {
-        let deployment = KubernetesResourceBuilder::new(None, policy)
+        let deployment = KubernetesResourceBuilder::new(policy)
             .deployment(&spec)
             .expect("deployment");
         assert_eq!(
@@ -483,7 +487,7 @@ fn image_pull_policy_defaults_follow_java_blank() {
             "policy {policy:?}"
         );
     }
-    let deployment = KubernetesResourceBuilder::new(None, Some("IfNotPresent"))
+    let deployment = KubernetesResourceBuilder::new(Some("IfNotPresent"))
         .deployment(&spec)
         .expect("deployment");
     assert_eq!(
@@ -502,7 +506,7 @@ fn image_pull_secret_trim_uses_java_trim_not_rust_trim() {
         Some("\u{001C}".to_string()),
         Some("\u{00A0}".to_string()),
     ]);
-    let deployment = KubernetesResourceBuilder::new(None, None)
+    let deployment = KubernetesResourceBuilder::new(None)
         .deployment(&spec)
         .expect("deployment");
     let names: Vec<String> = pod_spec(&deployment)
@@ -535,7 +539,7 @@ fn hpa_average(target: Option<&str>) -> i32 {
         }]),
         concurrency_control: None,
     });
-    let hpa = KubernetesResourceBuilder::new(None, None)
+    let hpa = KubernetesResourceBuilder::new(None)
         .hpa(&spec)
         .expect("hpa")
         .expect("hpa present");
@@ -641,7 +645,7 @@ fn cpu_quantities_are_exact_and_precision_errors_are_typed() {
             }),
             limits: None,
         });
-        let deployment = KubernetesResourceBuilder::new(None, None).deployment(&spec)?;
+        let deployment = KubernetesResourceBuilder::new(None).deployment(&spec)?;
         Ok(container(&deployment)
             .resources
             .as_ref()
@@ -690,7 +694,7 @@ fn empty_optional_arrays_are_omitted() {
         metrics: Some(Vec::new()),
         concurrency_control: None,
     });
-    let builder = KubernetesResourceBuilder::new(None, None);
+    let builder = KubernetesResourceBuilder::new(None);
     let deployment = builder.deployment(&spec).expect("deployment");
     assert!(container(&deployment).command.is_none());
     assert!(pod_spec(&deployment).image_pull_secrets.is_none());

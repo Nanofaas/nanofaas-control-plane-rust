@@ -4,6 +4,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import signal
 import socket
 import subprocess
@@ -15,7 +16,7 @@ import time
 def request(port, method, path, body=None, headers=None):
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     try:
-        connection.request(method, path, None if body is None else json.dumps(body),
+        connection.request(method, path, body if body is None or isinstance(body, bytes) else json.dumps(body),
                            {'Content-Type': 'application/json', **(headers or {})})
         response = connection.getresponse()
         payload = response.read(1024 * 1024)
@@ -25,11 +26,11 @@ def request(port, method, path, body=None, headers=None):
 
 
 @contextmanager
-def child(command, environment, port, health):
+def child(command, environment, port, health, *, readiness_timeout=10):
     with tempfile.TemporaryFile() as logs:
         process = subprocess.Popen(command, env=environment, stdout=logs, stderr=logs)
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + readiness_timeout
             while True:
                 if process.poll() is not None:
                     logs.seek(0)
@@ -40,7 +41,8 @@ def child(command, environment, port, health):
                 except (OSError, http.client.HTTPException):
                     pass
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f'Readiness failed for {command[0]}')
+                    logs.seek(0)
+                    raise TimeoutError(f'Readiness failed for {command[0]}\n{logs.read().decode()}')
                 time.sleep(.02)
             yield process
         finally:
@@ -54,8 +56,8 @@ def child(command, environment, port, health):
 
 
 @contextmanager
-def callback_observer(api_port, *, record_limit=32):
-    """Forward actual SDK callbacks and record their control-plane acknowledgments."""
+def callback_observer(api_port, *, forward=True, record_limit=32):
+    """Record callbacks, forwarding them to the control plane in legacy mode."""
     records = []
     changed = threading.Condition()
 
@@ -64,6 +66,14 @@ def callback_observer(api_port, *, record_limit=32):
             pass
 
         def do_POST(self):
+            if not forward:
+                with changed:
+                    if len(records) < record_limit:
+                        records.append({'path': self.path})
+                    changed.notify_all()
+                self.send_response(204)
+                self.end_headers()
+                return
             self.connection.settimeout(5)
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= 1024 * 1024:
@@ -105,11 +115,13 @@ def callback_observer(api_port, *, record_limit=32):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+    if not forward and records:
+        raise AssertionError(('unexpected warm SDK callbacks during shutdown', records))
 
 
 @contextmanager
-def retry_proxy(function_port, *, record_limit=32):
-    """Fail each execution's first dispatch, then forward to the unchanged SDK."""
+def retry_proxy(function_port, *, retries=True, sdk_headers=None, record_limit=32):
+    """Record dispatches and forward them to the SDK, with optional retry injection."""
     records = []
     lock = threading.Lock()
 
@@ -134,17 +146,16 @@ def retry_proxy(function_port, *, record_limit=32):
                     'executionId': execution, 'attempt': self.headers.get('X-Dispatch-Attempt'),
                     'trace': self.headers.get('X-Trace-Id'), 'body': body,
                 })
-            if first:
+            if first and retries:
                 status = 503
                 response_body = b'{"error":{"code":"RUNTIME_STOPPING","message":"retry probe"}}'
                 response_headers = [('Content-Type', 'application/json'), ('Retry-After', '0')]
             else:
                 upstream = http.client.HTTPConnection('127.0.0.1', function_port, timeout=5)
                 try:
-                    upstream.request('POST', self.path, body, {
-                        name: value for name, value in self.headers.items()
-                        if name.lower() not in ('host', 'connection', 'content-length')
-                    })
+                    headers = {name: value for name, value in self.headers.items()
+                               if name.lower() not in ('host', 'connection', 'content-length')}
+                    upstream.request('POST', self.path, body, {**headers, **(sdk_headers or {})})
                     response = upstream.getresponse()
                     status = response.status
                     response_body = response.read(1024 * 1024 + 1)
@@ -176,9 +187,28 @@ def retry_proxy(function_port, *, record_limit=32):
         thread.join(timeout=5)
 
 
+def verify_sdk(server_binary, sdk_name, function_process, *, callbacks=False, **options):
+    if callbacks:
+        return verify_process(server_binary, sdk_name, function_process,
+                              callbacks=True, **options)
+    return {
+        inputs: verify_process(server_binary, sdk_name, function_process,
+                               warm_callback_inputs=inputs, **options)
+        for inputs in ('none', 'header', 'environment', 'both')
+    }
+
+
+def verify_invalid_json(port, handler_starts, headers):
+    for identity in ({}, {'X-Execution-Id': 'malformed-sdk-probe'}):
+        status, response = request(port, 'POST', '/invoke', b'{', {**headers, **identity})
+        if (status != 400 or response['error']['code'] != 'INVALID_JSON'
+                or not response['error']['message'].strip() or handler_starts.exists()):
+            raise AssertionError(('invalid SDK input', status, response, handler_starts.exists()))
+
+
 def verify_process(server_binary, sdk_name, function_process, *, callbacks=False,
                    retries=False, idempotency=False, verifies_metadata=False,
-                   binary_envelope=False):
+                   binary_envelope=False, warm_callback_inputs=None):
     if idempotency and not retries:
         raise ValueError("idempotency probe requires retries to count physical dispatches")
     function_name = f'{sdk_name}-sdk-probe'
@@ -194,25 +224,37 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
         if not key.startswith('NANOFAAS_') and key not in
         ('CALLBACK_URL', 'EXECUTION_ID', 'TRACE_ID', 'FUNCTION_HANDLER', 'HANDLER_MODULE',
          'FUNCTION_NAME', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONPYCACHEPREFIX',
-         'NODE_OPTIONS', 'NODE_PATH')
+         'NODE_OPTIONS', 'NODE_PATH', 'SDK_PROBE_HANDLER_STARTS')
         and key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
     }
     function_command, function_variables = function_process(function)
     function_environment = {**environment, **function_variables}
+    warm = warm_callback_inputs is not None
     with ExitStack() as stack:
-        if callbacks:
+        callback_headers = {}
+        if callbacks or warm:
             callback_port, callback_records, callback_changed = stack.enter_context(
-                callback_observer(api))
-            function_environment['CALLBACK_URL'] = (
-                f'http://127.0.0.1:{callback_port}/v1/internal/executions')
+                callback_observer(api, forward=callbacks))
+            callback_url = f'http://127.0.0.1:{callback_port}/v1/internal/executions'
+            if callbacks or warm_callback_inputs in ('environment', 'both'):
+                function_environment['CALLBACK_URL'] = callback_url
+            if warm_callback_inputs in ('header', 'both'):
+                callback_headers['X-Callback-Url'] = callback_url
+        if warm:
+            scratch = stack.enter_context(tempfile.TemporaryDirectory())
+            handler_starts = Path(scratch) / 'handler-starts'
+            function_environment['SDK_PROBE_HANDLER_STARTS'] = str(handler_starts)
         stack.enter_context(child(function_command, function_environment, function, '/health'))
+        if warm:
+            verify_invalid_json(function, handler_starts, callback_headers)
         stack.enter_context(child(
             [str(server_binary), '--experimental-in-memory', '--listen', f'127.0.0.1:{api}',
              '--management-listen', f'127.0.0.1:{management}'],
             environment, management, '/actuator/health'))
         endpoint_port = function
-        if retries:
-            endpoint_port, dispatch_records, dispatch_lock = stack.enter_context(retry_proxy(function))
+        if retries or warm:
+            endpoint_port, dispatch_records, dispatch_lock = stack.enter_context(
+                retry_proxy(function, retries=retries, sdk_headers=callback_headers))
         status, response = request(api, 'POST', '/v1/functions', {
             'name': function_name, 'image': 'unused', 'executionMode': 'EXTERNAL',
             'maxRetries': int(retries), 'endpointUrl': f'http://127.0.0.1:{endpoint_port}/invoke'})
@@ -255,13 +297,14 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
             if status != 200 or stored['status'] != 'success':
                 raise AssertionError((status, stored))
             result = {'functionStatus': selected_status, 'terminalStatus': stored['status']}
-            if retries:
+            if retries or warm:
                 with dispatch_lock:
                     attempts = [item for item in dispatch_records
                                 if item['executionId'] == response['executionId']]
-                if ([item['attempt'] for item in attempts] != ['1', '2']
+                expected_attempts = ['1', '2'] if retries else ['1']
+                if ([item['attempt'] for item in attempts] != expected_attempts
                         or any(item['trace'] != trace for item in attempts)
-                        or attempts[0]['body'] != attempts[1]['body']):
+                        or attempts[0]['body'] != attempts[-1]['body']):
                     raise AssertionError(attempts)
                 result['physicalDispatches'] = len(attempts)
             if callbacks:
@@ -304,4 +347,14 @@ def verify_process(server_binary, sdk_name, function_process, *, callbacks=False
                 result['keyedReplayStatus'] = replay_status
                 result['replayDispatched'] = False
             results.append(result)
+        if warm:
+            observed_starts = handler_starts.read_bytes()
+            if observed_starts != b'+' * len(cases):
+                raise AssertionError(('SDK handler starts', len(cases), observed_starts))
+            # The process remains alive while the observer waits for any queued POST.
+            with callback_changed:
+                if callback_changed.wait_for(lambda: bool(callback_records), timeout=1):
+                    raise AssertionError(('unexpected warm SDK callbacks', callback_records))
+            return {'invalidJsonStatus': 400, 'handlerStarts': len(observed_starts),
+                    'callbackPosts': len(callback_records), 'invocations': results}
         return results

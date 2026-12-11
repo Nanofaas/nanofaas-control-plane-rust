@@ -371,7 +371,6 @@ const SCALING_INPUTS: &[(&str, &str)] = &[
 #[cfg(feature = "k8s-deployment-provider")]
 const PROVIDER_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.k8s.namespace", "NANOFAAS_K8S_NAMESPACE"),
-    ("nanofaas.k8s.callback-url", "NANOFAAS_K8S_CALLBACKURL"),
     (
         "nanofaas.k8s.image-pull-policy",
         "NANOFAAS_K8S_IMAGEPULLPOLICY",
@@ -398,10 +397,6 @@ const CONTAINER_INPUTS: &[(&str, &str)] = &[
     (
         "nanofaas.container-local.namespace",
         "NANOFAAS_CONTAINERLOCAL_NAMESPACE",
-    ),
-    (
-        "nanofaas.container-local.callback-url",
-        "NANOFAAS_CONTAINERLOCAL_CALLBACKURL",
     ),
     (
         "nanofaas.container-local.cpuset",
@@ -544,14 +539,23 @@ const CONTAINERD_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_CONTAINERD_CGROUPSPATH",
     ),
     ("nanofaas.containerd.cpuset", "NANOFAAS_CONTAINERD_CPUSET"),
+];
+
+#[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+const CONTAINERD_INPUTS: &[(&str, &str)] = &[];
+
+/// Configuration retained for compatibility with deployments of older releases.
+const REMOVED_CALLBACK_INPUTS: &[(&str, &str)] = &[
+    ("nanofaas.k8s.callback-url", "NANOFAAS_K8S_CALLBACKURL"),
+    (
+        "nanofaas.container-local.callback-url",
+        "NANOFAAS_CONTAINERLOCAL_CALLBACKURL",
+    ),
     (
         "nanofaas.containerd.callback-url",
         "NANOFAAS_CONTAINERD_CALLBACKURL",
     ),
 ];
-
-#[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
-const CONTAINERD_INPUTS: &[(&str, &str)] = &[];
 
 fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
     SUPPORTED_INPUTS
@@ -750,11 +754,6 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         area: "the k8s-deployment-provider module (not built in the core-only binary)",
     },
     UnsupportedInput {
-        property: "nanofaas.k8s.callback-url",
-        env: "NANOFAAS_K8S_CALLBACKURL",
-        area: "the k8s-deployment-provider module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
         property: "nanofaas.k8s.image-pull-policy",
         env: "NANOFAAS_K8S_IMAGEPULLPOLICY",
         area: "the k8s-deployment-provider module (not built in the core-only binary)",
@@ -925,6 +924,7 @@ impl Environment {
 pub struct StartupInputs {
     pub config: Config,
     pub dump_config: bool,
+    pub removed_callback_properties: BTreeSet<&'static str>,
 }
 
 enum KeyBudget {
@@ -1015,6 +1015,7 @@ impl ParseState {
 /// environment value for a property the command line set is never parsed.
 pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs, String> {
     let mut state = ParseState::new();
+    let mut removed_callback_properties = BTreeSet::new();
     let mut index = 0;
     while index < args.len() {
         let argument = &args[index];
@@ -1029,7 +1030,10 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
             Some((name, value)) => (name, Some(value)),
             None => (body, None),
         };
-        if let Some(property) = supported_property(name) {
+        if let Some((property, _)) = REMOVED_CALLBACK_INPUTS.iter().find(|(key, _)| *key == name) {
+            required_value(args, &mut index, inline, name)?;
+            removed_callback_properties.insert(*property);
+        } else if let Some(property) = supported_property(name) {
             let value = required_value(args, &mut index, inline, name)?;
             apply_canonical_value(property, value, &format!("--{name}"), &mut state)?;
         } else if let Some(input) = unsupported_property(name) {
@@ -1121,9 +1125,16 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     finalize_containerd(&mut state, environment)?;
     finalize(&mut state)?;
+    removed_callback_properties.extend(
+        REMOVED_CALLBACK_INPUTS
+            .iter()
+            .filter(|(_, env)| environment.get(env).is_some())
+            .map(|(property, _)| *property),
+    );
     Ok(StartupInputs {
         config: state.config,
         dump_config: state.dump_config,
+        removed_callback_properties,
     })
 }
 
@@ -1493,10 +1504,6 @@ fn apply_canonical_value(
             state.config.k8s_namespace = Some(value.to_string());
         }
         #[cfg(feature = "k8s-deployment-provider")]
-        "nanofaas.k8s.callback-url" => {
-            state.config.k8s_callback_url = value.to_string();
-        }
-        #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.image-pull-policy" => {
             state.config.k8s_image_pull_policy = Some(value.to_string());
         }
@@ -1525,11 +1532,6 @@ fn apply_canonical_value(
         #[cfg(feature = "container-deployment-provider")]
         "nanofaas.container-local.namespace" => {
             state.config.container_local.namespace = Some(value.to_owned());
-        }
-        #[cfg(feature = "container-deployment-provider")]
-        "nanofaas.container-local.callback-url" => {
-            state.config.container_local.callback_url =
-                (!java_is_blank(value)).then(|| value.to_owned());
         }
         #[cfg(feature = "container-deployment-provider")]
         "nanofaas.container-local.cpuset" => {
@@ -1965,7 +1967,6 @@ fn apply_containerd(
         }
         "nanofaas.containerd.cgroups-path" => config.cgroups_path = text.map(str::to_owned),
         "nanofaas.containerd.cpuset" => config.cpuset = text.map(str::to_owned),
-        "nanofaas.containerd.callback-url" => config.callback_url = text.map(str::to_owned),
         _ => return Err(format!("unrecognized containerd property {property}")),
     }
     Ok(())
@@ -2185,6 +2186,7 @@ fn reject_unsupported_environment(environment: &Environment) -> Result<(), Strin
 
 fn is_supported_env(key: &str) -> bool {
     supported_inputs().any(|(_, env)| env == key)
+        || REMOVED_CALLBACK_INPUTS.iter().any(|(_, env)| *env == key)
         || (cfg!(any(feature = "async-queue", feature = "sync-queue"))
             && key == ASYNC_ENABLED_ENV_ALIAS)
 }
@@ -2463,7 +2465,6 @@ mod tests {
                 ("NANOFAAS_CONTAINERD_SYSTEMDCGROUP", "false"),
                 ("NANOFAAS_CONTAINERD_CGROUPSPATH", "canonical.slice"),
                 ("NANOFAAS_CONTAINERD_CPUSET", "2-3"),
-                ("NANOFAAS_CONTAINERD_CALLBACKURL", "http://10.90.0.1:8080"),
                 ("NANOFAAS_CONTAINERD_READINESSTIMEOUT", "22s"),
                 ("NANOFAAS_CONTAINERD_READINESSPOLLINTERVAL", "350ms"),
             ],
@@ -2491,10 +2492,6 @@ mod tests {
         assert!(!config.systemd_cgroup);
         assert_eq!(config.cgroups_path, "canonical.slice");
         assert_eq!(config.cpuset.as_deref(), Some("2-3"));
-        assert_eq!(
-            config.callback_url.as_deref(),
-            Some("http://10.90.0.1:8080")
-        );
         assert_eq!(config.readiness_timeout, Duration::from_secs(22));
         assert_eq!(config.readiness_poll_interval, Duration::from_millis(350));
     }
@@ -2583,10 +2580,6 @@ mod tests {
         #[cfg(feature = "k8s-deployment-provider")]
         {
             assert_eq!(config.k8s_namespace, None);
-            assert_eq!(
-                config.k8s_callback_url,
-                crate::config::DEFAULT_K8S_CALLBACK_URL
-            );
         }
         #[cfg(any(
             feature = "k8s-deployment-provider",
@@ -3471,14 +3464,12 @@ mod tests {
             &[
                 "--nanofaas.container-local.network-name=probe",
                 "--nanofaas.container-local.strict-memory=yes",
-                "--nanofaas.container-local.callback-url=",
             ],
             &[
                 ("NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER", "docker-java"),
                 ("NANOFAAS_CONTAINERLOCAL_NETWORKNAME", "ignored"),
                 ("NANOFAAS_CONTAINERLOCAL_BINDHOST", "::1"),
                 ("NANOFAAS_CONTAINERLOCAL_NAMESPACE", "edge-1"),
-                ("NANOFAAS_CONTAINERLOCAL_CALLBACKURL", "http://ignored"),
                 ("NANOFAAS_CONTAINERLOCAL_CPUSET", "0-3"),
                 (
                     "NANOFAAS_CONTAINERLOCAL_STRICTMEMORY",
@@ -3492,7 +3483,6 @@ mod tests {
         assert_eq!(local.network_name.as_deref(), Some("probe"));
         assert_eq!(local.bind_host, "::1");
         assert_eq!(local.namespace.as_deref(), Some("edge-1"));
-        assert_eq!(local.callback_url, None);
         assert_eq!(local.cpuset.as_deref(), Some("0-3"));
         assert!(local.strict_memory);
         assert_eq!(local.readiness_timeout, Duration::from_secs(3));
@@ -3534,8 +3524,6 @@ mod tests {
         {
             let namespace = parse_ok(&[], &[("NANOFAAS_K8S_NAMESPACE", " probe ")]);
             assert_eq!(namespace.k8s_namespace.as_deref(), Some(" probe "));
-            let callback = parse_ok(&[], &[("NANOFAAS_K8S_CALLBACKURL", "http://example")]);
-            assert_eq!(callback.k8s_callback_url, "http://example");
         }
 
         #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
@@ -3641,8 +3629,6 @@ mod tests {
         {
             let namespace = parse_ok(&["--nanofaas.k8s.namespace=probe"], &[]);
             assert_eq!(namespace.k8s_namespace.as_deref(), Some("probe"));
-            let callback = parse_ok(&["--nanofaas.k8s.callback-url=http://example"], &[]);
-            assert_eq!(callback.k8s_callback_url, "http://example");
             let policy = parse_ok(
                 &["--nanofaas.k8s.image-pull-policy=Never"],
                 &[("NANOFAAS_K8S_IMAGEPULLPOLICY", "IfNotPresent")],
@@ -3657,6 +3643,33 @@ mod tests {
 
         let spring = parse_err(&["--spring.profiles.active=prod"], &[]);
         assert!(spring.contains("spring.profiles.active"), "{spring}");
+    }
+
+    #[test]
+    fn removed_callback_settings_are_reported_without_configuring_a_provider() {
+        let args = [
+            "--nanofaas.k8s.callback-url=http://old",
+            "--nanofaas.container-local.callback-url",
+            "http://old",
+        ]
+        .map(str::to_owned);
+        let environment = Environment::from_pairs(&[
+            ("NANOFAAS_K8S_CALLBACKURL", "http://overridden"),
+            ("NANOFAAS_CONTAINERD_CALLBACKURL", ""),
+        ]);
+        let parsed = parse(&args, &environment).unwrap();
+        assert_eq!(
+            parsed.removed_callback_properties,
+            BTreeSet::from([
+                "nanofaas.k8s.callback-url",
+                "nanofaas.container-local.callback-url",
+                "nanofaas.containerd.callback-url",
+            ]),
+        );
+        assert_eq!(
+            serde_json::to_value(parsed.config).unwrap(),
+            serde_json::to_value(parse_ok(&[], &[])).unwrap(),
+        );
     }
 
     #[test]

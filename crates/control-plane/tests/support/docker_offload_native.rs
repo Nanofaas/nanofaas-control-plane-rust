@@ -41,7 +41,7 @@ async fn docker_native_one_shot_epoch_opens_and_retires_real_replicas() {
     })).unwrap();
     let spec =
         crate::resolve::resolve(spec, config.function_defaults, config.max_lifetime).unwrap();
-    let state = AppState::new_with_container_provider(config, Arc::clone(&provider), None)
+    let state = AppState::new_with_container_provider(config, Arc::clone(&provider))
         .await
         .unwrap();
     state.register_function(spec).await.unwrap();

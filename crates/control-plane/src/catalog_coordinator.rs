@@ -368,8 +368,6 @@ pub(crate) struct CatalogCoordinator {
     managed_provider: Option<Arc<KubernetesProvider>>,
     #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
     managed_container: Option<Arc<DockerLifecycle>>,
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
-    container_callback: Option<String>,
     /// Private feature/testing composition only: selects containerd for
     /// DEPLOYMENT registrations. No public configuration selects it.
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -410,11 +408,6 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider",
         ))]
         managed_container: Option<Arc<DockerLifecycle>>,
-        #[cfg(any(
-            all(test, unix),
-            feature = "container-deployment-provider",
-        ))]
-        container_callback: Option<String>,
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
@@ -432,8 +425,6 @@ impl CatalogCoordinator {
             managed_provider,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
             managed_container,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
-            container_callback,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd,
             limits,
@@ -991,7 +982,7 @@ impl CatalogCoordinator {
         let docker = self
             .managed_container
             .as_deref()
-            .map(|provider| ManagedBackend::Docker(provider, self.container_callback.as_deref()));
+            .map(ManagedBackend::Docker);
         #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
         let docker = None;
         docker

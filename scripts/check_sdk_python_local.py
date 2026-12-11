@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from sdk_process_check import verify_process
+from sdk_process_check import verify_sdk
 
 
 def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, idempotency=False):
@@ -21,7 +21,7 @@ def verify(server_binary, python, sdk_root, *, callbacks=False, retries=False, i
         }
         return command, environment
 
-    return verify_process(server_binary, 'python', function_process, callbacks=callbacks,
+    return verify_sdk(server_binary, 'python', function_process, callbacks=callbacks,
                           retries=retries, idempotency=idempotency)
 
 

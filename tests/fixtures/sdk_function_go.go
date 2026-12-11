@@ -16,6 +16,20 @@ func main() {
 
 	runtime := nanofaas.NewRuntime()
 	runtime.Register("probe", func(ctx context.Context, request nanofaas.InvocationRequest) (any, error) {
+		if path := os.Getenv("SDK_PROBE_HANDLER_STARTS"); path != "" {
+			starts, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if err != nil {
+				return nil, err
+			}
+			_, err = starts.WriteString("+")
+			closeErr := starts.Close()
+			if err != nil {
+				return nil, err
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+		}
 		input, ok := request.Input.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("expected a JSON object")

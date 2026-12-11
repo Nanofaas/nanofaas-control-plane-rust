@@ -3,6 +3,7 @@ use nanofaas_protocol::{FunctionSpec, RuntimeMode};
 
 pub(crate) const TIMEOUT_ENV: &str = "TIMEOUT_MS";
 pub(crate) const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
+pub(crate) const LEGACY_CALLBACK_ENV: &str = "CALLBACK_URL";
 
 const RESERVED_ENV: [&str; 6] = [
     "FUNCTION_NAME",
@@ -10,7 +11,7 @@ const RESERVED_ENV: [&str; 6] = [
     TIMEOUT_ENV,
     "EXECUTION_MODE",
     "WATCHDOG_CMD",
-    "CALLBACK_URL",
+    LEGACY_CALLBACK_ENV,
 ];
 
 /// Distinguishes an explicit runtime `null` from missing or invalid metadata.
@@ -32,10 +33,7 @@ pub(crate) fn inspected_timeout_ms(env: &[String]) -> Option<Option<i32>> {
 /// Shared runtime contract for Kubernetes and locally managed containers.
 /// Keep the default variables first and preserve the submitted environment's
 /// order for transports that expose it. The handler timeout permits override.
-pub(crate) fn runtime_environment(
-    spec: &FunctionSpec,
-    callback_url: Option<&str>,
-) -> Vec<(String, String)> {
+pub(crate) fn runtime_environment(spec: &FunctionSpec) -> Vec<(String, String)> {
     let timeout = spec
         .timeout_ms
         .map_or_else(|| "null".to_owned(), |timeout| timeout.to_string());
@@ -69,9 +67,6 @@ pub(crate) fn runtime_environment(
         .filter(|value| !java_is_blank(value))
     {
         env.push(("WATCHDOG_CMD".to_owned(), command.clone()));
-    }
-    if let Some(callback) = callback_url.filter(|value| !java_is_blank(value)) {
-        env.push(("CALLBACK_URL".to_owned(), callback.to_owned()));
     }
     if let Some(spec_env) = &spec.env {
         env.extend(

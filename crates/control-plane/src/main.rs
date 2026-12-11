@@ -16,6 +16,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let environment = startup_input::Environment::current();
     let parsed = startup_input::parse(args, &environment)?;
 
+    for property in parsed.removed_callback_properties {
+        eprintln!(
+            "warning: {property} is set but no longer has an effect. Warm functions answer over HTTP. Remove this setting."
+        );
+    }
     let config = parsed.config.normalized();
     config.validate().map_err(|error| error.to_string())?;
     if parsed.dump_config {
@@ -260,9 +265,6 @@ fn print_usage() {
             "  --nanofaas.k8s.namespace NAME                        Provider resource namespace (NANOFAAS_K8S_NAMESPACE; blank falls through to POD_NAMESPACE then default)."
         );
         println!(
-            "  --nanofaas.k8s.callback-url URL                      CALLBACK_URL pod environment (NANOFAAS_K8S_CALLBACKURL; Java default application URL)."
-        );
-        println!(
             "  --nanofaas.k8s.image-pull-policy POLICY              Image pull policy (NANOFAAS_K8S_IMAGEPULLPOLICY; default Always)."
         );
         println!(
@@ -282,9 +284,6 @@ fn print_usage() {
         );
         println!(
             "  --nanofaas.container-local.namespace NAME          Ownership namespace (NANOFAAS_CONTAINERLOCAL_NAMESPACE)."
-        );
-        println!(
-            "  --nanofaas.container-local.callback-url URL        Runtime callback address (NANOFAAS_CONTAINERLOCAL_CALLBACKURL)."
         );
         println!(
             "  --nanofaas.container-local.cpuset CPUS             CPU affinity (NANOFAAS_CONTAINERLOCAL_CPUSET)."

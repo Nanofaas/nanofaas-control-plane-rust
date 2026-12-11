@@ -303,14 +303,14 @@ async fn cli_lifecycle_rolls_back_start_failure_then_restores_and_deletes_by_id(
     .unwrap();
     let first = new_lifecycle();
     assert!(matches!(
-        first.provision(&spec, 1, None).await,
+        first.provision(&spec, 1).await,
         Err(DockerProviderError::Cli(CliError::StartFailed { id, .. })) if id == "failed-id"
     ));
-    first.provision(&spec, 1, None).await.unwrap();
+    first.provision(&spec, 1).await.unwrap();
     drop(first);
 
     let restarted = new_lifecycle();
-    restarted.reconcile(&spec, 1, None, PREFIX).await.unwrap();
+    restarted.reconcile(&spec, 1, PREFIX).await.unwrap();
     restarted.deprovision(&spec, PREFIX).await.unwrap();
     let args = fake.argv();
     assert_eq!(args[2], ["start", "failed-id"]);
@@ -380,7 +380,6 @@ async fn docker_cli_registration_reports_pull_failure_without_creating_container
                 ..Default::default()
             },
             Arc::new(provider),
-            None,
         )
         .await
         .unwrap();

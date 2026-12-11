@@ -20,6 +20,7 @@ const DEPLOYMENT_PATH: &str = "/apis/apps/v1/namespaces/probe/deployments/fn-pro
 
 fn spec(timeout_ms: i32, user_value: &str) -> FunctionSpec {
     let mut env = FunctionEnv::new();
+    env.insert("CALLBACK_URL".to_owned(), "http://shadowed".to_owned());
     env.insert("USER".to_string(), user_value.to_string());
     FunctionSpec {
         name: Some(FUNCTION.to_string()),
@@ -42,7 +43,7 @@ fn spec(timeout_ms: i32, user_value: &str) -> FunctionSpec {
 }
 
 fn builder() -> KubernetesResourceBuilder {
-    KubernetesResourceBuilder::new(Some("http://callback"), None)
+    KubernetesResourceBuilder::new(None)
 }
 
 fn desired_env_json(spec: &FunctionSpec) -> Value {
@@ -55,7 +56,6 @@ fn oracle_desired_env() -> Value {
         {"name": "WARM", "value": "true"},
         {"name": "TIMEOUT_MS", "value": "2000"},
         {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "2000"},
-        {"name": "CALLBACK_URL", "value": "http://callback"},
         {"name": "USER", "value": "new"}
     ])
 }

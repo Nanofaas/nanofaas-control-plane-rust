@@ -369,7 +369,6 @@ impl KubernetesProvider {
     #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
     pub(crate) async fn from_environment(
         configured_namespace: Option<&str>,
-        callback_url: Option<&str>,
         image_pull_policy: Option<&str>,
     ) -> Result<Self, ProviderBootstrapError> {
         let environment =
@@ -378,7 +377,7 @@ impl KubernetesProvider {
             .await
             .map_err(ProviderBootstrapError::Client)?;
         let namespace = environment.provider_namespace(configured_namespace);
-        let builder = KubernetesResourceBuilder::new(callback_url, image_pull_policy);
+        let builder = KubernetesResourceBuilder::new(image_pull_policy);
         let kube_client = client.client();
         let validation_namespace = configured_namespace
             .filter(|value| !crate::java_text::java_is_blank(value))
@@ -909,7 +908,7 @@ mod tests {
         let provider = KubernetesProvider::new(
             SharedTokenClient::for_watch(config).unwrap(),
             "probe".into(),
-            KubernetesResourceBuilder::new(None, None),
+            KubernetesResourceBuilder::new(None),
         );
         let name = "echo";
         let service = resource_name(name);
@@ -1010,7 +1009,7 @@ mod tests {
         let provider = KubernetesProvider::new(
             SharedTokenClient::for_watch(config).unwrap(),
             "probe".into(),
-            KubernetesResourceBuilder::new(None, None),
+            KubernetesResourceBuilder::new(None),
         );
         let records = ["one", "two"].map(|name| {
             let spec = serde_json::from_value(json!({"name": name, "image": "unused"})).unwrap();
@@ -1033,7 +1032,7 @@ mod tests {
         let provider = KubernetesProvider::new(
             SharedTokenClient::for_watch(config).unwrap(),
             "probe".into(),
-            KubernetesResourceBuilder::new(None, None),
+            KubernetesResourceBuilder::new(None),
         );
         fixture.set_contains("DELETE", "/namespaces/probe/", Reply::Status(200));
 

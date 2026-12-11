@@ -8,14 +8,14 @@ import argparse
 import json
 from pathlib import Path
 
-from sdk_process_check import child, request, verify_process
+from sdk_process_check import verify_sdk
 
 
 def verify(server_binary, function_binary, *, callbacks=False, retries=False, idempotency=False):
     def function_process(port):
         return [str(function_binary)], {'PORT': str(port)}
 
-    return verify_process(server_binary, 'rust', function_process, callbacks=callbacks,
+    return verify_sdk(server_binary, 'rust', function_process, callbacks=callbacks,
                           retries=retries, idempotency=idempotency, verifies_metadata=True)
 
 

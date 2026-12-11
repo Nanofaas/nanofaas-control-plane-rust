@@ -7,7 +7,7 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
-use crate::container_env::{HANDLER_TIMEOUT_ENV, TIMEOUT_ENV};
+use crate::container_env::{HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV};
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 use crate::deployment_result::{
     ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, NodeImage,
@@ -400,9 +400,9 @@ impl KubernetesResourceManager {
     }
 
     /// Restores persisted resources without destroying healthy ones. Persisted
-    /// names are validated before any I/O. Existing Deployment/headless Service
-    /// are left alone, missing pieces are created, non-HPA replicas are scaled
-    /// only when mismatched, HPA replicas are never overwritten. Partial
+    /// names are validated before any I/O. Reconcile the function environment
+    /// and create missing pieces. Scale non-HPA replicas only when mismatched.
+    /// HPA replicas are left to their controller. Partial
     /// progress is not rolled back; a later retry completes it.
     pub(crate) async fn reconcile(
         &self,
@@ -424,7 +424,7 @@ impl KubernetesResourceManager {
         let hpa_managed = hpa_owns_scaling(spec.scaling_config.as_ref());
 
         if let Some(deployment) = existing_deployment {
-            self.reconcile_timeout(
+            self.reconcile_function_environment(
                 &deployment_api,
                 &deployment_name,
                 &deployment,
@@ -483,7 +483,7 @@ impl KubernetesResourceManager {
         Ok(())
     }
 
-    async fn reconcile_timeout(
+    async fn reconcile_function_environment(
         &self,
         api: &Api<Deployment>,
         name: &str,
@@ -504,16 +504,19 @@ impl KubernetesResourceManager {
             return Ok(());
         };
 
-        // A failed live PATCH may leave these catalog-owned values stale after
-        // restart. Merge by name to preserve sidecars and other environment entries.
+        // Repair catalog-owned timeouts and retire the callback URL injected by
+        // older releases. Merge by name to preserve the rest of the Pod template.
         let live = container.env.as_deref().unwrap_or_default();
-        let updates: Vec<_> = builder
+        let mut updates: Vec<_> = builder
             .environment(spec)
             .into_iter()
             .filter(|env| matches!(env.name.as_str(), TIMEOUT_ENV | HANDLER_TIMEOUT_ENV))
             .filter(|desired| !live.contains(desired))
             .map(|env| json!({"name": env.name, "value": env.value, "valueFrom": null}))
             .collect();
+        if live.iter().any(|env| env.name == LEGACY_CALLBACK_ENV) {
+            updates.push(json!({"name": LEGACY_CALLBACK_ENV, "$patch": "delete"}));
+        }
         if updates.is_empty() {
             return Ok(());
         }

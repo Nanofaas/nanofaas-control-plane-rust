@@ -81,7 +81,7 @@ async fn image_validation_cleans_up_only_the_acknowledged_pod_uid() {
     function.image_pull_secrets = Some(vec![None, Some("  edge-registry  ".into())]);
     let result = manager(fixture.addr)
         .validate_image(
-            &KubernetesResourceBuilder::new(None, Some("Never")),
+            &KubernetesResourceBuilder::new(Some("Never")),
             &function,
             NAMESPACE,
         )
@@ -117,7 +117,7 @@ async fn image_validation_does_not_consume_a_replacement_pod_status() {
     let mut running = created;
     running["status"] = json!({"phase":"Running"});
     let manager = manager(fixture.addr);
-    let builder = KubernetesResourceBuilder::new(None, Some("IfNotPresent"));
+    let builder = KubernetesResourceBuilder::new(Some("IfNotPresent"));
     let function = spec(ScalingStrategy::Internal, 1, 3);
 
     fixture.push("GET", VALIDATION_POD, Reply::Json(200, running.clone()));
@@ -209,7 +209,7 @@ async fn image_validation_distinguishes_auth_invalid_names_and_never_pull() {
         let error = tokio::time::timeout(
             Duration::from_secs(2),
             manager.validate_image(
-                &KubernetesResourceBuilder::new(None, Some(policy)),
+                &KubernetesResourceBuilder::new(Some(policy)),
                 &function,
                 NAMESPACE,
             ),
@@ -303,7 +303,7 @@ fn spec(strategy: ScalingStrategy, min_replicas: i32, max_replicas: i32) -> Func
 }
 
 fn builder() -> KubernetesResourceBuilder {
-    KubernetesResourceBuilder::new(None, None)
+    KubernetesResourceBuilder::new(None)
 }
 
 fn deployment_for(spec: &FunctionSpec) -> Deployment {
@@ -1209,6 +1209,68 @@ async fn reconcile_leaves_healthy_non_hpa_resources_unchanged() {
         ],
     );
     no_writes(&requests);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn reconcile_removes_callback_from_existing_function_environment() {
+    let fixture = Fixture::start().await;
+    let spec = spec(ScalingStrategy::Internal, 1, 10);
+    let mut existing = deployment_json(&spec, 4, Some(3), Some(4), Some(3));
+    existing["metadata"]["resourceVersion"] = json!("42");
+    let containers = existing["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    containers[0]["env"].as_array_mut().unwrap().extend([
+        json!({"name": "CALLBACK_URL", "value": "http://legacy"}),
+        json!({"name": "ADDED_BY_OPERATOR", "value": "keep"}),
+    ]);
+    containers.insert(
+        0,
+        json!({
+            "name": "sidecar", "image": "sidecar:1",
+            "env": [{"name": "CALLBACK_URL", "value": "http://sidecar"}],
+        }),
+    );
+
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
+    fixture.push(
+        "GET",
+        SERVICE_PATH,
+        Reply::Json(200, service_json(&spec, true)),
+    );
+    fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Json(200, existing));
+    fixture.push("GET", HPA_PATH, Reply::Status(404));
+
+    manager(fixture.addr)
+        .reconcile(&builder(), &spec, 4, &valid_objects())
+        .await
+        .unwrap();
+
+    let requests = fixture.requests();
+    assert_requests(
+        &requests,
+        &[
+            ("GET", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("PATCH", DEPLOYMENT_PATH),
+            ("GET", HPA_PATH),
+        ],
+    );
+    assert_eq!(
+        requests[2].content_type.as_deref(),
+        Some("application/strategic-merge-patch+json")
+    );
+    assert_eq!(
+        requests[2].json(),
+        json!({
+            "metadata": {"resourceVersion": "42"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "function",
+                "env": [{"name": "CALLBACK_URL", "$patch": "delete"}],
+            }]}}},
+        })
+    );
     fixture.shutdown().await;
 }
 

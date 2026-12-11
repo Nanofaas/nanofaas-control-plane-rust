@@ -421,15 +421,11 @@ impl DockerLifecycle {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
     ) -> Result<ProvisionResult, DockerProviderError> {
         let function = function_name(spec)?;
         let prefix = self.prefix_for(function);
         let provider = self.provider_for(function, &prefix, enabled_for(spec))?;
-        match provider
-            .provision(spec, desired_replicas, callback_url)
-            .await
-        {
+        match provider.provision(spec, desired_replicas).await {
             Ok(mut result) => {
                 self.add_runtime_adapter(&mut result.deployment_objects);
                 Ok(result)
@@ -448,7 +444,6 @@ impl DockerLifecycle {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
         saved_prefix: &str,
     ) -> Result<ProvisionResult, DockerProviderError> {
         if spec
@@ -460,9 +455,7 @@ impl DockerLifecycle {
             ));
         }
         let provider = self.provider_for(function_name(spec)?, saved_prefix, enabled_for(spec))?;
-        let mut result = provider
-            .reconcile(spec, desired_replicas, callback_url)
-            .await?;
+        let mut result = provider.reconcile(spec, desired_replicas).await?;
         self.add_runtime_adapter(&mut result.deployment_objects);
         Ok(result)
     }
@@ -522,7 +515,6 @@ impl DockerLifecycle {
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
-        callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         let provider = self.existing(function_name(spec)?).ok_or_else(|| {
             DockerProviderError::InvalidSpec("function has no Docker deployment".to_owned())
@@ -533,9 +525,7 @@ impl DockerLifecycle {
             ));
         }
         provider.scale_down(spec, desired_replicas).await?;
-        provider
-            .scale_up(spec, desired_replicas, callback_url)
-            .await
+        provider.scale_up(spec, desired_replicas).await
     }
 
     pub(crate) async fn update_spec(
@@ -543,14 +533,11 @@ impl DockerLifecycle {
         spec: &FunctionSpec,
         desired_replicas: i32,
         rollout: bool,
-        callback_url: Option<&str>,
     ) -> Result<(), DockerProviderError> {
         let provider = self.existing(function_name(spec)?).ok_or_else(|| {
             DockerProviderError::InvalidSpec("function has no Docker deployment".to_owned())
         })?;
-        provider
-            .update_spec(spec, desired_replicas, rollout, callback_url)
-            .await
+        provider.update_spec(spec, desired_replicas, rollout).await
     }
 
     #[cfg(any(offload_one_shot, test))]

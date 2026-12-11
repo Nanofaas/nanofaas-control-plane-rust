@@ -121,7 +121,7 @@ git -C "${JAVA_CHECKOUT:-../nanofaas}" archive "$base" -- sdks/javascript |
 )
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_javascript_local.py --server-binary "$1" \
-    --node "$2" --sdk-root "$3"' \
+    --node "$2" --sdk-root "$3" --callbacks' \
   sh "$SERVER_BINARY" "$(command -v node)" "$stage/sdks/javascript"
 ```
 
@@ -156,7 +156,7 @@ mkdir "$stage/tmp"
 )
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_go_local.py --server-binary "$1" \
-    --function-binary "$2"' sh "$SERVER_BINARY" "$stage/probe"
+    --function-binary "$2" --callbacks' sh "$SERVER_BINARY" "$stage/probe"
 ```
 
 ## Unchanged Java Lite SDK runtime
@@ -200,7 +200,7 @@ classpath="$stage/classes:$stage/jars/*:$stage/sdks/java-lite/src/main/resources
 classpath="$classpath:$stage/platform/libs/logging-runtime/src/main/resources"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_java_lite_local.py \
-    --server-binary "$1" --java "$2" --classpath "$3"' \
+    --server-binary "$1" --java "$2" --classpath "$3" --callbacks' \
   sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
 ```
 
@@ -252,7 +252,7 @@ classpath="$stage/classes:$stage/sdks/java/src/main/resources:$classpath"
 classpath="$stage/platform/libs/logging-runtime/src/main/resources:$classpath"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_java_spring_local.py \
-    --server-binary "$1" --java "$2" --classpath "$3"' \
+    --server-binary "$1" --java "$2" --classpath "$3" --callbacks' \
   sh "$SERVER_BINARY" "$(command -v java)" "$classpath"
 ```
 
@@ -308,7 +308,7 @@ for sdk in java java-lite; do
   mkdir -p "$STAGE/$sdk"
   javac -proc:none -encoding UTF-8 -cp "$classpath" -d "$STAGE/$sdk" "$fixture"
   python3 -B "$probe" --binary-envelope --server-binary "$SERVER_BINARY" \
-    --java "$(command -v java)" --classpath "$STAGE/$sdk:$classpath"
+    --java "$(command -v java)" --classpath "$STAGE/$sdk:$classpath" --callbacks
 done
 ```
 
@@ -350,7 +350,7 @@ cargo run --locked --offline -p xtask -- recipe assemble \
   --recipe recipes/core.yaml --output "$ARTIFACT"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_python_keyed_load_local.py \
-    --artifact "$1" --python "$2" --sdk-root "$3"' sh "$ARTIFACT" "$PYTHON" "$SDK_ROOT"
+    --artifact "$1" --python "$2" --sdk-root "$3" --callbacks' sh "$ARTIFACT" "$PYTHON" "$SDK_ROOT"
 ```
 
 ### Recheck on the isolated packaging cache

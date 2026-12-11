@@ -59,7 +59,7 @@ fn management_shared(addr: SocketAddr) -> SharedTokenClient {
 }
 
 fn builder() -> KubernetesResourceBuilder {
-    KubernetesResourceBuilder::new(None, None)
+    KubernetesResourceBuilder::new(None)
 }
 
 fn provider(fixture: &Fixture) -> KubernetesProvider {
