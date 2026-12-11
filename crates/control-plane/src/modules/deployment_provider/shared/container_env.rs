@@ -3,6 +3,7 @@ use nanofaas_protocol::{FunctionSpec, RuntimeMode};
 
 pub(crate) const TIMEOUT_ENV: &str = "TIMEOUT_MS";
 pub(crate) const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
+pub(crate) const LEGACY_CALLBACK_ENV: &str = "CALLBACK_URL";
 
 const RESERVED_ENV: [&str; 6] = [
     "FUNCTION_NAME",
@@ -10,7 +11,7 @@ const RESERVED_ENV: [&str; 6] = [
     TIMEOUT_ENV,
     "EXECUTION_MODE",
     "WATCHDOG_CMD",
-    "CALLBACK_URL",
+    LEGACY_CALLBACK_ENV,
 ];
 
 /// Distinguishes an explicit runtime `null` from missing or invalid metadata.

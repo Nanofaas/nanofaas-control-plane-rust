@@ -1213,6 +1213,68 @@ async fn reconcile_leaves_healthy_non_hpa_resources_unchanged() {
 }
 
 #[tokio::test]
+async fn reconcile_removes_callback_from_existing_function_environment() {
+    let fixture = Fixture::start().await;
+    let spec = spec(ScalingStrategy::Internal, 1, 10);
+    let mut existing = deployment_json(&spec, 4, Some(3), Some(4), Some(3));
+    existing["metadata"]["resourceVersion"] = json!("42");
+    let containers = existing["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    containers[0]["env"].as_array_mut().unwrap().extend([
+        json!({"name": "CALLBACK_URL", "value": "http://legacy"}),
+        json!({"name": "ADDED_BY_OPERATOR", "value": "keep"}),
+    ]);
+    containers.insert(
+        0,
+        json!({
+            "name": "sidecar", "image": "sidecar:1",
+            "env": [{"name": "CALLBACK_URL", "value": "http://sidecar"}],
+        }),
+    );
+
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
+    fixture.push(
+        "GET",
+        SERVICE_PATH,
+        Reply::Json(200, service_json(&spec, true)),
+    );
+    fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Json(200, existing));
+    fixture.push("GET", HPA_PATH, Reply::Status(404));
+
+    manager(fixture.addr)
+        .reconcile(&builder(), &spec, 4, &valid_objects())
+        .await
+        .unwrap();
+
+    let requests = fixture.requests();
+    assert_requests(
+        &requests,
+        &[
+            ("GET", DEPLOYMENT_PATH),
+            ("GET", SERVICE_PATH),
+            ("PATCH", DEPLOYMENT_PATH),
+            ("GET", HPA_PATH),
+        ],
+    );
+    assert_eq!(
+        requests[2].content_type.as_deref(),
+        Some("application/strategic-merge-patch+json")
+    );
+    assert_eq!(
+        requests[2].json(),
+        json!({
+            "metadata": {"resourceVersion": "42"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "function",
+                "env": [{"name": "CALLBACK_URL", "$patch": "delete"}],
+            }]}}},
+        })
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
     let fixture = Fixture::start().await;
     let previous = spec(ScalingStrategy::Internal, 1, 10);
