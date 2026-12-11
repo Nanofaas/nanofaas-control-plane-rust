@@ -424,10 +424,7 @@ impl DockerLifecycle {
         Ok(result)
     }
 
-    /// Validate that the persisted prefix belongs to this function and the
-    /// configured namespace before any detach or Engine mutation. A prefix from
-    /// another function, namespace or a blank value is not owned by this
-    /// lifecycle and must not be deleted.
+    /// Read the persisted identity after validating the runtime adapter.
     pub(crate) fn persisted_prefix<'a>(
         &self,
         objects: &'a BTreeMap<String, String>,
@@ -442,6 +439,10 @@ impl DockerLifecycle {
             .map(String::as_str)
     }
 
+    /// Validate that the persisted prefix belongs to this function and the
+    /// configured namespace before any detach or Engine mutation. A prefix from
+    /// another function, namespace or a blank value is not owned by this
+    /// lifecycle and must not be deleted.
     pub(crate) fn validate_deprovision_target(
         &self,
         spec: &FunctionSpec,
