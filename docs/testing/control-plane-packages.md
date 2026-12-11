@@ -112,13 +112,49 @@ La suite build-metadata e i 19 test OpenAPI mirati sono passati con
 - La configurazione client dei provider e la gestione delle lease sono esercitate
   con le fixture del repository. L'inventario Java mantiene le sue 2.676 coppie
   sorgente/metodo e le revisioni storiche da cui derivano.
-
 - L'estrazione del lifecycle ha passato su Linux ARM64 42 test mirati per
   Kubernetes, 1.704 test per il profilo Docker (16 ignorati) e 59 test per
   containerd (2 integrazioni ignorate). Il profilo core compila con
   `--no-default-features`. Le suite dei provider usano fixture locali.
+- La suite workspace del candidato ha passato 1.984 test con 31 ignorati.
+  `scripts/check_architecture.sh` ha verificato 2.117 composizioni Cargo sul
+  target macOS ARM64 e le 11 regole sui riferimenti riconosciuti nel sorgente.
 
-### Lavoro residuo
+### Confronto breve del core
+
+Rust 1.100.1 su Linux ARM64, preset `core`, profilo Cargo `release`, stesso
+ambiente per le due revisioni. Ogni eseguibile ha completato una prova e un
+ciclo da 20 richieste a 10 richieste/s, senza errori o rifiuti. Il picco RSS
+è il massimo osservato tra prova e ciclo. I tempi indicano quando tutti e
+cinque i contatori di risorse sono tornati a zero, con TTL di 30 secondi.
+
+| Revisione | Eseguibile (byte) | Picco RSS (MiB) | Svuotamento prova / ciclo (s) |
+| --- | ---: | ---: | ---: |
+| Baseline `1bb8dba00e98` | 8.105.032 | 4,61 | 30,064 / 30,020 |
+| Candidato `3fb9dda1a01a` | 8.105.632 | 4,61 | 30,071 / 29,998 |
+
+I sette scenari `check_core_workload_local.py` hanno prodotto gli stessi
+contatori. Il caso retry ha completato la richiesta dopo due chiamate
+upstream su entrambe le revisioni. La prova breve misura un carico locale
+EXTERNAL con upstream loopback e non copre la saturazione.
+
+- SHA-256 eseguibile baseline `7394b6381f8d398aa59b53822c4156aa02331135159051d238f80faae9e9cd59`.
+- SHA-256 eseguibile candidato `f4b6e6057c85e3072bdbae65b17d06affe944a6a0a1fedd430cd8ded41c4b6d8`.
+
+Per riprodurre la misura, eseguire i comandi da ciascuna revisione con una directory di output distinta.
+
+```sh
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- build \
+  --preset core --profile release --output artifacts/core-checkpoint
+python3 scripts/check_core_workload_local.py \
+  --binary artifacts/core-checkpoint/nanofaas-control-plane --composition core
+python3 scripts/measure_local.py --smoke \
+  --binary artifacts/core-checkpoint/nanofaas-control-plane \
+  --manifest artifacts/core-checkpoint/artifact-manifest.json \
+  --output artifacts/core-checkpoint-smoke
+```
+
+### Contratto di lifecycle
 
 Il coordinatore usa il contratto condiviso per registrazione, aggiornamento,
 scala, rimozione e ripristino di Kubernetes e Docker. L'invocazione usa la
@@ -130,7 +166,8 @@ che il provider pubblichi le repliche o ritiri gli oggetti corrispondenti.
 La composizione e la riconciliazione specifica di containerd usano ancora
 accessi espliciti alle implementazioni, delimitati dal controllo sorgente.
 
-Completare la migrazione delle implementazioni rimaste piatte, il confronto
-dei pacchetti e le nuove misure di footprint e drain. Per le prove warm,
-fissare la revisione Java che integra #371 e verificare separatamente il
-watchdog one-shot.
+### Lavoro residuo
+
+Completare la migrazione delle implementazioni rimaste piatte e il confronto
+dei pacchetti. Per le prove warm, fissare la revisione Java che integra #371
+e verificare separatamente il watchdog one-shot.
