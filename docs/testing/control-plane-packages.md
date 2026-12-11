@@ -169,8 +169,46 @@ dell'avvio, poi salva le repliche pronte prima di aprire l'ammissione. Le prove
 simulano anche errori di scrittura in entrambi i punti. Le utilità dei tre
 backend sono riunite nella cartella della famiglia deployment.
 
+### Layout dei moduli opzionali
+
+Forecasting, WASM, concurrency-control, offload e P2P hanno le implementazioni
+nelle rispettive cartelle. La finestra di previsione espone una vista in sola
+lettura a offload e conserva la selezione del modello per la singola query.
+Offload dichiara le rotte P2P attraverso `ApplicationRoute` e `PeerSelection`.
+La gestione delle richieste, i limiti e i timeout restano nel servizio P2P.
+Il controllo sorgente esercita sia l'import dell'API sia il rifiuto di un
+accesso diretto all'implementazione della membership.
+
+La coda asincrona continua a usare il motore comune. Le superfici riservate
+per async-queue e forecasting-WASM rimangono nella mappa dei contratti.
+
+### Confronto finale della composizione e dell'OpenAPI
+
+Java `2ecd0e8ae298569347a18b292f0db3a0d473e7f0` con plugin Gradle `0.1.5`
+e il candidato Rust selezionano gli stessi moduli per i cinque profili.
+L'OpenAPI Rust, generata su Linux ARM64, è identica byte per byte alla
+baseline Rust `1bb8dba00e983098c92908396b6f0cb4392c669f` in tutti e cinque i
+profili. I tre profili con un singolo provider espongono le stesse operazioni
+in Java e Rust. Il confronto YAML mostra anche differenze preesistenti nelle
+definizioni delle operazioni comuni e negli schemi condivisi.
+
+| Profilo | Operazioni Java | Operazioni Rust | Operazioni presenti solo in Java |
+| --- | ---: | ---: | --- |
+| Core | 10 | 8 | Lettura e modifica del numero di repliche |
+| `java-default` | 27 | 17 | Dieci operazioni amministrative one-shot |
+| Kubernetes | 10 | 10 | Nessuna |
+| Docker | 10 | 10 | Nessuna |
+| Containerd | 10 | 10 | Nessuna |
+
+Per riprodurre le selezioni, usare `:control-plane:printSelectedControlPlaneModules`
+in Java e `cargo run --locked -p xtask -- modules validate` in Rust. Per i
+singoli provider selezionare un ID esplicito, per `java-default` usare i
+preset e per il core selezionare `none` in Java e `--preset core` in Rust.
+La generazione usa `:control-plane:composeControlPlaneOpenApi` e il file
+`openapi-composed.yaml` prodotto dal build script Cargo. La compilazione
+Rust di containerd richiede Linux.
+
 ### Lavoro residuo
 
-Completare la migrazione delle implementazioni rimaste piatte fuori dalla
-famiglia deployment e il confronto dei pacchetti. Per le prove warm, fissare la revisione Java che integra #371
+Ridurre i collegamenti espliciti di composizione. Per le prove warm, fissare la revisione Java che integra #371
 e verificare separatamente il watchdog one-shot.

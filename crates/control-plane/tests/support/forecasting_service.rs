@@ -10,7 +10,7 @@ const SECOND: i128 = 1_000_000_000;
 mod concurrent_queries {
     use super::*;
     use crate::config::ForecastProvider;
-    use crate::forecast_observations::ForecastStatus;
+    use crate::forecasting::holt::ForecastStatus;
     use std::{cell::Cell, cell::RefCell, sync::mpsc, thread};
 
     const WAIT: Duration = Duration::from_secs(3);
@@ -232,7 +232,7 @@ fn record_first_arrival(service: &Forecasting, generation: &FunctionGeneration) 
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_forecast_is_missing_for_empty_or_nonmatching_observations_and_guest_traps() {
-    use crate::forecast_observations::ForecastStatus::{Available, Missing};
+    use crate::forecasting::holt::ForecastStatus::{Available, Missing};
 
     let service = wasm_service(Duration::from_secs(1), || SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
@@ -313,7 +313,7 @@ fn wasm_forecast_is_missing_for_empty_or_nonmatching_observations_and_guest_trap
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_preserves_stale_zero_as_a_forecast_value() {
-    use crate::forecast_observations::ForecastStatus::Stale;
+    use crate::forecasting::holt::ForecastStatus::Stale;
     let service = wasm_service(Duration::from_secs(10), || 24 * SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
     record_first_arrival(&service, &generation);
@@ -335,7 +335,7 @@ fn wasm_preserves_stale_zero_as_a_forecast_value() {
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_forecast_weights_partial_windows_and_holds_the_capped_tail() {
-    use crate::forecast_observations::ForecastStatus::Available;
+    use crate::forecasting::holt::ForecastStatus::Available;
 
     let service = wasm_service(Duration::from_secs(1), || 2 * SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
@@ -439,7 +439,7 @@ fn waiting_for_the_wasm_guest_does_not_block_recording_arrivals() {
 #[test]
 fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
     use crate::config::ForecastProvider;
-    use crate::forecast_observations::ForecastStatus;
+    use crate::forecasting::holt::ForecastStatus;
     use std::{sync::Barrier, thread};
 
     const WINDOW: i128 = 1_000_000_000;
@@ -503,7 +503,7 @@ fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
 #[tokio::test]
 async fn runtime_config_switches_native_forecasts_and_restores_the_original_selection() {
     use crate::config::{Config, ForecastProvider};
-    use crate::forecast_observations::ForecastStatus;
+    use crate::forecasting::holt::ForecastStatus;
     use crate::runtime_config::{RuntimeConfig, routes};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
@@ -589,21 +589,26 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
     assert_eq!(original["ariOrder"], 3);
 
     let window = || service.window("edge", "edge", START, START + 2 * WINDOW);
-    let expected =
-        include_str!("../../../../tools/java-oracles/forecasting-native-models/selection.tsv");
-    let assert_rate = |window: &ForecastWindow<'_>, provider, case| {
+    fn assert_rate(
+        window: &impl ForecastRead,
+        generation: &FunctionGeneration,
+        provider: ForecastProvider,
+        case: &str,
+    ) {
+        let expected =
+            include_str!("../../../../tools/java-oracles/forecasting-native-models/selection.tsv");
         let oracle = expected
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .find_map(|(name, rate)| (name == case).then_some(rate))
             .unwrap_or_else(|| panic!("missing Java oracle {case}"));
-        let estimate = window.forecast(&generation).unwrap();
+        let estimate = window.forecast(generation).unwrap();
         assert_eq!(window.provider(), provider);
         assert_eq!(estimate.status, ForecastStatus::Available);
         assert_eq!(estimate.rate, Some(oracle.parse().unwrap()), "{case}");
-    };
+    }
     let held = window();
-    assert_rate(&held, ForecastProvider::Holt, "holt_0.2");
+    assert_rate(&held, &generation, ForecastProvider::Holt, "holt_0.2");
 
     let mut restore = original.clone();
     let restore = restore.as_object_mut().unwrap();
@@ -633,8 +638,8 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
     {
         let updated = request("PATCH", json!({"expectedRevision":index,"values":values})).await;
         assert_eq!(updated["revision"], index + 1);
-        assert_rate(&window(), provider, case);
-        assert_rate(&held, ForecastProvider::Holt, "holt_0.2");
+        assert_rate(&window(), &generation, provider, case);
+        assert_rate(&held, &generation, ForecastProvider::Holt, "holt_0.2");
     }
     assert_eq!(request("GET", Value::Null).await, original);
     runtime.join_shutdown().await.unwrap();
@@ -645,7 +650,7 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
 #[test]
 fn switching_from_holt_to_ari_reuses_the_same_closed_windows() {
     use crate::config::ForecastProvider;
-    use crate::forecast_observations::ForecastStatus;
+    use crate::forecasting::holt::ForecastStatus;
     use std::cell::Cell;
 
     thread_local! {

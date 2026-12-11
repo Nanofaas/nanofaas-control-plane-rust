@@ -103,12 +103,14 @@ pub use state::{AppState, AppStateError};
 pub(crate) mod http_pool;
 
 #[cfg(any(test, feature = "concurrency-control"))]
+#[path = "modules/concurrency_control/concurrency_control.rs"]
 mod concurrency_control;
 #[cfg(feature = "concurrency-control")]
 #[path = "modules/concurrency_control/api.rs"]
 mod concurrency_control_api;
 
 #[cfg(feature = "concurrency-control")]
+#[path = "modules/concurrency_control/concurrency_governor.rs"]
 mod concurrency_governor;
 
 #[path = "modules/offload/api.rs"]
@@ -121,129 +123,176 @@ mod runtime_config;
 mod runtime_config_api;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_model.rs"]
 mod forecast_model;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_observations.rs"]
 mod forecast_observations;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_oracle.rs"]
 mod forecast_oracle;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_oracle_http.rs"]
 mod forecast_oracle_http;
 
 #[cfg(feature = "forecasting")]
+#[path = "modules/forecasting/forecast_selection.rs"]
 mod forecast_selection;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecasting.rs"]
 mod forecasting;
 
 #[cfg(feature = "forecasting-wasm")]
+#[path = "modules/forecasting_wasm/forecasting_wasm.rs"]
 mod forecasting_wasm;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/flow_units.rs"]
 mod flow_units;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_solver.rs"]
 mod offload_solver;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_bids.rs"]
 mod offload_bids;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_memory.rs"]
 mod offload_auction_memory;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_state.rs"]
 mod offload_auction_state;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_codec.rs"]
 mod offload_auction_codec;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_round_inbox.rs"]
 mod offload_round_inbox;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_coordinator.rs"]
 mod offload_coordinator;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_readiness.rs"]
 mod offload_readiness;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_routing_plan.rs"]
 mod offload_routing_plan;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_router.rs"]
 mod offload_router;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_actuation.rs"]
 mod offload_actuation;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_epoch_lifecycle.rs"]
 mod offload_epoch_lifecycle;
 
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_admin_settings.rs"]
 mod p2p_admin_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 #[path = "modules/p2p_discovery/api.rs"]
 mod p2p_api;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_application_envelope.rs"]
 mod p2p_application_envelope;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_application_requests.rs"]
 mod p2p_application_requests;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_bootstrap_policy.rs"]
 mod p2p_bootstrap_policy;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_endpoint.rs"]
 mod p2p_endpoint;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_failure_probe.rs"]
 mod p2p_failure_probe;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_failure_relay.rs"]
 mod p2p_failure_relay;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_file_format.rs"]
 mod p2p_file_format;
 #[cfg(test)]
+#[path = "modules/p2p_discovery/p2p_frame.rs"]
 mod p2p_frame;
 #[cfg(not(test))]
 #[cfg(feature = "p2p-membership-preview")]
 use nanofaas_scalecube_wire::frame as p2p_frame;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_gossip_rounds.rs"]
 mod p2p_gossip_rounds;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_latency.rs"]
 mod p2p_latency;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_admission.rs"]
 mod p2p_membership_admission;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_bootstrap.rs"]
 mod p2p_membership_bootstrap;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_membership_runtime.rs"]
 mod p2p_membership_runtime;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_service.rs"]
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 use nanofaas_scalecube_wire::membership as p2p_membership_sync;
 #[cfg(feature = "p2p-discovery")]
+#[path = "modules/p2p_discovery/p2p_messaging.rs"]
 pub mod p2p_messaging;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_neighbors.rs"]
 mod p2p_neighbors;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node.rs"]
 mod p2p_node;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_node_cache.rs"]
 mod p2p_node_cache;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node_collector.rs"]
 mod p2p_node_collector;
 #[cfg(test)]
 #[path = "../tests/support/p2p_node_collector_kubernetes.rs"]
 mod p2p_node_collector_kubernetes_tests;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node_information.rs"]
 mod p2p_node_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_peer_mode.rs"]
 mod p2p_peer_mode;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_remote_information.rs"]
 mod p2p_remote_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_settings.rs"]
 mod p2p_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_state_file.rs"]
 mod p2p_state_file;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_transport.rs"]
 mod p2p_transport;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_vivaldi.rs"]
 mod p2p_vivaldi;
 
 #[cfg(test)]
@@ -251,18 +300,22 @@ mod p2p_vivaldi;
 mod offload_round_ingress_tests;
 
 #[cfg(any(offload_one_shot, all(test, feature = "forecasting")))]
+#[path = "modules/offload/offload_epoch_input.rs"]
 mod offload_epoch_input;
 
 #[cfg(any(
     offload_one_shot,
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_configured_epoch.rs"]
 mod offload_configured_epoch;
 
 #[cfg(any(test, offload_profiles))]
+#[path = "modules/offload/service_profiles.rs"]
 mod service_profiles;
 
 #[cfg(offload_profiles)]
+#[path = "modules/offload/offload_profile_http.rs"]
 mod offload_profile_http;
 
 #[cfg(any(test, offload_profiles))]
@@ -272,6 +325,7 @@ mod java_json;
     offload_one_shot,
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_invocation.rs"]
 mod offload_invocation;
 
 #[cfg(any(
@@ -279,12 +333,15 @@ mod offload_invocation;
     feature = "ordinary-offload-preview",
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_http.rs"]
 mod offload_http;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_workload_hash.rs"]
 mod offload_workload_hash;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_settings.rs"]
 mod offload_settings;
 
 #[cfg(any(
@@ -662,9 +719,11 @@ mod removal_pending_root;
 mod p2p_application_requests_tests;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_p2p_ingress.rs"]
 mod offload_p2p_ingress;
 
 #[cfg(offload_one_shot)]
+#[path = "modules/offload/offload_runtime.rs"]
 mod offload_runtime;
 
 #[cfg(all(test, unix))]

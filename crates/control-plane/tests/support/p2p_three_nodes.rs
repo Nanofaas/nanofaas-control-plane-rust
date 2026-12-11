@@ -60,7 +60,7 @@ async fn start(id: &str, seed: Option<SocketAddr>) -> MembershipRuntime {
                 selected(peer).then(|| {
                     let mut reply = peer.id.as_bytes().to_vec();
                     reply.extend_from_slice(payload);
-                    Box::pin(ready(reply)) as crate::p2p_membership_service::ReplyFuture
+                    Box::pin(ready(reply)) as crate::p2p_api::ReplyFuture
                 })
             },
         )]

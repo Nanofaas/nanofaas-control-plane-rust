@@ -409,6 +409,10 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
                 "src/state.rs",
                 "src/modules/deployment_provider/containerd/startup.rs",
             ),
+            (
+                "src/modules/offload/ingress.rs",
+                "src/modules/p2p_discovery/membership.rs",
+            ),
             ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
             ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
             ("src/modules/deployment_provider/api.rs", "src/state.rs"),

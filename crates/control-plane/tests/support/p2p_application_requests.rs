@@ -10,7 +10,8 @@ use std::{
 use tokio::{sync::Notify, time::timeout};
 
 use crate::{
-    p2p_membership_service::{ApplicationResponder, ApplicationRoute, MembershipService},
+    p2p_api::ApplicationRoute,
+    p2p_membership_service::{ApplicationResponder, MembershipService},
     p2p_membership_sync::Member,
 };
 

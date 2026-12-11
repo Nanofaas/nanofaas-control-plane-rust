@@ -1,4 +1,4 @@
-# Source-boundary rules (version 19)
+# Source-boundary rules (version 20)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -31,6 +31,17 @@ Shared provider utilities live under `deployment_provider/shared/`. The
 local provider rule still restricts the Docker and containerd use of process,
 readiness, port and one-shot helpers.
 
+Version 20 registers the moved forecasting, forecasting-WASM, concurrency,
+P2P and offload implementations under their existing owners. Forecasting's
+read contract can use the execution-runtime generation identity. The two
+cross-module clients in offload use the forecast read and P2P application route
+contracts. `existing_module_wiring` names the remaining composition and
+adapter edges by file. `existing_module_reexport` preserves the existing
+intra-owner facades and the public `config::ForecastProvider` path. Move a
+caller to an API before removing its wiring exception. The fixture accepts
+an offload import of the P2P route contract and rejects an import of the
+membership implementation from the same file.
+
 ## Scope
 
 The checker evaluates source-visible dependency syntax extracted by
@@ -50,7 +61,7 @@ reserve API paths for future contracts.
 
 | Rule | Source | Forbidden internal target |
 | --- | --- | --- |
-| `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue and offload APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
+| `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue, offload and forecasting APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
 | `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
 | `kubernetes-to-application` | `src/kubernetes_*.rs`, the Kubernetes owner and `deployment_provider/managed.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |

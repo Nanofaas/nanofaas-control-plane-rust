@@ -277,11 +277,15 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
                     (
                         Some("core"),
                         Some("execution_runtime" | "deployment_provider")
-                    ) | (Some("sync_queue" | "offload"), Some("execution_runtime"))
+                    ) | (
+                        Some("sync_queue" | "offload" | "forecasting"),
+                        Some("execution_runtime")
+                    )
                 );
     }
     if kind == ImportKind::PubUse && target_owner.is_some() {
-        return source_owner == target_owner && is_component_api(target);
+        return (source_owner == target_owner && is_component_api(target))
+            || existing_module_reexport(source, target);
     }
     if is_component_api(target)
         && target_owner == Some("core")
@@ -299,6 +303,7 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
         || (target_owner == Some("deployment_provider")
             && managed_provider_edge_allowed(source, target, kind))
         || source_owner == target_owner
+        || existing_module_wiring(source, target)
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
             (Some("api.rs"), Some("modules/build_metadata/mod.rs" | "modules/runtime_config/runtime_config.rs"))
@@ -314,6 +319,70 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
                     )
                 )
         )
+}
+
+// These paths are existing Rust export points. Re-exports do not grant any
+// new caller access to the implementation files.
+fn existing_module_reexport(source: &str, target: &str) -> bool {
+    matches!(
+        (control_plane_source(source), control_plane_source(target)),
+        (Some("config.rs"), Some("modules/forecasting/api.rs"))
+            | (
+                Some("modules/forecasting/forecasting.rs"),
+                Some("modules/forecasting/forecasting_service.rs")
+            )
+            | (
+                Some("modules/offload/offload_epoch_lifecycle.rs"),
+                Some(
+                    "modules/offload/offload_epoch_service.rs"
+                        | "modules/offload/offload_round_inbox.rs"
+                        | "modules/offload/offload_route_view.rs"
+                )
+            )
+            | (
+                Some("modules/offload/offload_epoch_service.rs"),
+                Some(
+                    "modules/offload/offload_clock_health.rs"
+                        | "modules/offload/offload_legacy_schedule.rs"
+                        | "modules/offload/offload_prepare_service.rs"
+                        | "modules/offload/offload_scheduled_service.rs"
+                )
+            )
+    )
+}
+
+// Composition and the remaining core adapters identified during the directory
+// move. Keep this list file-scoped so new callers must use the module APIs.
+fn existing_module_wiring(source: &str, target: &str) -> bool {
+    matches!(
+        (control_plane_source(source), control_plane_source(target)),
+        (Some("capacity.rs" | "resolve.rs"), Some("modules/concurrency_control/concurrency_control.rs"))
+            | (Some("state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
+            | (Some("api.rs"), Some("modules/forecasting/forecast_oracle_http.rs"))
+            | (Some("api.rs" | "state.rs"), Some(
+                "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
+            ))
+            | (Some("state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
+            | (Some("modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecast_selection.rs"))
+            | (Some("state.rs" | "modules/forecasting/forecasting_service.rs"),
+               Some("modules/forecasting_wasm/forecasting_wasm.rs"))
+            | (Some("api.rs" | "invocation.rs"), Some("modules/offload/offload_http.rs"))
+            | (Some("api.rs" | "invocation.rs" | "state.rs"), Some("modules/offload/offload_invocation.rs"))
+            | (Some("api.rs"), Some("modules/offload/offload_profile_http.rs"))
+            | (Some("state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
+            | (Some("server.rs"), Some("modules/offload/offload_runtime.rs"))
+            | (Some("server.rs" | "modules/offload/offload_runtime.rs"),
+               Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
+            | (Some("startup_input.rs"), Some("modules/p2p_discovery/p2p_endpoint.rs" | "modules/p2p_discovery/p2p_settings.rs"))
+            | (Some("state.rs"), Some("modules/p2p_discovery/p2p_messaging.rs"))
+            // Inline integration fixtures exercise the backing stores.
+            | (Some("modules/forecasting/forecast_oracle.rs"), Some("modules/offload/flow_units.rs"))
+            | (Some("modules/offload/offload_epoch_input.rs"), Some(
+                "modules/forecasting/forecasting.rs" | "modules/forecasting/forecast_oracle.rs"
+            ))
+            | (Some("modules/offload/offload_runtime.rs"), Some("modules/p2p_discovery/p2p_state_file.rs"))
+            | (Some("modules/offload/offload_scheduled_service.rs"), Some("modules/p2p_discovery/p2p_membership_service.rs"))
+    )
 }
 
 fn is_named_application_module(path: &str, names: &[&str]) -> bool {
@@ -516,6 +585,10 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
         || (file_stem(source) == "forecast_model"
             && is_component_api(target)
             && contract_owner(target) == Some("forecasting"))
+        || (is_component_api(source)
+            && contract_owner(source) == Some("forecasting")
+            && is_component_api(target)
+            && contract_owner(target) == Some("execution_runtime"))
         || (file_stem(source) == "scaling_decision"
             && is_component_api(target)
             && contract_owner(target) == Some("autoscaler"))

@@ -514,24 +514,14 @@ impl ContainerdDeploymentOverrides {
     }
 }
 
+#[cfg(feature = "forecasting")]
+pub use crate::forecasting::holt::ForecastProvider;
+
 /// Experimental control-plane configuration.
 ///
 /// The registry limits are internal provisional bounds for the M1 slice, not
 /// Java parity values. The invocation limits mirror the Java `compat` defaults
 /// and are explicit so capacity behaviour is testable.
-#[cfg(feature = "forecasting")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ForecastProvider {
-    Ewma,
-    Oracle,
-    Holt,
-    Ari,
-    #[cfg(feature = "forecasting-wasm")]
-    #[serde(rename = "holt_wasm")]
-    HoltWasm,
-}
-
 #[cfg(feature = "forecasting")]
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ForecastingConfig {
