@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceCommit": "283e01a81fad40b05ff1f9a0b0586fcbf13e0205",
+  "sourceCommit": "2ecd0e8ae298569347a18b292f0db3a0d473e7f0",
   "sources": {
     "descriptors/async-queue/module.properties": {
       "sourcePath": "platform/modules/async-queue/module.properties",
@@ -16,33 +16,31 @@
     },
     "descriptors/concurrency-control/module.properties": {
       "sourcePath": "platform/modules/concurrency-control/module.properties",
-      "sourceSha256": "3d3e63170b6dccbb1fca9c19395d5a34d432cd8b64e14d3bf6585867b9e55200",
-      "sha256": "897bc045b83e4ba108f771a8f84512ebe8f8cf5b6a6651e5a2f878c523b959df",
-      "rustChange": "requires.strong includes forecasting, which owns the Holt update used by SOJOURN."
+      "sha256": "897bc045b83e4ba108f771a8f84512ebe8f8cf5b6a6651e5a2f878c523b959df"
     },
     "descriptors/container-deployment-provider/module.properties": {
-      "sourcePath": "platform/modules/container-deployment-provider/module.properties",
+      "sourcePath": "platform/modules/deployment-provider/container/module.properties",
       "sha256": "fce26bfa0a93e4a428f7d0319e83b01858913a44d49f574ac7e1a22997d1ba79"
     },
     "descriptors/containerd-deployment-provider/module.properties": {
-      "sourcePath": "platform/modules/containerd-deployment-provider/module.properties",
+      "sourcePath": "platform/modules/deployment-provider/containerd/module.properties",
       "sha256": "ec8e0c7abbdfe0d9f277f8584f66dcb0eafb46095545b1ad49b63bf9c1706c78"
     },
-    "descriptors/forecasting/module.properties": {
-      "sourcePath": "platform/modules/forecasting/module.properties",
-      "sha256": "609f3968e9a248d33eaa53797f75a82dcaa46f857d2f3ae08f248d2012ed382a"
+    "descriptors/k8s-deployment-provider/module.properties": {
+      "sourcePath": "platform/modules/deployment-provider/k8s/module.properties",
+      "sha256": "c6da64948ba76b0c3f2256d3d2c08b422615acffe55e1d02c5de3b8c30ae2117"
     },
     "descriptors/forecasting-wasm/module.properties": {
       "sourcePath": "platform/modules/forecasting-wasm/module.properties",
       "sha256": "061f1d41500fcc27fcb4660e055580470e6dd211a2d177d178ecdbc9d4ec5eb4"
     },
-    "descriptors/k8s-deployment-provider/module.properties": {
-      "sourcePath": "platform/modules/k8s-deployment-provider/module.properties",
-      "sha256": "c6da64948ba76b0c3f2256d3d2c08b422615acffe55e1d02c5de3b8c30ae2117"
+    "descriptors/forecasting/module.properties": {
+      "sourcePath": "platform/modules/forecasting/module.properties",
+      "sha256": "48fa77687cb418f37c735dddf39130823c69d30f4bc543bd368196dff759c40b"
     },
     "descriptors/offload/module.properties": {
       "sourcePath": "platform/modules/offload/module.properties",
-      "sha256": "2a533a4b17e96b937dd7f04d02f6d533f2bc36e684a5f6088e73ab3910ff8bbd"
+      "sha256": "4e21c282ed2fdd74d199c8867788a6939eaf079fa201ce9b087a14778ef0a5cd"
     },
     "descriptors/p2p-discovery/module.properties": {
       "sourcePath": "platform/modules/p2p-discovery/module.properties",
@@ -54,7 +52,7 @@
     },
     "descriptors/sync-queue/module.properties": {
       "sourcePath": "platform/modules/sync-queue/module.properties",
-      "sha256": "e402b87807a51eec88398ae003bf5b792863090167bc27846bff996967ad00ca"
+      "sha256": "e6223266662dcbcd636dc44089529fe3aed2c7ef049e226447e08cf680c8eeae"
     }
   }
 }

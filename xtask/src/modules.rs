@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn descriptors_match_the_java_module_requirements() {
+        let catalog = catalog().unwrap();
+        assert!(catalog["forecasting"].default_enabled);
+        assert_eq!(catalog["offload"].weak, ["forecasting", "p2p-discovery"]);
+        assert_eq!(catalog["sync-queue"].weak, ["runtime-config"]);
+        assert_eq!(catalog["concurrency-control"].strong, ["forecasting"]);
+
+        for module in ["offload", "sync-queue"] {
+            assert_eq!(validate(&[module]).unwrap(), [module]);
+        }
+    }
+
+    #[test]
     fn providers_are_mutually_exclusive_but_zero_or_one_is_valid() {
         let providers = [
             "k8s-deployment-provider",
