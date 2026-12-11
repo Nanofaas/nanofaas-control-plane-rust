@@ -308,7 +308,7 @@ for sdk in java java-lite; do
   mkdir -p "$STAGE/$sdk"
   javac -proc:none -encoding UTF-8 -cp "$classpath" -d "$STAGE/$sdk" "$fixture"
   python3 -B "$probe" --binary-envelope --server-binary "$SERVER_BINARY" \
-    --java "$(command -v java)" --classpath "$STAGE/$sdk:$classpath"
+    --java "$(command -v java)" --classpath "$STAGE/$sdk:$classpath" --callbacks
 done
 ```
 

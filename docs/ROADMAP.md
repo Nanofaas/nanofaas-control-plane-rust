@@ -2,6 +2,10 @@
 
 Il [report di accettazione locale](testing/port-acceptance.md) raccoglie i binari, le prove finali e i limiti concordati. La roadmap conserva le evidenze dei singoli incrementi. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
+Il [report sul completamento HTTP warm](testing/warm-http-completion.md)
+documenta il confronto con Java #371, l’upgrade con un runtime legacy
+e la prova del watchdog one-shot.
+
 ## Supervisione architetturale dal 2026-12-04
 
 Ogni incremento segue il [contratto architetturale](architecture/README.md):

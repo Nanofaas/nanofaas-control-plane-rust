@@ -231,5 +231,6 @@ che la porta P2P sia di nuovo disponibile.
 ### Lavoro residuo
 
 Restano i collegamenti espliciti di avvio e integrazione elencati dal
-controllo sorgente. Per le prove warm, fissare la revisione Java che integra
-#371 e verificare separatamente il watchdog one-shot.
+controllo sorgente. La [verifica warm](warm-http-completion.md) fissa la
+revisione Java che integra #371 e riporta le prove separate del watchdog
+one-shot e delle immagini legacy.
