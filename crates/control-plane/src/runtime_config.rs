@@ -17,13 +17,13 @@ use tokio::task::JoinHandle;
 use crate::invocation::{InvocationLimits, InvocationShared};
 use crate::spring_number::positive_json_integer;
 #[cfg(feature = "sync-queue")]
-use crate::sync_queue::SyncQueueRuntimeSettings;
+use crate::sync_queue_api::SyncQueueRuntimeSettings;
 use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
 use crate::utc_time::format_rfc3339;
+#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+use crate::{execution_runtime_api::StrategyKind, queue::QueueRuntime};
 #[cfg(feature = "forecasting")]
 use crate::{forecast_selection::ForecastSelection, forecasting::Forecasting};
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-use crate::{queue::QueueRuntime, scheduler_engine::StrategyKind};
 
 const CONTROL_PLANE: &str = "control-plane";
 #[cfg(feature = "sync-queue")]
@@ -837,8 +837,8 @@ mod tests {
     #[tokio::test]
     async fn scheduler_patch_reports_real_engine_refusal_without_publishing() {
         use crate::config::{AdmissionProfile, SyncQueueConfig};
+        use crate::execution_runtime_api::MAX_SWITCH_REBUILD_TICKETS;
         use crate::queue::QueuedTicket;
-        use crate::scheduler_engine::MAX_SWITCH_REBUILD_TICKETS;
         use tower::ServiceExt;
 
         let count = MAX_SWITCH_REBUILD_TICKETS + 1;

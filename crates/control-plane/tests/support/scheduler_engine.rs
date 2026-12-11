@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::pending_work::PendingEntry;
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
     CAPACITY_BLOCKED_AWAIT_MS, EMPTY_QUEUE_AWAIT_MS, EngineDispatch, EngineQueueSnapshot,
     LifecycleError, LifecycleFailure, SchedulerEngine, StrategyKind, SubmitFailure,

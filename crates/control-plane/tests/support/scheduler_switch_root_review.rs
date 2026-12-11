@@ -1,7 +1,7 @@
 //! Independent switch ownership and delayed-index regressions.
 use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::pending_work::PendingEntry;
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
     EngineDispatch, LifecycleError, SchedulerEngine, StrategyKind, SubmitFailure, SwitchError,
     SwitchOutcome,

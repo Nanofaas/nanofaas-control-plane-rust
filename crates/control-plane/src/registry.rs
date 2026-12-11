@@ -280,7 +280,7 @@ impl RegisteredFunction {
     )
 ))]
 pub(crate) struct AutoscaleTarget {
-    pub(crate) generation: crate::generation::FunctionGeneration,
+    pub(crate) generation: crate::execution_runtime_api::FunctionGeneration,
     pub(crate) scaling: nanofaas_protocol::ScalingConfig,
     desired_replicas: Option<i32>,
     pending_scale: Option<ScaleSource>,
@@ -310,7 +310,7 @@ impl AutoscaleTarget {
             return None;
         }
         Some(Self {
-            generation: crate::generation::FunctionGeneration::new(
+            generation: crate::execution_runtime_api::FunctionGeneration::new(
                 spec.name.as_ref()?,
                 record.generation,
             )
@@ -1040,7 +1040,7 @@ impl Registry {
     ))]
     pub(crate) fn confirm_wake_up(
         &mut self,
-        target: &crate::generation::FunctionGeneration,
+        target: &crate::execution_runtime_api::FunctionGeneration,
         wake: WakeUpTransition,
     ) {
         if let Some(record) = self.functions.get_mut(&target.function)
@@ -1374,14 +1374,18 @@ impl Registry {
 
     /// One coherent list of the identities currently visible to callers.
     #[cfg(any(test, feature = "forecasting"))]
-    pub(crate) fn forecast_generations(&self) -> Vec<crate::generation::FunctionGeneration> {
+    pub(crate) fn forecast_generations(
+        &self,
+    ) -> Vec<crate::execution_runtime_api::FunctionGeneration> {
         self.functions
             .values()
             .filter(|function| function.is_available())
-            .map(|function| crate::generation::FunctionGeneration {
-                function: function.response.name.clone(),
-                id: function.generation,
-            })
+            .map(
+                |function| crate::execution_runtime_api::FunctionGeneration {
+                    function: function.response.name.clone(),
+                    id: function.generation,
+                },
+            )
             .collect()
     }
 

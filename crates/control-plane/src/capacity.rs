@@ -35,7 +35,8 @@ use crate::concurrency_control::{
     slo_record_grant, sojourn_limit, static_effective_concurrency_core,
 };
 use crate::config::MetricsProfile;
-use crate::generation::FunctionGeneration;
+use crate::core_api::{QueueCounters, QueueFunctionSnapshot};
+use crate::execution_runtime_api::FunctionGeneration;
 #[cfg(all(
     feature = "autoscaler",
     any(
@@ -207,17 +208,6 @@ pub(crate) enum ApplicationMetric {
     Timeout,
 }
 
-/// The fixed per-door admission observations. Each array is indexed by
-/// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
-/// present in every build; the core emits async path zeros even though its
-/// async route is unavailable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct QueueCounters {
-    pub(crate) admitted: [u64; 2],
-    pub(crate) refused: [u64; 2],
-    pub(crate) replayed: [u64; 2],
-}
-
 /// One Java-compatible admission/replay observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueMetric {
@@ -245,19 +235,6 @@ impl QueueMetric {
     }
 }
 
-/// Bounded observation of one current active capacity generation. Unowned
-/// entries are included so a gauge name already present in the engine's
-/// reservation map can be interpreted, but only lifecycle-owned entries emit
-/// counters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QueueFunctionSnapshot {
-    pub(crate) lifecycle_owned: bool,
-    pub(crate) in_flight: usize,
-    pub(crate) effective: i32,
-    pub(crate) can_dispatch: bool,
-    pub(crate) counters: QueueCounters,
-}
-
 /// Fixed sync-queue admission counters. They live in the same capacity entry
 /// as the generic queue counters, so removal and re-registration have one
 /// lifecycle authority and no second historical-name map.
@@ -274,7 +251,7 @@ pub(crate) struct SyncQueueCounters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyncQueueMetric {
     Admitted,
-    Rejected(crate::sync_queue::SyncQueueRejectReason),
+    Rejected(crate::sync_queue_api::SyncQueueRejectReason),
 }
 
 /// One registered function's sync metric cells. The snapshot only contains
@@ -2771,7 +2748,7 @@ mod application_metric_tests {
 #[cfg(all(test, feature = "sync-queue"))]
 mod sync_metrics_tests {
     use super::*;
-    use crate::sync_queue::SyncQueueRejectReason;
+    use crate::sync_queue_api::SyncQueueRejectReason;
 
     fn generation(function: &str, id: u64) -> FunctionGeneration {
         FunctionGeneration::new(function, id).expect("valid generation")

@@ -37,7 +37,7 @@ use crate::deployment_result::ImageValidationError;
     feature = "containerd-backend"
 ))]
 use crate::deployment_result::ProvisionResult;
-use crate::generation::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(
     test,

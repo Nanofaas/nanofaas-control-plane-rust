@@ -1580,12 +1580,15 @@ fn one_shot_status(incarnation: &str, active: i32) -> Value {
     })
 }
 
-fn generation_of(state: &crate::AppState, name: &str) -> crate::generation::FunctionGeneration {
+fn generation_of(
+    state: &crate::AppState,
+    name: &str,
+) -> crate::execution_runtime_api::FunctionGeneration {
     let crate::registry::DispatchLookup::Available(_, generation) = state.dispatch_lookup(name)
     else {
         panic!("registered function is not dispatchable");
     };
-    crate::generation::FunctionGeneration::new(name, generation).unwrap()
+    crate::execution_runtime_api::FunctionGeneration::new(name, generation).unwrap()
 }
 
 #[cfg(feature = "autoscaler")]
@@ -8974,7 +8977,7 @@ async fn docker_one_shot_status_feeds_the_plan_with_fresh_installed_capacity() {
 
 #[tokio::test]
 async fn docker_one_shot_discards_a_probe_after_re_registration() {
-    use crate::generation::FunctionGeneration;
+    use crate::execution_runtime_api::FunctionGeneration;
     use crate::kubernetes_http_fixture::Gate;
     use crate::{AppState, Config};
     use std::{sync::Arc, time::Duration};

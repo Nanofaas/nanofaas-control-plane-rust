@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::config::LogLevel;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::ContainerdAdmission;
-use crate::generation::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
 use crate::log_event::LogEvent;
@@ -581,7 +581,7 @@ pub enum AdmissionError {
     QueuedInput,
     /// A sync gateway refusal carrying its source reason and runtime retry hint.
     #[cfg(feature = "sync-queue")]
-    SyncQueue(crate::sync_queue::SyncQueueRejection),
+    SyncQueue(crate::sync_queue_api::SyncQueueRejection),
     /// A generic sync admission arithmetic/identity failure. Java propagates it
     /// as an internal error; it is not a sync rejection and has no reason
     /// counter.

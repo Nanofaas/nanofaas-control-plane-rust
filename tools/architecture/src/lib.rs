@@ -237,14 +237,16 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
         return true;
     }
     if is_component_api(source) {
-        return is_component_api(target)
-            && matches!(
-                (source_owner, target_owner),
-                (
-                    Some("core"),
-                    Some("execution_runtime" | "deployment_provider")
-                ) | (Some("sync_queue" | "offload"), Some("execution_runtime"))
-            );
+        return (source_owner == Some("execution_runtime")
+            && control_plane_source(target) == Some("java_text.rs"))
+            || is_component_api(target)
+                && matches!(
+                    (source_owner, target_owner),
+                    (
+                        Some("core"),
+                        Some("execution_runtime" | "deployment_provider")
+                    ) | (Some("sync_queue" | "offload"), Some("execution_runtime"))
+                );
     }
     if kind == ImportKind::PubUse && target_owner.is_some() {
         return source_owner == target_owner && is_component_api(target);
@@ -264,6 +266,14 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
             (Some("api.rs"), Some("modules/build_metadata/mod.rs"))
+                | (
+                    Some("queue.rs"),
+                    Some(
+                        "modules/execution_runtime/scheduler_engine.rs"
+                            | "modules/execution_runtime/scheduler_worker.rs"
+                            | "modules/sync_queue/sync_queue.rs"
+                    )
+                )
         )
 }
 

@@ -22,13 +22,13 @@ use crate::delivery_body_cache::{DeliveryBodyCache, DeliveryBodyKey};
 use crate::deployment_result::CONTAINERD_BACKEND_ID;
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
+use crate::execution_runtime_api::FunctionGeneration;
 #[cfg(test)]
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 #[cfg(any(test, feature = "forecasting"))]
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(any(test, feature = "forecasting"))]
 use crate::forecasting::Forecasting;
-use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]

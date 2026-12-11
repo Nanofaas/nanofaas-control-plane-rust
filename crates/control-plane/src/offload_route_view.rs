@@ -596,7 +596,7 @@ async fn exercise_cloud_fallback(
     };
     assert_eq!(idle.headers["x-nanofaas-offload-epoch"], "0");
     assert_eq!(idle.headers["x-nanofaas-offload-origin"], "edge@edge-run");
-    let target = crate::generation::FunctionGeneration::new("f", generation).unwrap();
+    let target = crate::execution_runtime_api::FunctionGeneration::new("f", generation).unwrap();
     session_owner.send_replace(None);
     assert!(matches!(select(&ingress), Err(RouteRefusal::Unavailable)));
     assert!(

@@ -50,11 +50,12 @@ use tokio::sync::Notify;
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
 use crate::config::MetricsProfile;
-use crate::pending_work::{PendingEntry, PendingWorkStore};
-use crate::scheduler::{
-    FunctionGeneration, IndexError, PerFunctionIndex, SchedulingIndex, SchedulingTicket,
-    SharedQueueIndex, TicketId,
+use crate::execution_runtime_api::{
+    FunctionGeneration, IndexError, SchedulingIndex, SchedulingTicket, TicketId,
 };
+pub(crate) use crate::execution_runtime_api::{MAX_SWITCH_REBUILD_TICKETS, StrategyKind};
+use crate::pending_work::{PendingEntry, PendingWorkStore};
+use crate::scheduler::{PerFunctionIndex, SharedQueueIndex};
 use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
 
 /// Safety bound for an idle park with nothing pending.
@@ -65,8 +66,6 @@ pub(crate) const CAPACITY_BLOCKED_AWAIT_MS: u64 = 50;
 const MAX_EXPIRED_PER_PASS: usize = 64;
 /// Delayed tickets promoted per pass.
 const MAX_PROMOTED_PER_PASS: usize = 64;
-/// Total reservations one switch may rebuild, including claimed/submitting/delayed.
-pub(crate) const MAX_SWITCH_REBUILD_TICKETS: usize = 10_000;
 /// Monotonic budget for one rebuild, checked before each pending entry is processed.
 pub(crate) const SWITCH_BUDGET_MS: u64 = 50;
 
@@ -118,27 +117,6 @@ pub(crate) trait EngineDispatch<T>: Send + Sync {
 
     /// A committed submit failed; the engine has already released the lease.
     fn rejected(&self, ticket: &SchedulingTicket, task: Arc<T>, error: &LifecycleError);
-}
-
-/// Closed constructor choice between the two accepted index policies. There is no string
-/// parser or fallback in this increment, so an unknown name cannot reach the gate or the
-/// switch observer. A future public runtime-config seam must validate before either.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StrategyKind {
-    PerFunction,
-    SharedQueue,
-}
-
-impl StrategyKind {
-    /// Java `SchedulingStrategy.id()` value used as the `scheduler_active`
-    /// strategy tag.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::PerFunction => "per-function",
-            Self::SharedQueue => "shared-queue",
-        }
-    }
 }
 
 /// Outcome reported to the switch observer. Refused switches also return an error.

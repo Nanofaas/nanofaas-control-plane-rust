@@ -186,7 +186,7 @@ fn install_ready_grant(
 async fn offload_local_and_neighbor_requests_queue_with_function_isolation() {
     use crate::config::{AdmissionProfile, Config, LogFormat, LoggingConfig, SyncQueueConfig};
     use crate::kubernetes_http_fixture::{Fixture, Reply};
-    use crate::sync_queue::SyncQueueRejectReason;
+    use crate::sync_queue_api::SyncQueueRejectReason;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -734,7 +734,8 @@ async fn offload_ready_assignment_crosses_http_once() {
         panic!("a prior epoch from a live neighbor must use local admission");
     };
     let seller_target =
-        crate::generation::FunctionGeneration::new("f", seller_generation as u64).unwrap();
+        crate::execution_runtime_api::FunctionGeneration::new("f", seller_generation as u64)
+            .unwrap();
     assert!(fence.admit(&seller_target, || true));
     for (origin, epoch, reason) in [
         ("unknown@buyer-run", "6", "native ready assignment required"),
@@ -895,7 +896,9 @@ async fn offload_ready_assignment_crosses_http_once() {
     assert!(replay["executionId"].as_str().is_some());
     assert_eq!(backend.requests().len(), 2);
 
-    let target = crate::generation::FunctionGeneration::new("f", buyer_generation as u64).unwrap();
+    let target =
+        crate::execution_runtime_api::FunctionGeneration::new("f", buyer_generation as u64)
+            .unwrap();
     let select = || {
         buyer
             .offload_ingress()

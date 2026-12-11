@@ -4,11 +4,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(feature = "forecasting")]
 use crate::forecast_selection::ForecastSelection;
-use crate::generation::FunctionGeneration;
 
 pub(crate) struct Forecasting {
     observations: Mutex<ForecastObservations>,

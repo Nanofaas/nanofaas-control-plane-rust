@@ -1,7 +1,7 @@
 //! Independent ownership regressions: cancelled close must retain its join handle.
 use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::execution_runtime_api::{SchedulingTicket, TicketId};
 use crate::pending_work::PendingEntry;
-use crate::scheduler::{SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
     EngineDispatch, LifecycleError, SchedulerEngine, StrategyKind, SubmitFailure,
 };

@@ -567,9 +567,9 @@ fn bucket_sample(output: &mut String, name: &str, labels: &[(&str, &str)], le: &
     writeln!(output, "le=\"{le}\"}} {value}").expect("writing to a String cannot fail");
 }
 
-type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
+type QueueCounterSelector = fn(crate::core_api::QueueCounters) -> [u64; 2];
 
-type CapacitySnapshotMap = BTreeMap<String, crate::capacity::QueueFunctionSnapshot>;
+type CapacitySnapshotMap = BTreeMap<String, crate::core_api::QueueFunctionSnapshot>;
 
 /// The generic path counters exist in every build. Core emits zero async cells
 /// even though its async route is unavailable; no workload gauge is implied.
@@ -880,7 +880,7 @@ fn switch_metrics(output: &mut String, counts: [u64; 3]) {
 #[cfg(feature = "sync-queue")]
 fn sync_queue_metrics(state: &AppState, output: &mut String) {
     use crate::config::AdmissionProfile;
-    use crate::sync_queue::SyncQueueRejectReason;
+    use crate::sync_queue_api::SyncQueueRejectReason;
 
     let profile = state.config().admission_profile;
 
@@ -978,15 +978,15 @@ fn sync_queue_metrics(state: &AppState, output: &mut String) {
     }
 }
 
-fn fn_admitted(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_admitted(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.admitted
 }
 
-fn fn_refused(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_refused(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.refused
 }
 
-fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_replayed(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.replayed
 }
 

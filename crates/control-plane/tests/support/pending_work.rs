@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::pending_work::{PendingEntry, PendingWorkError, PendingWorkStore};
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 
 fn ticket(
     execution_id: &str,

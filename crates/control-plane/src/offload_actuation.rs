@@ -6,7 +6,7 @@ use tokio::time::Instant;
 
 use crate::AppState;
 use crate::catalog_coordinator::{MutationError, OneShotWindow, PreparedOneShot};
-use crate::generation::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::offload_auction_codec::CodecError;
 use crate::offload_auction_state::{AuctionState, RoundStatus};
 use crate::offload_coordinator::{EpochCoordinator, LogicalEpochTiming};

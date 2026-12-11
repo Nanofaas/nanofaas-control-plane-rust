@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::capacity::{CapacityRegistry, DispatchLease};
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::pending_work::PendingEntry;
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
     EngineDispatch, LifecycleError, LifecycleFailure, SchedulerEngine, StrategyKind, SubmitFailure,
     SwitchError, SwitchObserver, SwitchOutcome,

@@ -1864,7 +1864,7 @@ async fn admit_queued(
                         }
                         use crate::capacity::OffloadTrigger;
                         use crate::queue::SyncEnqueueError;
-                        use crate::sync_queue::SyncQueueRejectReason;
+                        use crate::sync_queue_api::SyncQueueRejectReason;
                         let trigger = match &error {
                             SyncEnqueueError::Rejected(rejection) => match rejection.reason {
                                 SyncQueueRejectReason::Depth => Some(OffloadTrigger::Depth),
@@ -3146,8 +3146,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn forecasting_observes_only_external_valid_ingress_for_the_active_generation() {
+        use crate::execution_runtime_api::FunctionGeneration;
         use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSettings};
-        use crate::generation::FunctionGeneration;
         use std::sync::atomic::AtomicU64;
         use std::time::Duration;
         use tower::ServiceExt;

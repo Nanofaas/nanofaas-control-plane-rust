@@ -6,10 +6,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::scheduler::{
-    FunctionGeneration, PerFunctionIndex, SchedulingIndex, SchedulingTicket, SharedQueueIndex,
-    TicketId,
+use crate::execution_runtime_api::{
+    FunctionGeneration, SchedulingIndex, SchedulingTicket, TicketId,
 };
+use crate::scheduler::{PerFunctionIndex, SharedQueueIndex};
 
 const ORACLE_TSV: &str =
     include_str!("../../../../tools/java-oracles/scheduling-index-results.tsv");
@@ -55,7 +55,10 @@ impl AnyIndex {
         Self::Shared(SharedQueueIndex::new())
     }
 
-    fn add(&mut self, ticket: SchedulingTicket) -> Result<(), crate::scheduler::IndexError> {
+    fn add(
+        &mut self,
+        ticket: SchedulingTicket,
+    ) -> Result<(), crate::execution_runtime_api::IndexError> {
         match self {
             Self::PerFunction(index) => index.add(ticket),
             Self::Shared(index) => index.add(ticket),
@@ -444,7 +447,7 @@ fn review_oracle_matches_all_8_java_cases() {
 
 #[test]
 fn ticket_id_uses_java_is_blank_not_rust_trim() {
-    use crate::scheduler::TicketIdError;
+    use crate::execution_runtime_api::TicketIdError;
 
     for blank in ["", " \t\n", "\u{3000}", "\u{000B}", "\u{001C}"] {
         assert_eq!(
@@ -482,7 +485,7 @@ fn generation_identity_includes_name_and_incarnation() {
 
 #[test]
 fn generation_validation_matches_the_java_record() {
-    use crate::scheduler::GenerationError;
+    use crate::execution_runtime_api::GenerationError;
 
     assert_eq!(
         FunctionGeneration::new("", 1).unwrap_err(),
@@ -497,7 +500,7 @@ fn generation_validation_matches_the_java_record() {
 
 #[test]
 fn ticket_preserves_timing_and_rejects_negative_sequence() {
-    use crate::scheduler::TicketError;
+    use crate::execution_runtime_api::TicketError;
 
     let base = Instant::now();
     let deadline = base + Duration::from_secs(5);

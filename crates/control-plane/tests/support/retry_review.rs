@@ -1635,7 +1635,7 @@ async fn sync_retry_at_or_after_its_gateway_deadline_preserves_the_original_erro
     use crate::{
         config::{AdmissionProfile, SyncQueueConfig},
         queue::QueueRuntime,
-        sync_queue::SyncQueueRejectReason,
+        sync_queue_api::SyncQueueRejectReason,
     };
 
     let max_wait = Duration::from_millis(100);

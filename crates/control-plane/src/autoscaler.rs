@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn retired_generation_cannot_publish_scaling_gauges_for_its_replacement() {
         use crate::capacity::CapacityRegistry;
-        use crate::generation::FunctionGeneration;
+        use crate::execution_runtime_api::FunctionGeneration;
 
         let capacity = CapacityRegistry::new();
         let first = FunctionGeneration::new("echo", 1).unwrap();

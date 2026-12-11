@@ -2,8 +2,8 @@
 //! Times are supplied by the caller as UTC epoch nanoseconds. A query captures
 //! detached inputs so it can estimate without holding the observation owner.
 
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::forecast_model::{self, TrendModel};
-use crate::generation::FunctionGeneration;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 

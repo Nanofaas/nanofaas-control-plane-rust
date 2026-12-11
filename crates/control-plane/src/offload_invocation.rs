@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::value::RawValue;
 
-use crate::generation::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
 use crate::offload_http::InboundHop;
 use crate::offload_router::{Origin, RouteError};

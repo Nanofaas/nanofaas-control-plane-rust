@@ -402,7 +402,7 @@ fn configured_solver_budget_renews_until_the_auction_deadline() {
 mod tests {
     use super::*;
     use crate::config::ForecastProvider;
-    use crate::generation::FunctionGeneration;
+    use crate::execution_runtime_api::FunctionGeneration;
     use crate::offload_epoch_input::{PreparedEpoch, PreparedFunctionIdentity};
     use crate::offload_settings::{OneShotSettings, Snapshot};
     use crate::offload_solver::{Function, LocalProblem, Model};

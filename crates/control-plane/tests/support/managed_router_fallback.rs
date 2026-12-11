@@ -1,7 +1,7 @@
 use crate::{
     AppState, Config, api,
     catalog::CatalogEntry,
-    generation::FunctionGeneration,
+    execution_runtime_api::FunctionGeneration,
     http_pool_fixture::{Fixture as Backend, Mode},
     kubernetes_client::SharedTokenClient,
     kubernetes_http_fixture::Fixture,

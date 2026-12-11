@@ -51,7 +51,11 @@ mod containerd_resources;
 mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
+#[path = "core/api.rs"]
+mod core_api;
 mod deployment_result;
+#[path = "modules/execution_runtime/api.rs"]
+mod execution_runtime_api;
 mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
@@ -475,6 +479,7 @@ mod kubernetes_bootstrap_tests;
 mod http_pool_fixture;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler.rs"]
 mod scheduler;
 
 #[cfg(test)]
@@ -489,6 +494,7 @@ mod pending_work;
 mod pending_work_tests;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler_engine.rs"]
 mod scheduler_engine;
 
 #[cfg(test)]
@@ -496,6 +502,7 @@ mod scheduler_engine;
 mod scheduler_engine_tests;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler_worker.rs"]
 mod scheduler_worker;
 
 #[cfg(test)]
@@ -506,6 +513,11 @@ mod scheduler_worker_tests;
 pub(crate) mod queue;
 
 #[cfg(feature = "sync-queue")]
+#[path = "modules/sync_queue/api.rs"]
+mod sync_queue_api;
+
+#[cfg(feature = "sync-queue")]
+#[path = "modules/sync_queue/sync_queue.rs"]
 mod sync_queue;
 
 #[cfg(test)]
@@ -551,6 +563,7 @@ mod scheduler_engine_root_review;
 // Private Task 5 wait-estimator foundation. Compiled into production only with
 // the sync-queue module; the test build always includes it.
 #[cfg(any(test, feature = "sync-queue"))]
+#[path = "modules/sync_queue/sync_wait_estimator.rs"]
 mod sync_wait_estimator;
 
 #[cfg(test)]

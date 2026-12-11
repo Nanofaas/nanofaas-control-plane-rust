@@ -2,7 +2,7 @@
 //! control plane and other test binaries. Compile the private estimator as-is.
 
 #[allow(dead_code)]
-#[path = "../src/sync_wait_estimator.rs"]
+#[path = "../src/modules/sync_queue/sync_wait_estimator.rs"]
 mod sync_wait_estimator;
 
 use std::alloc::{GlobalAlloc, Layout, System};
