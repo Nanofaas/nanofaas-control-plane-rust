@@ -3395,7 +3395,7 @@ pub enum OrdinaryPressureInput {
 #[derive(Debug, Clone)]
 pub struct OrdinaryPressure {
     pub(crate) input: OrdinaryPressureInput,
-    pub(crate) forward: crate::offload_http::OrdinaryCloudForward,
+    pub(crate) forward: crate::offload_api::OrdinaryCloudForward,
 }
 
 /// EXTERNAL retains the serialized upstream body; LOCAL retains the exact raw
@@ -3430,7 +3430,7 @@ pub enum DispatchInput {
     /// A generation-checked ordinary hop. Unlike `PlannedRemote`, it carries no
     /// one-shot epoch fence.
     #[cfg(feature = "ordinary-offload-preview")]
-    PlannedOrdinaryCloud(Bytes, Box<crate::offload_http::OrdinaryCloudForward>),
+    PlannedOrdinaryCloud(Bytes, Box<crate::offload_api::OrdinaryCloudForward>),
     /// A fresh sync admission that starts local and becomes
     /// `PlannedOrdinaryCloud` only when the sync gateway refuses for DEPTH or
     /// EST_WAIT. TIMEOUT and every other refusal keep the local path.
@@ -5844,7 +5844,7 @@ mod tests {
     #[test]
     fn ordinary_pressure_keeps_local_raw_input_until_redirect() {
         let input: Arc<RawValue> = Arc::from(RawValue::from_string("[ 12, 34 ]".into()).unwrap());
-        let target = crate::offload_http::pressure_target(
+        let target = crate::offload_api::OrdinaryTarget::pressure(
             &crate::config::OrdinaryOffloadConfig::default(),
             Some(&nanofaas_protocol::OffloadPolicy {
                 enabled: None,
@@ -5860,7 +5860,7 @@ mod tests {
                 metadata: Some(BTreeMap::from([("trace".into(), "fixture".into())])),
                 headers: BTreeMap::new(),
             },
-            forward: crate::offload_http::OrdinaryCloudForward::new(
+            forward: crate::offload_api::OrdinaryCloudForward::new(
                 target,
                 "echo",
                 &HeaderMap::new(),

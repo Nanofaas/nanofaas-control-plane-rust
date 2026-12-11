@@ -12,97 +12,60 @@ use axum::http::HeaderMap;
 use serde_json::value::RawValue;
 
 use crate::invocation::{OffloadMetadata, TerminalAnswer, TerminalState};
+use crate::offload_api::InboundHop;
+#[cfg(feature = "ordinary-offload-preview")]
+use crate::offload_api::{OrdinaryCloudForward, OrdinaryTarget};
 use nanofaas_protocol::{ErrorInfo, OutputValue};
 
-#[derive(Clone, Copy)]
-pub(crate) enum InboundHop<'a> {
-    Original,
-    Legacy,
-    #[cfg_attr(
-        not(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        )),
-        allow(
-            dead_code,
-            reason = "terminal-only builds validate the fields without routing on them"
-        )
-    )]
-    Native {
-        node: &'a str,
-        incarnation: &'a str,
-        epoch: i64,
-        assignment: &'a str,
-    },
-}
-
-// A hop without assignment metadata belongs to the ordinary offload path.
-// Native invocations carry exactly one value for each field.
-pub(crate) fn inbound_hop(headers: &HeaderMap) -> Result<InboundHop<'_>, ()> {
-    let count = headers
-        .keys()
-        .filter(|name| name.as_str().starts_with("x-nanofaas-offload-"))
-        .count();
-    match count {
-        0 => return Ok(InboundHop::Original),
-        1 if headers.contains_key("x-nanofaas-offload-hop") => return Ok(InboundHop::Legacy),
-        5 => {}
-        _ => return Err(()),
-    }
-    let single = |name| {
-        let values = headers.get_all(name);
-        let mut values = values.iter();
-        let value = values.next().ok_or(())?;
-        if values.next().is_some() {
+impl<'a> InboundHop<'a> {
+    // A hop without assignment metadata belongs to the ordinary offload path.
+    // Native invocations carry exactly one value for each field.
+    pub(crate) fn parse(headers: &'a HeaderMap) -> Result<Self, ()> {
+        let count = headers
+            .keys()
+            .filter(|name| name.as_str().starts_with("x-nanofaas-offload-"))
+            .count();
+        match count {
+            0 => return Ok(Self::Original),
+            1 if headers.contains_key("x-nanofaas-offload-hop") => return Ok(Self::Legacy),
+            5 => {}
+            _ => return Err(()),
+        }
+        let single = |name| {
+            let values = headers.get_all(name);
+            let mut values = values.iter();
+            let value = values.next().ok_or(())?;
+            if values.next().is_some() {
+                return Err(());
+            }
+            std::str::from_utf8(value.as_bytes()).map_err(|_| ())
+        };
+        if single("x-nanofaas-offload-hop")? != "1" || single("x-nanofaas-offload-version")? != "1"
+        {
             return Err(());
         }
-        std::str::from_utf8(value.as_bytes()).map_err(|_| ())
-    };
-    if single("x-nanofaas-offload-hop")? != "1" || single("x-nanofaas-offload-version")? != "1" {
-        return Err(());
+        let sender = single("x-nanofaas-offload-origin")?;
+        let (node, incarnation) = sender.rsplit_once('@').ok_or(())?;
+        let epoch_header = single("x-nanofaas-offload-epoch")?;
+        let assignment = single("x-nanofaas-offload-assignment")?;
+        if node.is_empty()
+            || incarnation.is_empty()
+            || sender.encode_utf16().count() > 513
+            || epoch_header.len() > 19
+            || !epoch_header.bytes().all(|byte| byte.is_ascii_digit())
+            || crate::java_text::java_is_blank(assignment)
+            || assignment.encode_utf16().count() > 256
+        {
+            return Err(());
+        }
+        let epoch = epoch_header.parse().map_err(|_| ())?;
+        Ok(Self::Native {
+            node,
+            incarnation,
+            epoch,
+            assignment,
+        })
     }
-    let sender = single("x-nanofaas-offload-origin")?;
-    let (node, incarnation) = sender.rsplit_once('@').ok_or(())?;
-    let epoch_header = single("x-nanofaas-offload-epoch")?;
-    let assignment = single("x-nanofaas-offload-assignment")?;
-    if node.is_empty()
-        || incarnation.is_empty()
-        || sender.encode_utf16().count() > 513
-        || epoch_header.len() > 19
-        || !epoch_header.bytes().all(|byte| byte.is_ascii_digit())
-        || crate::java_text::java_is_blank(assignment)
-        || assignment.encode_utf16().count() > 256
-    {
-        return Err(());
-    }
-    let epoch = epoch_header.parse().map_err(|_| ())?;
-    Ok(InboundHop::Native {
-        node,
-        incarnation,
-        epoch,
-        assignment,
-    })
-}
-
-/// The ordinary hop target. It deliberately has no `RouteFence`: the caller
-/// reuses only the generation check that the one-shot fence performs.
-#[cfg(feature = "ordinary-offload-preview")]
-#[derive(Debug, Clone)]
-pub struct OrdinaryCloudForward {
-    pub(crate) endpoint: String,
-    /// The canonical target used in the origin's fresh response.
-    pub(crate) target: String,
-    pub(crate) headers: HeaderMap,
-    pub(crate) trigger: crate::offload_api::OffloadTrigger,
-}
-
-/// A validated ordinary target. `target` preserves the configured base after trimming,
-/// not the normalized URL used for the request path.
-#[cfg(feature = "ordinary-offload-preview")]
-#[derive(Debug, Clone)]
-pub(crate) struct OrdinaryTarget {
-    pub(crate) endpoint: url::Url,
-    pub(crate) target: String,
 }
 
 #[cfg(feature = "ordinary-offload-preview")]
@@ -193,40 +156,42 @@ fn ordinary_target(
     })
 }
 
-/// Select the ordinary eager target from the same policy as the dispatch
-/// snapshot. `ALWAYS` keeps its verified direct-forward behavior; the global
-/// master and fallback target apply, but `pressure_enabled` does not.
 #[cfg(feature = "ordinary-offload-preview")]
-pub(crate) fn eager_target(
-    settings: &crate::config::OrdinaryOffloadConfig,
-    policy: Option<&nanofaas_protocol::OffloadPolicy>,
-    headers: &HeaderMap,
-) -> Option<OrdinaryTarget> {
-    let policy = policy?;
-    if !policy
-        .mode
-        .as_deref()
-        .is_some_and(|mode| mode.eq_ignore_ascii_case("ALWAYS"))
-    {
-        return None;
+impl OrdinaryTarget {
+    /// Select the ordinary eager target from the same policy as the dispatch
+    /// snapshot. `ALWAYS` keeps its verified direct-forward behavior; the global
+    /// master and fallback target apply, but `pressure_enabled` does not.
+    pub(crate) fn eager(
+        settings: &crate::config::OrdinaryOffloadConfig,
+        policy: Option<&nanofaas_protocol::OffloadPolicy>,
+        headers: &HeaderMap,
+    ) -> Option<OrdinaryTarget> {
+        let policy = policy?;
+        if !policy
+            .mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("ALWAYS"))
+        {
+            return None;
+        }
+        ordinary_target(settings, Some(policy), headers)
     }
-    ordinary_target(settings, Some(policy), headers)
-}
 
-/// Select the ordinary target used only after a fresh sync-gateway refusal for
-/// `DEPTH` or `EST_WAIT`. The mode is not consulted: pressure forwarding is a
-/// property of the ordinary gateway policy, not of the eager `ALWAYS` mode. A
-/// function policy is optional, so the global target can apply on its own.
-#[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
-pub(crate) fn pressure_target(
-    settings: &crate::config::OrdinaryOffloadConfig,
-    policy: Option<&nanofaas_protocol::OffloadPolicy>,
-    headers: &HeaderMap,
-) -> Option<OrdinaryTarget> {
-    if !settings.pressure_enabled {
-        return None;
+    /// Select the ordinary target used only after a fresh sync-gateway refusal for
+    /// `DEPTH` or `EST_WAIT`. The mode is not consulted: pressure forwarding is a
+    /// property of the ordinary gateway policy, not of the eager `ALWAYS` mode. A
+    /// function policy is optional, so the global target can apply on its own.
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn pressure(
+        settings: &crate::config::OrdinaryOffloadConfig,
+        policy: Option<&nanofaas_protocol::OffloadPolicy>,
+        headers: &HeaderMap,
+    ) -> Option<OrdinaryTarget> {
+        if !settings.pressure_enabled {
+            return None;
+        }
+        ordinary_target(settings, policy, headers)
     }
-    ordinary_target(settings, policy, headers)
 }
 
 #[derive(serde::Deserialize)]
@@ -648,10 +613,12 @@ mod tests {
         let headers = HeaderMap::new();
         let fallback = "http://cloud.example:8080";
         assert_eq!(
-            pressure_target(&settings, None, &headers).unwrap().target,
+            OrdinaryTarget::pressure(&settings, None, &headers)
+                .unwrap()
+                .target,
             fallback
         );
-        assert!(eager_target(&settings, None, &headers).is_none());
+        assert!(OrdinaryTarget::eager(&settings, None, &headers).is_none());
 
         let mut policy = OffloadPolicy {
             enabled: None,
@@ -659,25 +626,25 @@ mod tests {
             target_url: Some("http://preferred.example:8080".into()),
         };
         assert_eq!(
-            eager_target(&settings, Some(&policy), &headers)
+            OrdinaryTarget::eager(&settings, Some(&policy), &headers)
                 .unwrap()
                 .target,
             "http://preferred.example:8080"
         );
         policy.target_url = Some("  ".into());
         assert_eq!(
-            eager_target(&settings, Some(&policy), &headers)
+            OrdinaryTarget::eager(&settings, Some(&policy), &headers)
                 .unwrap()
                 .target,
             fallback
         );
         policy.target_url = Some("ftp://incorrect.example".into());
-        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
-        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
         policy.target_url = None;
         policy.enabled = Some(false);
-        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
-        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
     }
 
     #[test]
@@ -693,11 +660,11 @@ mod tests {
             target_url: None,
         };
         let headers = HeaderMap::new();
-        assert!(eager_target(&settings, Some(&policy), &headers).is_some());
-        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_some());
+        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
         settings.pressure_enabled = true;
         settings.enabled = false;
-        assert!(eager_target(&settings, Some(&policy), &headers).is_none());
-        assert!(pressure_target(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
     }
 }

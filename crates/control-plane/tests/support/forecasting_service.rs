@@ -10,7 +10,7 @@ const SECOND: i128 = 1_000_000_000;
 mod concurrent_queries {
     use super::*;
     use crate::config::ForecastProvider;
-    use crate::forecasting::holt::ForecastStatus;
+    use crate::forecasting::api::ForecastStatus;
     use std::{cell::Cell, cell::RefCell, sync::mpsc, thread};
 
     const WAIT: Duration = Duration::from_secs(3);
@@ -232,7 +232,7 @@ fn record_first_arrival(service: &Forecasting, generation: &FunctionGeneration) 
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_forecast_is_missing_for_empty_or_nonmatching_observations_and_guest_traps() {
-    use crate::forecasting::holt::ForecastStatus::{Available, Missing};
+    use crate::forecasting::api::ForecastStatus::{Available, Missing};
 
     let service = wasm_service(Duration::from_secs(1), || SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
@@ -313,7 +313,7 @@ fn wasm_forecast_is_missing_for_empty_or_nonmatching_observations_and_guest_trap
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_preserves_stale_zero_as_a_forecast_value() {
-    use crate::forecasting::holt::ForecastStatus::Stale;
+    use crate::forecasting::api::ForecastStatus::Stale;
     let service = wasm_service(Duration::from_secs(10), || 24 * SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
     record_first_arrival(&service, &generation);
@@ -335,7 +335,7 @@ fn wasm_preserves_stale_zero_as_a_forecast_value() {
 #[cfg(feature = "forecasting-wasm")]
 #[test]
 fn wasm_forecast_weights_partial_windows_and_holds_the_capped_tail() {
-    use crate::forecasting::holt::ForecastStatus::Available;
+    use crate::forecasting::api::ForecastStatus::Available;
 
     let service = wasm_service(Duration::from_secs(1), || 2 * SECOND);
     let generation = FunctionGeneration::new("f", 1).unwrap();
@@ -439,7 +439,7 @@ fn waiting_for_the_wasm_guest_does_not_block_recording_arrivals() {
 #[test]
 fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
     use crate::config::ForecastProvider;
-    use crate::forecasting::holt::ForecastStatus;
+    use crate::forecasting::api::ForecastStatus;
     use std::{sync::Barrier, thread};
 
     const WINDOW: i128 = 1_000_000_000;
@@ -503,7 +503,7 @@ fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
 #[tokio::test]
 async fn runtime_config_switches_native_forecasts_and_restores_the_original_selection() {
     use crate::config::{Config, ForecastProvider};
-    use crate::forecasting::holt::ForecastStatus;
+    use crate::forecasting::api::ForecastStatus;
     use crate::runtime_config::{RuntimeConfig, routes};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
@@ -650,7 +650,7 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
 #[test]
 fn switching_from_holt_to_ari_reuses_the_same_closed_windows() {
     use crate::config::ForecastProvider;
-    use crate::forecasting::holt::ForecastStatus;
+    use crate::forecasting::api::ForecastStatus;
     use std::cell::Cell;
 
     thread_local! {

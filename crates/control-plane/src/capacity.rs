@@ -41,13 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 ))]
 use crate::autoscaler_api::ScalingDecision;
 #[cfg(feature = "concurrency-control")]
-use crate::concurrency_control::{
-    AdaptiveState, ControllerState, Demand, adaptive_effective_concurrency_core,
-    adaptive_initial_target, latency_interval, slo_demand, slo_record_grant, sojourn_limit,
-    static_effective_concurrency_core,
-};
-#[cfg(feature = "concurrency-control")]
-use crate::concurrency_control_api::ControllerDecision;
+use crate::concurrency_control::api::{ControllerDecision, ControllerState, Demand};
 use crate::config::MetricsProfile;
 use crate::core_api::{QueueCounters, QueueFunctionSnapshot, WorkloadMetricsSource};
 use crate::execution_runtime_api::FunctionGeneration;
@@ -1571,18 +1565,9 @@ impl CapacityRegistry {
         ready_replicas: i32,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let effective = static_effective_concurrency_core(configured, control, ready_replicas);
-            let target = control
-                .and_then(|control| control.target_in_flight_per_pod)
-                .unwrap_or(0)
-                .max(0);
-            current.apply_controller_decision(
-                effective,
-                ControllerDecision {
-                    mode: ConcurrencyControlMode::StaticPerPod,
-                    limit: target,
-                },
-            )
+            let (effective, decision) =
+                ControllerDecision::for_static(configured, control, ready_replicas);
+            current.apply_controller_decision(effective, decision)
         })
     }
 
@@ -1603,39 +1588,16 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let (effective, target) = {
-                let controller = current.controller_mut();
-                if controller.adaptive.is_none() {
-                    let initial = control
-                        .map(adaptive_initial_target)
-                        .unwrap_or(default_target);
-                    controller.adaptive = Some(AdaptiveState::new(initial));
-                }
-                let state = controller.adaptive.as_mut().expect("adaptive state exists");
-                let effective = adaptive_effective_concurrency_core(
-                    configured,
-                    control,
-                    ready_replicas,
-                    state,
-                    latency_count,
-                    latency_total_ms,
-                    now_epoch_ms,
-                );
-                // The coordinator's property fallback is read after computation
-                // created the state; the state target is therefore authoritative.
-                let target = controller
-                    .adaptive
-                    .as_ref()
-                    .map_or(default_target, |state| state.target_in_flight_per_pod);
-                (effective, target)
-            };
-            current.apply_controller_decision(
-                effective,
-                ControllerDecision {
-                    mode: ConcurrencyControlMode::AdaptivePerPod,
-                    limit: target,
-                },
-            )
+            let (effective, decision) = current.controller_mut().adaptive(
+                configured,
+                control,
+                default_target,
+                ready_replicas,
+                latency_count,
+                latency_total_ms,
+                now_epoch_ms,
+            );
+            current.apply_controller_decision(effective, decision)
         })
     }
 
@@ -1656,20 +1618,13 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<Demand> {
         self.with_current_controller(function, id, |current| {
-            let controller = current.controller_mut();
-            let interval = latency_interval(
-                &mut controller.slo.intervals,
+            current.controller_mut().budget_demand(
+                configured,
+                control,
+                in_flight,
                 latency_count,
                 latency_total_ms,
                 now_epoch_ms,
-            );
-            slo_demand(
-                configured,
-                control,
-                interval.mean_latency_ms,
-                interval.throughput_rps,
-                in_flight,
-                &mut controller.slo,
             )
         })
     }
@@ -1684,10 +1639,7 @@ impl CapacityRegistry {
         granted: i32,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            {
-                let controller = current.controller_mut();
-                slo_record_grant(&mut controller.slo, granted);
-            }
+            current.controller_mut().record_grant(granted);
             current.apply_controller_decision(
                 granted,
                 ControllerDecision {
@@ -1718,8 +1670,7 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let controller = current.controller_mut();
-            let limit = sojourn_limit(
+            let limit = current.controller_mut().sojourn(
                 configured,
                 queue_size,
                 control,
@@ -1730,7 +1681,6 @@ impl CapacityRegistry {
                 service_total_ms,
                 queue_depth,
                 now_epoch_ms,
-                &mut controller.sojourn,
             );
             current.apply_controller_decision(
                 limit,

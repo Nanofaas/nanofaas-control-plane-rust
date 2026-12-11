@@ -1,15 +1,8 @@
 //! Detached model settings. The forecasting owner publishes one complete
 //! selection when a validated runtime-config transaction commits.
 
+use super::api::{ForecastSelection, HoltWeights};
 use crate::config::{ForecastProvider, ForecastingConfig};
-use crate::forecasting::holt::HoltWeights;
-
-#[derive(Clone, Copy)]
-pub(crate) struct ForecastSelection {
-    pub(crate) provider: ForecastProvider,
-    pub(crate) holt: HoltWeights,
-    pub(crate) ari_order: usize,
-}
 
 impl ForecastSelection {
     pub(crate) fn from_config(config: &ForecastingConfig) -> Self {

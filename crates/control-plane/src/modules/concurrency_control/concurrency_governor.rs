@@ -4,7 +4,8 @@
 use nanofaas_protocol::ConcurrencyControlMode;
 
 use crate::capacity::CapacityRegistry;
-use crate::concurrency_control::{Demand, allocate};
+use crate::concurrency_control::allocate;
+use crate::concurrency_control::api::Demand;
 use crate::queue::QueueRuntime;
 use crate::registry::{ControlSnapshot, Registry};
 use std::collections::HashMap;

@@ -12,7 +12,7 @@
 //! releasing the write lock. Rows are grouped by name and sorted by generation
 //! and time so lookups avoid temporary keys and scans of older rows.
 
-use crate::forecasting::holt::{OracleSnapshot, OracleStatus};
+use crate::forecasting::api::{OracleSnapshot, OracleStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;

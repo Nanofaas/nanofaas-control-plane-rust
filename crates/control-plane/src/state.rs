@@ -22,7 +22,7 @@ use crate::docker_lifecycle::DockerLifecycle;
 use crate::execution_runtime_api::FunctionGeneration;
 #[cfg(test)]
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
-#[cfg(any(test, feature = "forecasting"))]
+#[cfg(test)]
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(any(test, feature = "forecasting"))]
 use crate::forecasting::Forecasting;
@@ -797,6 +797,14 @@ impl AppState {
     }
 
     #[cfg(any(test, feature = "forecasting"))]
+    pub(crate) fn forecast_oracle_routes(&self) -> Option<axum::Router<Self>> {
+        self.inner
+            .forecast
+            .as_ref()
+            .map(|forecast| forecast.oracle_routes())
+    }
+
+    #[cfg(all(test, feature = "forecasting", offload_profiles))]
     pub(crate) fn forecast_oracle(&self) -> Option<&Arc<OracleForecastStore>> {
         self.inner
             .forecast

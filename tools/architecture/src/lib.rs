@@ -356,17 +356,14 @@ fn existing_module_reexport(source: &str, target: &str) -> bool {
 fn existing_module_wiring(source: &str, target: &str) -> bool {
     matches!(
         (control_plane_source(source), control_plane_source(target)),
-        (Some("capacity.rs" | "resolve.rs"), Some("modules/concurrency_control/concurrency_control.rs"))
-            | (Some("state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
-            | (Some("api.rs"), Some("modules/forecasting/forecast_oracle_http.rs"))
+        (Some("state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
             | (Some("api.rs" | "state.rs"), Some(
                 "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
             ))
             | (Some("state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
-            | (Some("modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecast_selection.rs"))
             | (Some("state.rs" | "modules/forecasting/forecasting_service.rs"),
                Some("modules/forecasting_wasm/forecasting_wasm.rs"))
-            | (Some("api.rs" | "invocation.rs"), Some("modules/offload/offload_http.rs"))
+            | (Some("invocation.rs"), Some("modules/offload/offload_http.rs"))
             | (Some("api.rs" | "invocation.rs" | "state.rs"), Some("modules/offload/offload_invocation.rs"))
             | (Some("api.rs"), Some("modules/offload/offload_profile_http.rs"))
             | (Some("state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
@@ -790,7 +787,10 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
                 || (rule == RuleId::ConcurrencyPolicyBoundary
                     && (reference.source() == target
                         || (file_stem(reference.source()) == "capacity"
-                            && file_stem(target) != "concurrency_governor")))
+                            && !matches!(
+                                file_stem(target),
+                                "concurrency_control" | "concurrency_governor"
+                            ))))
                 || (rule == RuleId::ModuleContractBoundary
                     && contract_edge_allowed(reference.source(), target, reference.kind()))
                 || (rule == RuleId::NumericLeafBoundary

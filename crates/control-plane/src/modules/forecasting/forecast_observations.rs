@@ -4,7 +4,7 @@
 
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::forecast_model::{self, TrendModel};
-use crate::forecasting::holt::{ForecastEstimate, ForecastStatus};
+use crate::forecasting::api::{ForecastEstimate, ForecastStatus};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
@@ -258,7 +258,7 @@ impl Series {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forecasting::holt::HoltWeights;
+    use crate::forecasting::api::HoltWeights;
 
     fn seconds(value: i128) -> i128 {
         value * 1_000_000_000

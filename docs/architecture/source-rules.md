@@ -1,4 +1,4 @@
-# Source-boundary rules (version 20)
+# Source-boundary rules (version 21)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -42,6 +42,15 @@ caller to an API before removing its wiring exception. The fixture accepts
 an offload import of the P2P route contract and rejects an import of the
 membership implementation from the same file.
 
+Version 21 makes capacity use the concurrency-control API for state and
+calculations. The numeric implementation and governor stay private to their
+owner, with the existing governor startup connection. The HTTP router uses
+`InboundHop` and the ordinary offload target contract. Its direct import of
+the offload HTTP implementation is forbidden. Forecasting supplies the
+Oracle router from its own store and exposes the validated selection value to
+runtime configuration. Fixtures reject direct imports of the concurrency
+formulas by capacity and of the offload HTTP implementation by the router.
+
 ## Scope
 
 The checker evaluates source-visible dependency syntax extracted by
@@ -67,8 +76,8 @@ reserve API paths for future contracts.
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
 | `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Its lifecycle facade may privately use the shared one-shot slot, port and readiness primitives. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The application `state`, serialized `catalog_coordinator` and dispatch `invocation` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
-| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
-| `numeric-leaf-boundary` | `src/{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::holt`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
+| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity uses the controller state and methods from the API. It cannot reference the formula implementation or `concurrency_governor`. |
+| `numeric-leaf-boundary` | `src/{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::api`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
 | `auction-inbox-boundary` | `src/offload_round_inbox.rs` | All other flat internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
 | `p2p-transport-boundary` | `src/p2p_transport.rs` | All other flat internal modules except `p2p_frame`. Inline `cfg(test)` references count. |

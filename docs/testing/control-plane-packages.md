@@ -208,7 +208,20 @@ La generazione usa `:control-plane:composeControlPlaneOpenApi` e il file
 `openapi-composed.yaml` prodotto dal build script Cargo. La compilazione
 Rust di containerd richiede Linux.
 
+### Confini tra core e moduli
+
+Il core legge le decisioni e conserva lo stato di concorrenza per generazione
+tramite l'API del modulo. L'implementazione applica gli stessi calcoli e usa
+gli stessi campioni e limiti. Capacity controlla ancora la generazione
+attiva prima di applicare la decisione o il grant condiviso.
+
+Il router usa l'API di offload per validare i metadati degli hop e selezionare
+la destinazione ordinaria. Forecasting costruisce il router Oracle usando il
+proprio store. Runtime-config invia a forecasting il valore di selezione
+validato tramite l'API del modulo.
+
 ### Lavoro residuo
 
-Ridurre i collegamenti espliciti di composizione. Per le prove warm, fissare la revisione Java che integra #371
-e verificare separatamente il watchdog one-shot.
+Restano i collegamenti espliciti di avvio e integrazione elencati dal
+controllo sorgente. Per le prove warm, fissare la revisione Java che integra
+#371 e verificare separatamente il watchdog one-shot.

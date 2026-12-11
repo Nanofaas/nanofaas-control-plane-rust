@@ -48,6 +48,15 @@ pub enum ForecastProvider {
     HoltWasm,
 }
 
+/// A validated selection that runtime configuration can publish atomically.
+#[cfg(feature = "forecasting")]
+#[derive(Clone, Copy)]
+pub(crate) struct ForecastSelection {
+    pub(super) provider: ForecastProvider,
+    pub(super) holt: HoltWeights,
+    pub(super) ari_order: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OracleStatus {
     Available,

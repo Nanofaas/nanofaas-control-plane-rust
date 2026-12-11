@@ -60,7 +60,7 @@ fn direct_use_is_reported() {
 }
 
 #[test]
-fn concurrency_policy_rejects_both_reverse_dependencies() {
+fn concurrency_policy_requires_capacity_to_use_the_contract() {
     let rule = RuleId::ConcurrencyPolicyBoundary;
     let evaluation = evaluate_fixture("concurrency_policy_violation", &[rule]);
     let violations = &report(&evaluation, rule).violations;
@@ -73,6 +73,7 @@ fn concurrency_policy_rejects_both_reverse_dependencies() {
     assert_eq!(
         edges,
         [
+            ("src/capacity.rs", "src/concurrency_control.rs"),
             ("src/capacity.rs", "src/concurrency_governor.rs"),
             ("src/concurrency_control.rs", "src/capacity.rs"),
         ]
@@ -413,6 +414,7 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
                 "src/modules/offload/ingress.rs",
                 "src/modules/p2p_discovery/membership.rs",
             ),
+            ("src/api.rs", "src/modules/offload/offload_http.rs"),
             ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
             ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
             ("src/modules/deployment_provider/api.rs", "src/state.rs"),

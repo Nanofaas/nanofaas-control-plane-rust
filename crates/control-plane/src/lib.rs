@@ -105,9 +105,6 @@ pub(crate) mod http_pool;
 #[cfg(any(test, feature = "concurrency-control"))]
 #[path = "modules/concurrency_control/concurrency_control.rs"]
 mod concurrency_control;
-#[cfg(feature = "concurrency-control")]
-#[path = "modules/concurrency_control/api.rs"]
-mod concurrency_control_api;
 
 #[cfg(feature = "concurrency-control")]
 #[path = "modules/concurrency_control/concurrency_governor.rs"]
@@ -137,10 +134,6 @@ mod forecast_oracle;
 #[cfg(any(test, feature = "forecasting"))]
 #[path = "modules/forecasting/forecast_oracle_http.rs"]
 mod forecast_oracle_http;
-
-#[cfg(feature = "forecasting")]
-#[path = "modules/forecasting/forecast_selection.rs"]
-mod forecast_selection;
 
 #[cfg(any(test, feature = "forecasting"))]
 #[path = "modules/forecasting/forecasting.rs"]

@@ -515,7 +515,7 @@ impl ContainerdDeploymentOverrides {
 }
 
 #[cfg(feature = "forecasting")]
-pub use crate::forecasting::holt::ForecastProvider;
+pub use crate::forecasting::api::ForecastProvider;
 
 /// Experimental control-plane configuration.
 ///

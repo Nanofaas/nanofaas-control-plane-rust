@@ -4,15 +4,15 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "forecasting")]
+use super::api::ForecastSelection;
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
 use crate::forecast_oracle::OracleForecastStore;
-#[cfg(feature = "forecasting")]
-use crate::forecast_selection::ForecastSelection;
 #[cfg(all(feature = "forecasting", any(offload_one_shot, test)))]
-use crate::forecasting::holt::OracleSnapshot;
+use crate::forecasting::api::OracleSnapshot;
 #[cfg(feature = "forecasting")]
-use crate::forecasting::holt::{ForecastEstimate, ForecastRead};
+use crate::forecasting::api::{ForecastEstimate, ForecastRead};
 
 pub(crate) struct Forecasting {
     observations: Mutex<ForecastObservations>,
@@ -160,7 +160,7 @@ impl ForecastRead for ForecastWindow<'_> {
     fn forecast(&self, generation: &FunctionGeneration) -> Option<ForecastEstimate> {
         use crate::config::ForecastProvider;
         use crate::forecast_model::TrendModel;
-        use crate::forecasting::holt::{ForecastStatus, OracleStatus};
+        use crate::forecasting::api::{ForecastStatus, OracleStatus};
 
         let selected = self.selected;
         let Self {
@@ -251,6 +251,11 @@ impl Forecasting {
         })
     }
 
+    pub(crate) fn oracle_routes<S: Clone + Send + Sync + 'static>(&self) -> axum::Router<S> {
+        crate::forecast_oracle_http::routes(Arc::clone(&self.oracle))
+    }
+
+    #[cfg(test)]
     pub(crate) fn oracle(&self) -> &Arc<OracleForecastStore> {
         &self.oracle
     }

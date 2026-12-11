@@ -109,8 +109,8 @@ pub fn router(state: AppState) -> Router {
         router
     };
     #[cfg(any(test, feature = "forecasting"))]
-    let router = if let Some(oracle) = state.forecast_oracle() {
-        router.merge(crate::forecast_oracle_http::routes(Arc::clone(oracle)))
+    let router = if let Some(oracle_routes) = state.forecast_oracle_routes() {
+        router.merge(oracle_routes)
     } else {
         router
     };
@@ -635,7 +635,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    let hop = match crate::offload_http::inbound_hop(&headers) {
+    let hop = match crate::offload_api::InboundHop::parse(&headers) {
         Ok(hop) => hop,
         Err(()) => {
             return (
@@ -967,7 +967,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         && state.queue().is_queue_full(&name)
     {
         #[cfg(feature = "ordinary-offload-preview")]
-        let offloads_eagerly = crate::offload_http::eager_target(
+        let offloads_eagerly = crate::offload_api::OrdinaryTarget::eager(
             &config.ordinary_offload,
             dispatch.offload.as_ref(),
             &headers,
@@ -1217,7 +1217,7 @@ fn fresh_sync_input(
         feature = "ordinary-offload-preview",
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
-    hop: crate::offload_http::InboundHop<'_>,
+    hop: crate::offload_api::InboundHop<'_>,
 ) -> Result<DispatchInput, Box<Response>> {
     let _ = (state, name, generation);
 
@@ -1287,7 +1287,7 @@ fn fresh_sync_input(
         let planner_active = false;
 
         if !planner_active {
-            use crate::offload_http::InboundHop;
+            use crate::offload_api::InboundHop;
             match hop {
                 InboundHop::Native {
                     assignment: "cloud",
@@ -1314,12 +1314,12 @@ fn fresh_sync_input(
     }
 
     #[cfg(feature = "ordinary-offload-preview")]
-    if let Some(target) = crate::offload_http::eager_target(
+    if let Some(target) = crate::offload_api::OrdinaryTarget::eager(
         &state.config().ordinary_offload,
         dispatch.offload.as_ref(),
         headers,
     ) {
-        let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
+        let forward = crate::offload_api::OrdinaryCloudForward::new(target, name, headers);
         let body = upstream_body(input, metadata, filtered_caller_headers(headers))
             .map_err(|_| Box::new(bad_request()))?;
         return Ok(DispatchInput::PlannedOrdinaryCloud(
@@ -1335,13 +1335,13 @@ fn fresh_sync_input(
     #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
     if state.config().admission_profile == crate::config::AdmissionProfile::SyncQueue
         && state.queue().sync_enabled()
-        && let Some(target) = crate::offload_http::pressure_target(
+        && let Some(target) = crate::offload_api::OrdinaryTarget::pressure(
             &state.config().ordinary_offload,
             dispatch.offload.as_ref(),
             headers,
         )
     {
-        let forward = crate::offload_http::OrdinaryCloudForward::new(target, name, headers);
+        let forward = crate::offload_api::OrdinaryCloudForward::new(target, name, headers);
         let pressure_input = ordinary_pressure_input(dispatch, input, metadata, headers)
             .map_err(|_| Box::new(bad_request()))?;
         return Ok(DispatchInput::PlannedOrdinaryPressure(Box::new(

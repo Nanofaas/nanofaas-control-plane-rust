@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+#[cfg(feature = "forecasting")]
+use crate::forecasting::{Forecasting, api::ForecastSelection};
 use crate::invocation::{InvocationLimits, InvocationShared};
 #[cfg(feature = "sync-queue")]
 use crate::runtime_config_api::SYNC_QUEUE;
@@ -27,8 +29,6 @@ use crate::timer::{TimerState, wall_clock_millis};
 use crate::utc_time::format_rfc3339;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::{execution_runtime_api::StrategyKind, queue::QueueRuntime};
-#[cfg(feature = "forecasting")]
-use crate::{forecast_selection::ForecastSelection, forecasting::Forecasting};
 
 const ADMISSION: usize = 2;
 

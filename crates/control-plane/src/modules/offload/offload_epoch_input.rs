@@ -8,7 +8,7 @@ use nanofaas_protocol::{ConcurrencyControlMode, ExecutionMode, FunctionResponse,
 use crate::config::ForecastProvider;
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::flow_units::{FlowUnits, Quantity};
-use crate::forecasting::holt::{ForecastRead, ForecastStatus};
+use crate::forecasting::api::{ForecastRead, ForecastStatus};
 use crate::offload_settings::{OneShotFunction, OneShotSettings, Snapshot};
 use crate::offload_solver::{Function, LocalProblem, Model};
 use crate::service_profiles::{

@@ -6,8 +6,8 @@ use axum::http::{HeaderMap, HeaderValue};
 use serde_json::value::RawValue;
 
 use crate::execution_runtime_api::FunctionGeneration;
+use crate::offload_api::InboundHop;
 use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
-use crate::offload_http::InboundHop;
 use crate::offload_router::{Origin, RouteError};
 use crate::offload_settings::OneShotConfigurationStore;
 use crate::p2p_api::Endpoint;
@@ -120,8 +120,8 @@ impl OffloadIngress {
         input: &RawValue,
         headers: &HeaderMap,
     ) -> Result<Option<IngressRoute>, RouteRefusal> {
-        let hop =
-            crate::offload_http::inbound_hop(headers).map_err(|()| RouteRefusal::Unavailable)?;
+        let hop = crate::offload_api::InboundHop::parse(headers)
+            .map_err(|()| RouteRefusal::Unavailable)?;
         self.select_validated(name, generation, input, headers, hop)
     }
 
@@ -378,7 +378,7 @@ use crate::offload_http::cloud_response;
 
 #[cfg(test)]
 fn request_origin(headers: &HeaderMap) -> Result<Option<Origin<'_>>, RouteRefusal> {
-    crate::offload_http::inbound_hop(headers)
+    crate::offload_api::InboundHop::parse(headers)
         .map(route_origin)
         .map_err(|()| RouteRefusal::Unavailable)
 }

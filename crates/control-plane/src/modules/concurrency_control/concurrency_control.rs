@@ -15,7 +15,17 @@
 use nanofaas_protocol::FunctionSpec;
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
-use crate::forecasting::holt::HoltWeights;
+use crate::forecasting::api::HoltWeights;
+
+#[path = "api.rs"]
+pub(crate) mod api;
+
+#[cfg(feature = "concurrency-control")]
+use api::ControllerState;
+use api::{
+    AdaptiveState, ControllerDecision, Demand, ForecastState, LatencyIntervalState, LatencyReading,
+    SloState, SojournState,
+};
 
 /// Source `AdaptivePerPodConcurrencyController.BASELINE_DRIFT_PER_TICK`.
 const BASELINE_DRIFT_PER_TICK: f64 = 1.002;
@@ -39,21 +49,8 @@ const FORECAST_WEIGHTS: HoltWeights = HoltWeights {
 /// Source `SloDemandEstimator.EXTREME_DECAY`.
 const EXTREME_DECAY: f64 = 1.01;
 
-/// Per-function adaptive state. Its capacity generation owns the lifecycle; this value is reset by
-/// dropping or replacing it. Inactive-mode calls leave it untouched, matching Java's retention
-/// until removal or observed generation change.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AdaptiveState {
-    pub(crate) target_in_flight_per_pod: i32,
-    pub(crate) last_increase_epoch_ms: i64,
-    pub(crate) last_decrease_epoch_ms: i64,
-    pub(crate) last_latency_count: i64,
-    pub(crate) last_latency_total_ms: f64,
-    pub(crate) baseline_latency_ms: f64,
-}
-
 impl AdaptiveState {
-    pub(crate) fn new(initial_target: i32) -> Self {
+    fn new(initial_target: i32) -> Self {
         Self {
             target_in_flight_per_pod: initial_target,
             last_increase_epoch_ms: 0,
@@ -151,12 +148,12 @@ fn control(spec: &FunctionSpec) -> Option<&ConcurrencyControlConfig> {
 
 /// Source `StaticPerPodConcurrencyController.computeEffectiveConcurrency`.
 #[cfg(test)]
-pub(crate) fn static_effective_concurrency(spec: &FunctionSpec, ready_replicas: i32) -> i32 {
+fn static_effective_concurrency(spec: &FunctionSpec, ready_replicas: i32) -> i32 {
     static_effective_concurrency_core(configured_concurrency(spec), control(spec), ready_replicas)
 }
 
 /// Compact static calculation used by the governor's registry snapshot.
-pub(crate) fn static_effective_concurrency_core(
+fn static_effective_concurrency_core(
     configured: i32,
     control: Option<&ConcurrencyControlConfig>,
     ready_replicas: i32,
@@ -185,7 +182,7 @@ pub(crate) fn static_effective_concurrency_core(
 /// per-function target is omitted, then `clamp(target, min, max)`. The
 /// coordinator's property fallback is read only after the first computation has
 /// created this state, so it never changes initialization.
-pub(crate) fn adaptive_initial_target(control: &ConcurrencyControlConfig) -> i32 {
+fn adaptive_initial_target(control: &ConcurrencyControlConfig) -> i32 {
     AdaptiveBounds::from_control(control).initial
 }
 
@@ -211,9 +208,128 @@ impl AdaptiveState {
     }
 }
 
+impl ControllerDecision {
+    /// Java exports the configured target independently of the effective limit.
+    pub(crate) fn for_static(
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        ready_replicas: i32,
+    ) -> (i32, Self) {
+        let effective = static_effective_concurrency_core(configured, control, ready_replicas);
+        let limit = control
+            .and_then(|control| control.target_in_flight_per_pod)
+            .unwrap_or(0)
+            .max(0);
+        (
+            effective,
+            Self {
+                mode: ConcurrencyControlMode::StaticPerPod,
+                limit,
+            },
+        )
+    }
+}
+
+#[cfg(feature = "concurrency-control")]
+impl ControllerState {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn adaptive(
+        &mut self,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        default_target: i32,
+        ready_replicas: i32,
+        latency_count: i64,
+        latency_total_ms: f64,
+        now_epoch_ms: i64,
+    ) -> (i32, ControllerDecision) {
+        let state = self.adaptive.get_or_insert_with(|| {
+            AdaptiveState::new(
+                control
+                    .map(adaptive_initial_target)
+                    .unwrap_or(default_target),
+            )
+        });
+        let effective = adaptive_effective_concurrency_core(
+            configured,
+            control,
+            ready_replicas,
+            state,
+            latency_count,
+            latency_total_ms,
+            now_epoch_ms,
+        );
+        (
+            effective,
+            ControllerDecision {
+                mode: ConcurrencyControlMode::AdaptivePerPod,
+                limit: state.target_in_flight_per_pod,
+            },
+        )
+    }
+
+    pub(crate) fn budget_demand(
+        &mut self,
+        configured: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        in_flight: i32,
+        latency_count: i64,
+        latency_total_ms: f64,
+        now_epoch_ms: i64,
+    ) -> Demand {
+        let interval = latency_interval(
+            &mut self.slo.intervals,
+            latency_count,
+            latency_total_ms,
+            now_epoch_ms,
+        );
+        slo_demand(
+            configured,
+            control,
+            interval.mean_latency_ms,
+            interval.throughput_rps,
+            in_flight,
+            &mut self.slo,
+        )
+    }
+
+    pub(crate) fn record_grant(&mut self, granted: i32) {
+        slo_record_grant(&mut self.slo, granted);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sojourn(
+        &mut self,
+        configured: i32,
+        queue_size: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        in_flight: i32,
+        e2e_count: i64,
+        e2e_total_ms: f64,
+        service_count: i64,
+        service_total_ms: f64,
+        queue_depth: i32,
+        now_epoch_ms: i64,
+    ) -> i32 {
+        sojourn_limit(
+            configured,
+            queue_size,
+            control,
+            in_flight,
+            e2e_count,
+            e2e_total_ms,
+            service_count,
+            service_total_ms,
+            queue_depth,
+            now_epoch_ms,
+            &mut self.sojourn,
+        )
+    }
+}
+
 /// Source `AdaptivePerPodConcurrencyController.computeEffectiveConcurrency`.
 #[cfg(test)]
-pub(crate) fn adaptive_effective_concurrency(
+fn adaptive_effective_concurrency(
     spec: &FunctionSpec,
     ready_replicas: i32,
     state: &mut AdaptiveState,
@@ -233,7 +349,7 @@ pub(crate) fn adaptive_effective_concurrency(
 }
 
 /// Compact adaptive calculation used by the governor's registry snapshot.
-pub(crate) fn adaptive_effective_concurrency_core(
+fn adaptive_effective_concurrency_core(
     configured: i32,
     control: Option<&ConcurrencyControlConfig>,
     ready_replicas: i32,
@@ -280,34 +396,20 @@ pub(crate) fn adaptive_effective_concurrency_core(
 
 /// One interval of the cumulative latency timer.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LatencyInterval {
-    pub(crate) mean_latency_ms: f64,
-    pub(crate) throughput_rps: f64,
+struct LatencyInterval {
+    mean_latency_ms: f64,
+    throughput_rps: f64,
 }
 
 impl LatencyInterval {
-    pub(crate) const EMPTY: Self = Self {
+    const EMPTY: Self = Self {
         mean_latency_ms: 0.0,
         throughput_rps: 0.0,
     };
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LatencyReading {
-    count: i64,
-    total_ms: f64,
-    at_epoch_ms: i64,
-}
-
-/// Per-function `LatencyIntervals` state. Every sample replaces the previous reading before the
-/// validity tests; reset by replacing this value.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct LatencyIntervalState {
-    previous: Option<LatencyReading>,
-}
-
 /// Source `LatencyIntervals.sample`.
-pub(crate) fn latency_interval(
+fn latency_interval(
     state: &mut LatencyIntervalState,
     count: i64,
     total_ms: f64,
@@ -333,16 +435,8 @@ pub(crate) fn latency_interval(
     }
 }
 
-/// Per-function `LoadForecast` state. Reset by replacing this value.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ForecastState {
-    initialized: bool,
-    level: f64,
-    trend: f64,
-}
-
 /// Source `LoadForecast.next`.
-pub(crate) fn forecast_next(state: &mut ForecastState, observed_rps: f64) -> f64 {
+fn forecast_next(state: &mut ForecastState, observed_rps: f64) -> f64 {
     if !state.initialized {
         state.initialized = true;
         state.level = observed_rps;
@@ -354,18 +448,9 @@ pub(crate) fn forecast_next(state: &mut ForecastState, observed_rps: f64) -> f64
     java_max_zero(state.level + FORECAST_WEIGHTS.damping * state.trend)
 }
 
-/// Numeric demand without a function name. The caller retains catalog order and maps grants back
-/// to names; names are already unique in the catalog.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Demand {
-    pub(crate) desired: i32,
-    pub(crate) floor: i32,
-    pub(crate) weight: f64,
-}
-
 impl Demand {
     /// Source `ConcurrencyDemand` normalization: floor >= 1, desired >= floor, weight > 0 else 1.
-    pub(crate) fn new(desired: i32, floor: i32, weight: f64) -> Self {
+    fn new(desired: i32, floor: i32, weight: f64) -> Self {
         let floor = floor.max(1);
         let desired = desired.max(floor);
         let weight = if weight > 0.0 { weight } else { 1.0 };
@@ -414,37 +499,6 @@ fn java_clamp_in_flight(value: i64, floor: i32, ceiling: i32) -> i32 {
     } else {
         value as i32
     }
-}
-
-/// Source `SloDemandEstimator` per-function state. `limit` is the optional
-/// granted/estimated limit; the two extremes are absent until the first growth
-/// tick consults the knee. The interval state is the source's separate
-/// `LatencyIntervals` used by the BUDGETED controller.
-#[derive(Debug, Default)]
-pub(crate) struct SloState {
-    pub(crate) limit: Option<i32>,
-    pub(crate) best_latency_ms: Option<f64>,
-    pub(crate) best_throughput_rps: Option<f64>,
-    #[cfg(feature = "concurrency-control")]
-    pub(crate) intervals: LatencyIntervalState,
-}
-
-/// Source `LoadForecast` plus the two `LatencyIntervals` owned by SOJOURN.
-#[derive(Debug, Default)]
-pub(crate) struct SojournState {
-    pub(crate) sojourn_intervals: LatencyIntervalState,
-    pub(crate) service_intervals: LatencyIntervalState,
-    pub(crate) forecast: ForecastState,
-}
-
-/// Per-generation controller state. The capacity generation owns this box and
-/// drops it on retirement; inactive modes leave their independent slices alone.
-#[cfg(feature = "concurrency-control")]
-#[derive(Debug, Default)]
-pub(crate) struct ControllerState {
-    pub(crate) adaptive: Option<AdaptiveState>,
-    pub(crate) slo: SloState,
-    pub(crate) sojourn: SojournState,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -513,7 +567,7 @@ fn slo_knee(state: &mut SloState, observed_latency_ms: f64, throughput_rps: f64)
 
 /// Source `SloDemandEstimator.estimate` for one function. D22 bounds are
 /// applied here; the caller owns the generation and lifecycle of `state`.
-pub(crate) fn slo_demand(
+fn slo_demand(
     configured: i32,
     control: Option<&ConcurrencyControlConfig>,
     observed_latency_ms: f64,
@@ -540,7 +594,7 @@ pub(crate) fn slo_demand(
 
 /// Source `SloDemandEstimator.recordGrant`: the next estimate steps from what
 /// the function actually received.
-pub(crate) fn slo_record_grant(state: &mut SloState, granted: i32) {
+fn slo_record_grant(state: &mut SloState, granted: i32) {
     state.limit = Some(granted.max(1));
 }
 
@@ -608,7 +662,7 @@ fn sojourn_modelled(
 /// Source `SojournConcurrencyController.apply` decision. The caller owns the
 /// interval/forecast state and the generation lifecycle.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sojourn_limit(
+fn sojourn_limit(
     configured: i32,
     queue_size: i32,
     control: Option<&ConcurrencyControlConfig>,
