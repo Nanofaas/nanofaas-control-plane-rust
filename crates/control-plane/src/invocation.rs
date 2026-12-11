@@ -3160,7 +3160,7 @@ impl InvocationShared {
                 Err(AdmissionError::Saturated)
                     if context
                         .input
-                        .resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth)) =>
+                        .resolve_local_first(Some(crate::offload_api::OffloadTrigger::Depth)) =>
                 {
                     None
                 }
@@ -3461,7 +3461,7 @@ impl DispatchInput {
     /// Resolve a local-first route at admission, before it reaches any transport.
     pub(crate) fn resolve_local_first(
         &mut self,
-        offload: Option<crate::capacity::OffloadTrigger>,
+        offload: Option<crate::offload_api::OffloadTrigger>,
     ) -> bool {
         #[cfg(any(
             offload_one_shot,
@@ -3493,7 +3493,7 @@ impl DispatchInput {
     #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
     pub(crate) fn resolve_ordinary_pressure(
         &mut self,
-        offload: Option<crate::capacity::OffloadTrigger>,
+        offload: Option<crate::offload_api::OffloadTrigger>,
     ) -> bool {
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
         if matches!(self, Self::PlannedOrdinaryPressure(..)) {
@@ -4403,12 +4403,7 @@ async fn dispatch(
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             if let Some(provider) = &shared.managed_provider {
                 let generation = _generation;
-                let active = || {
-                    shared
-                        .capacity
-                        .is_active_id(&generation.function, generation.id)
-                };
-                let mut replica = match reserve_managed(shared, generation, || {
+                let replica = match reserve_managed(shared, generation, || {
                     provider.acquire(&generation.function)
                 })
                 .await
@@ -4416,19 +4411,12 @@ async fn dispatch(
                     Ok(replica) => replica,
                     Err(error) => return error.into_answer(),
                 };
-                let mut context = context;
-                context.spec.endpoint_url = Some(replica.endpoint_url());
-                return dispatch_http(shared, context, None, || {
-                    if active() && replica.mark_dispatched() {
-                        Ok(())
-                    } else {
-                        Err(PoolError::AdmissionRefused)
-                    }
-                })
-                .await;
+                return dispatch_managed_http(shared, context, generation, replica, None).await;
             }
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             if let Some(provider) = &shared.managed_container {
+                use crate::deployment_result::DispatchReplica;
+
                 let generation = _generation;
                 let active = || {
                     shared
@@ -4461,7 +4449,7 @@ async fn dispatch(
                     Err(error) => return error.into_answer(),
                 };
                 let mut context = context;
-                let endpoint = replica.endpoint_url();
+                let endpoint = DispatchReplica::endpoint_url(&replica);
                 #[cfg(any(
                     offload_one_shot,
                     all(test, unix, feature = "forecasting", offload_profiles)
@@ -4502,7 +4490,7 @@ async fn dispatch(
                 let proof_budget = Duration::from_millis(context.spec.timeout_ms.max(1) as u64);
                 context.spec.endpoint_url = Some(endpoint);
                 let outcome = dispatch_http_outcome(shared, context, deadline, || {
-                    let mut mark = || active() && replica.mark_dispatched();
+                    let mut mark = || active() && DispatchReplica::mark_dispatched(&mut replica);
                     #[cfg(any(
                         offload_one_shot,
                         all(test, unix, feature = "forecasting", offload_profiles)
@@ -4541,12 +4529,7 @@ async fn dispatch(
                 && context.spec.containerd_deployment
             {
                 let generation = _generation;
-                let active = || {
-                    shared
-                        .capacity
-                        .is_active_id(&generation.function, generation.id)
-                };
-                let (mut replica, deadline) = match reserve_managed_with_release_wait(
+                let (replica, deadline) = match reserve_managed_with_release_wait(
                     shared,
                     generation,
                     &context,
@@ -4571,16 +4554,7 @@ async fn dispatch(
                     Ok(reserved) => reserved,
                     Err(error) => return error.into_answer(),
                 };
-                let mut context = context;
-                context.spec.endpoint_url = Some(replica.endpoint_url());
-                return dispatch_http(shared, context, deadline, || {
-                    if active() && replica.mark_dispatched() {
-                        Ok(())
-                    } else {
-                        Err(PoolError::AdmissionRefused)
-                    }
-                })
-                .await;
+                return dispatch_managed_http(shared, context, generation, replica, deadline).await;
             }
             TerminalAnswer::error(
                 "EXECUTION_MODE_UNAVAILABLE",
@@ -4862,6 +4836,33 @@ async fn reserve_managed_with_release_wait<T, F: std::future::Future<Output = Op
         }
         Err(error) => Err(error),
     }
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "containerd-backend"
+))]
+async fn dispatch_managed_http(
+    shared: &Arc<InvocationShared>,
+    mut context: AttemptContext,
+    generation: &FunctionGeneration,
+    mut replica: impl crate::deployment_result::DispatchReplica,
+    deadline: Option<tokio::time::Instant>,
+) -> TerminalAnswer {
+    context.spec.endpoint_url = Some(replica.endpoint_url());
+    dispatch_http(shared, context, deadline, || {
+        if shared
+            .capacity
+            .is_active_id(&generation.function, generation.id)
+            && replica.mark_dispatched()
+        {
+            Ok(())
+        } else {
+            Err(PoolError::AdmissionRefused)
+        }
+    })
+    .await
 }
 
 async fn dispatch_http(
@@ -5880,7 +5881,9 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&input, &queued_input));
 
-        assert!(candidate.resolve_ordinary_pressure(Some(crate::capacity::OffloadTrigger::Depth)));
+        assert!(
+            candidate.resolve_ordinary_pressure(Some(crate::offload_api::OffloadTrigger::Depth))
+        );
         let DispatchInput::PlannedOrdinaryCloud(body, _) = candidate else {
             panic!("a pressure refusal must select the configured target");
         };

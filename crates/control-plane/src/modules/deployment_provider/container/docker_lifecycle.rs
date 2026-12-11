@@ -46,6 +46,16 @@ pub(crate) enum DockerLease {
     OneShot(OneShotLease),
 }
 
+impl crate::deployment_result::DispatchReplica for DockerLease {
+    fn endpoint_url(&self) -> String {
+        Self::endpoint_url(self)
+    }
+
+    fn mark_dispatched(&mut self) -> bool {
+        Self::mark_dispatched(self)
+    }
+}
+
 impl DockerLease {
     pub(crate) fn endpoint_url(&self) -> String {
         match self {
@@ -74,11 +84,15 @@ pub(crate) struct DockerLifecycle {
     providers: Mutex<BTreeMap<String, Arc<DockerProvider>>>,
 }
 
-impl DockerLifecycle {
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) async fn node_image_inventory(
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+impl crate::deployment_result::ImageInventorySource for DockerLifecycle {
+    fn inventory_backend(&self) -> &'static str {
+        self.backend_id()
+    }
+
+    async fn node_image_inventory(
         &self,
-        timeout: Duration,
+        timeout: std::time::Duration,
         limit: usize,
     ) -> Result<
         crate::deployment_result::ImageInventorySnapshot,
@@ -86,7 +100,9 @@ impl DockerLifecycle {
     > {
         self.runtime.image_inventory(timeout, limit).await
     }
+}
 
+impl DockerLifecycle {
     pub(crate) fn new(
         runtime: impl Into<DockerRuntime>,
         placement: DockerPlacement,

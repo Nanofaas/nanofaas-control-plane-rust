@@ -23,8 +23,9 @@ use tokio::{
 };
 
 use crate::{
+    p2p_api::Endpoint,
     p2p_application_requests::{ApplicationClient, PeerSelection},
-    p2p_endpoint::{self, Endpoint},
+    p2p_endpoint,
     p2p_membership_service::ParticipationState,
     p2p_membership_sync::Member,
     p2p_neighbors::{Decision, NeighborSettings, PeerSnapshot, PeerTable, PingTarget},

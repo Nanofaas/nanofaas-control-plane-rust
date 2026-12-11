@@ -15,28 +15,21 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, on
 use tokio::task::JoinHandle;
 
 use crate::invocation::{InvocationLimits, InvocationShared};
+#[cfg(feature = "sync-queue")]
+use crate::runtime_config_api::SYNC_QUEUE;
+use crate::runtime_config_api::{
+    CONTROL_PLANE, METRIC_NAMESPACES, MetricsSnapshot, NamespaceUpdates,
+};
 use crate::spring_number::positive_json_integer;
 #[cfg(feature = "sync-queue")]
-use crate::sync_queue_api::SyncQueueRuntimeSettings;
-use crate::timer::{TimerSnapshot, TimerState, wall_clock_millis};
+use crate::sync_queue_api::{SyncQueueConfiguration, SyncQueueRuntimeSettings};
+use crate::timer::{TimerState, wall_clock_millis};
 use crate::utc_time::format_rfc3339;
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
 use crate::{execution_runtime_api::StrategyKind, queue::QueueRuntime};
 #[cfg(feature = "forecasting")]
 use crate::{forecast_selection::ForecastSelection, forecasting::Forecasting};
 
-const CONTROL_PLANE: &str = "control-plane";
-#[cfg(feature = "sync-queue")]
-const SYNC_QUEUE: &str = "sync-queue";
-pub(crate) const METRIC_NAMESPACES: &[&str] = &[
-    CONTROL_PLANE,
-    "scheduler",
-    #[cfg(feature = "sync-queue")]
-    SYNC_QUEUE,
-    #[cfg(feature = "forecasting")]
-    "forecasting",
-];
-type NamespaceUpdates = [[u64; 2]; METRIC_NAMESPACES.len()];
 const ADMISSION: usize = 2;
 
 pub(crate) struct RuntimeConfig {
@@ -60,25 +53,6 @@ struct Metrics {
     revision: i64,
     updates: NamespaceUpdates,
     timer: TimerState,
-}
-
-pub(crate) struct MetricsSnapshot {
-    pub(crate) revision: i64,
-    pub(crate) updates: NamespaceUpdates,
-    pub(crate) timer: TimerSnapshot,
-}
-
-impl MetricsSnapshot {
-    pub(crate) const EMPTY: Self = Self {
-        revision: 0,
-        updates: [[0; 2]; METRIC_NAMESPACES.len()],
-        timer: TimerSnapshot {
-            count: 0,
-            sum_nanos: 0,
-            max_nanos: 0,
-            buckets: None,
-        },
-    };
 }
 
 struct Change {
@@ -218,7 +192,7 @@ impl RuntimeState {
             #[cfg(feature = "sync-queue")]
             SYNC_QUEUE => self
                 .scheduler
-                .sync_module()
+                .sync_configuration()
                 .map(|module| sync_queue_json(module.runtime_snapshot())),
             #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
             "scheduler" => Some(json!({
@@ -251,7 +225,7 @@ impl RuntimeState {
             #[cfg(feature = "sync-queue")]
             SYNC_QUEUE => validate_sync_queue(
                 self.scheduler
-                    .sync_module()
+                    .sync_configuration()
                     .ok_or(Validation::Unknown)?
                     .runtime_snapshot(),
                 values,
@@ -301,7 +275,7 @@ impl RuntimeState {
             #[cfg(feature = "sync-queue")]
             Update::SyncQueue(settings) => {
                 self.scheduler
-                    .sync_module()
+                    .sync_configuration()
                     .expect("validated sync-queue namespace has an owner")
                     .replace_runtime_settings(settings);
                 Ok(())

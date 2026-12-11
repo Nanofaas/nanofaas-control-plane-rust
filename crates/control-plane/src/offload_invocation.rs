@@ -10,7 +10,7 @@ use crate::offload_epoch_lifecycle::{InvocationRoute, RouteView};
 use crate::offload_http::InboundHop;
 use crate::offload_router::{Origin, RouteError};
 use crate::offload_settings::OneShotConfigurationStore;
-use crate::p2p_endpoint::Endpoint;
+use crate::p2p_api::Endpoint;
 
 type ActiveEndpoint = Arc<dyn Fn() -> Option<Arc<Endpoint>> + Send + Sync>;
 type PeerEndpoints = Arc<dyn Fn() -> Vec<Arc<Endpoint>> + Send + Sync>;
@@ -41,7 +41,7 @@ pub struct TerminalForward {
     pub(crate) endpoint: String,
     pub(crate) target: String,
     pub(crate) headers: HeaderMap,
-    pub(crate) trigger: crate::capacity::OffloadTrigger,
+    pub(crate) trigger: crate::offload_api::OffloadTrigger,
 }
 
 #[derive(Clone)]
@@ -328,7 +328,7 @@ impl TerminalForward {
             endpoint: endpoint.into(),
             target: base.trim_end_matches('/').to_owned(),
             headers,
-            trigger: crate::capacity::OffloadTrigger::Eager,
+            trigger: crate::offload_api::OffloadTrigger::Eager,
         })
     }
 }

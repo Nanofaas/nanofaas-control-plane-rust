@@ -1775,7 +1775,7 @@ impl ContainerdAdmission {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/containerd_one_shot_observer.rs"]
+#[path = "../../../../tests/support/containerd_one_shot_observer.rs"]
 mod one_shot_observer_tests;
 
 /// Membership detached from the admission lock for an explicit drain.
@@ -1798,6 +1798,16 @@ pub(crate) enum ContainerdLease {
         endpoint: String,
     },
     OneShot(OneShotLease),
+}
+
+impl crate::deployment_result::DispatchReplica for ContainerdLease {
+    fn endpoint_url(&self) -> String {
+        Self::endpoint_url(self)
+    }
+
+    fn mark_dispatched(&mut self) -> bool {
+        Self::mark_dispatched(self)
+    }
 }
 
 impl ContainerdLease {

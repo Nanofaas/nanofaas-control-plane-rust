@@ -1284,17 +1284,19 @@ impl AppState {
             crate::deployment_result::ImageInventoryError,
         >,
     )> {
+        use crate::deployment_result::ImageInventorySource;
+
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_provider {
             return Some((
-                provider.backend_id(),
+                provider.inventory_backend(),
                 provider.node_image_inventory(timeout, limit).await,
             ));
         }
         #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
         if let Some(provider) = &self.inner.invocation.managed_container {
             return Some((
-                provider.backend_id(),
+                provider.inventory_backend(),
                 provider.node_image_inventory(timeout, limit).await,
             ));
         }

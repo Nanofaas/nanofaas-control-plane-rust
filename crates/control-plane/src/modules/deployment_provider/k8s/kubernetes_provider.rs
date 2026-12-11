@@ -316,6 +316,24 @@ pub(crate) struct KubernetesProvider {
     state: Arc<ProviderState>,
 }
 
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+impl crate::deployment_result::ImageInventorySource for KubernetesProvider {
+    fn inventory_backend(&self) -> &'static str {
+        self.backend_id()
+    }
+
+    async fn node_image_inventory(
+        &self,
+        timeout: std::time::Duration,
+        limit: usize,
+    ) -> Result<
+        crate::deployment_result::ImageInventorySnapshot,
+        crate::deployment_result::ImageInventoryError,
+    > {
+        self.resource_manager.image_inventory(timeout, limit).await
+    }
+}
+
 impl KubernetesProvider {
     /// Builds the provider from the documented product environment inputs.
     /// The configured namespace/callback URL come from the validated startup
@@ -390,18 +408,6 @@ impl KubernetesProvider {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         assert!(AFTER_POOL_UPDATE.replace(Some(sender)).is_none());
         receiver
-    }
-
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) async fn node_image_inventory(
-        &self,
-        timeout: std::time::Duration,
-        limit: usize,
-    ) -> Result<
-        crate::deployment_result::ImageInventorySnapshot,
-        crate::deployment_result::ImageInventoryError,
-    > {
-        self.resource_manager.image_inventory(timeout, limit).await
     }
 
     pub(crate) async fn validate_registration_image(

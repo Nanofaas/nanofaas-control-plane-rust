@@ -37,22 +37,29 @@ mod cli_container;
 mod cli_container_tests;
 pub mod config;
 #[cfg(all(unix, any(test, feature = "containerd-backend")))]
+#[path = "modules/deployment_provider/containerd/containerd_cni.rs"]
 mod containerd_cni;
 #[cfg(all(unix, any(test, feature = "containerd-backend")))]
+#[path = "modules/deployment_provider/containerd/containerd_cni_attachment.rs"]
 mod containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_cni_lifecycle.rs"]
 mod containerd_cni_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_lifecycle.rs"]
 mod containerd_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_replica.rs"]
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_resources.rs"]
 mod containerd_resources;
 mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
 #[path = "core/api.rs"]
 mod core_api;
+#[path = "modules/deployment_provider/api.rs"]
 mod deployment_result;
 #[path = "modules/execution_runtime/api.rs"]
 mod execution_runtime_api;
@@ -88,12 +95,20 @@ pub(crate) mod http_pool;
 
 #[cfg(any(test, feature = "concurrency-control"))]
 mod concurrency_control;
+#[cfg(feature = "concurrency-control")]
+#[path = "modules/concurrency_control/api.rs"]
+mod concurrency_control_api;
 
 #[cfg(feature = "concurrency-control")]
 mod concurrency_governor;
 
+#[path = "modules/offload/api.rs"]
+mod offload_api;
 #[cfg(feature = "runtime-config")]
 mod runtime_config;
+#[cfg(feature = "runtime-config")]
+#[path = "modules/runtime_config/api.rs"]
+mod runtime_config_api;
 
 #[cfg(any(test, feature = "forecasting"))]
 mod forecast_model;
@@ -157,6 +172,9 @@ mod offload_epoch_lifecycle;
 
 #[cfg(feature = "p2p-membership-preview")]
 mod p2p_admin_settings;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/api.rs"]
+mod p2p_api;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 mod p2p_application_envelope;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
@@ -269,6 +287,19 @@ mod offload_settings;
         )
     )
 ))]
+#[path = "modules/autoscaler/api.rs"]
+mod autoscaler_api;
+
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
 mod scaling_decision;
 
 #[cfg(any(
@@ -323,6 +354,7 @@ mod container_one_shot_tests;
 mod container_ports;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/container_cleanup.rs"]
 mod container_cleanup;
 
 #[cfg(any(
@@ -349,9 +381,11 @@ mod container_readiness;
 mod cpu_quantity;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_engine.rs"]
 mod docker_engine;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_lifecycle.rs"]
 mod docker_lifecycle;
 
 #[cfg(all(test, unix))]
@@ -362,6 +396,7 @@ mod docker_engine_tests;
     all(test, unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/containerd/containerd_recovery.rs"]
 mod containerd_recovery;
 
 #[cfg(all(test, unix))]
@@ -385,12 +420,15 @@ mod containerd_scaling_tests;
 mod containerd_startup_save_fault_tests;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_provider.rs"]
 mod docker_provider;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_runtime.rs"]
 mod docker_runtime;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_resources.rs"]
 mod kubernetes_resources;
 
 #[cfg(test)]
@@ -402,6 +440,7 @@ mod kubernetes_resources_tests;
 mod kubernetes_http_fixture;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_resource_manager.rs"]
 mod kubernetes_resource_manager;
 
 #[cfg(test)]
@@ -421,9 +460,11 @@ mod kubernetes_image_inventory_tests;
 mod kubernetes_environment_update_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_client.rs"]
 mod kubernetes_client;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_exec.rs"]
 mod kubernetes_exec;
 
 #[cfg(test)]
@@ -431,6 +472,7 @@ mod kubernetes_exec;
 mod kubernetes_watch_pacing_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_endpoints.rs"]
 mod kubernetes_endpoints;
 
 #[cfg(test)]
@@ -438,6 +480,7 @@ mod kubernetes_endpoints;
 mod kubernetes_endpointslice_watch_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_provider.rs"]
 mod kubernetes_provider;
 
 #[cfg(test)]
@@ -457,6 +500,7 @@ mod managed_replica_pool;
 mod managed_replica_pool_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_retry.rs"]
 mod kubernetes_retry;
 
 #[cfg(test)]
@@ -468,6 +512,7 @@ mod kubernetes_shared_token_client_tests;
 mod kubernetes_management_retries_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_bootstrap.rs"]
 mod kubernetes_bootstrap;
 
 #[cfg(test)]

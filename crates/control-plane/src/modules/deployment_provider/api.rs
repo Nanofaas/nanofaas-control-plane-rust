@@ -1,3 +1,5 @@
+//! Shared deployment observations, inventory and provisioning results.
+
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
@@ -173,4 +175,38 @@ pub(crate) enum ImageInventoryError {
     Timeout,
     LimitExceeded,
     Backend,
+}
+
+/// A provider that can report its node image inventory for peer discovery.
+#[cfg(any(
+    test,
+    all(
+        feature = "p2p-membership-preview",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+pub(crate) trait ImageInventorySource {
+    fn inventory_backend(&self) -> &'static str;
+
+    async fn node_image_inventory(
+        &self,
+        timeout: std::time::Duration,
+        limit: usize,
+    ) -> Result<ImageInventorySnapshot, ImageInventoryError>;
+}
+
+/// An owned deployment lease stays live through the HTTP exchange. Each
+/// backend revalidates its own reservation when the connection can send it.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+pub(crate) trait DispatchReplica {
+    fn endpoint_url(&self) -> String;
+    fn mark_dispatched(&mut self) -> bool;
 }

@@ -1767,7 +1767,7 @@ async fn admit_queued(
                 Ok(lease) => Some(lease),
                 Err(AdmissionError::Saturated)
                     if dispatch_input
-                        .resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth)) =>
+                        .resolve_local_first(Some(crate::offload_api::OffloadTrigger::Depth)) =>
                 {
                     None
                 }
@@ -1862,7 +1862,7 @@ async fn admit_queued(
                                 crate::capacity::ApplicationMetric::QueueRejected,
                             );
                         }
-                        use crate::capacity::OffloadTrigger;
+                        use crate::offload_api::OffloadTrigger;
                         use crate::queue::SyncEnqueueError;
                         use crate::sync_queue_api::SyncQueueRejectReason;
                         let trigger = match &error {
@@ -1932,7 +1932,8 @@ async fn admit_queued(
                     crate::capacity::ApplicationMetric::QueueRejected,
                 );
                 drop(guard);
-                if !dispatch_input.resolve_local_first(Some(crate::capacity::OffloadTrigger::Depth))
+                if !dispatch_input
+                    .resolve_local_first(Some(crate::offload_api::OffloadTrigger::Depth))
                 {
                     state.invocation().cleanup_spawned_admission(
                         &execution_id,

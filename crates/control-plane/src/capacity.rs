@@ -25,18 +25,12 @@
 //! physical lease returns; a lifecycle install adopts and owns it instead.
 
 use std::collections::{BTreeMap, HashMap};
+
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+use crate::offload_api::OffloadTrigger;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(feature = "concurrency-control")]
-use crate::concurrency_control::{
-    AdaptiveState, ControllerDecision, ControllerState, Demand,
-    adaptive_effective_concurrency_core, adaptive_initial_target, latency_interval, slo_demand,
-    slo_record_grant, sojourn_limit, static_effective_concurrency_core,
-};
-use crate::config::MetricsProfile;
-use crate::core_api::{QueueCounters, QueueFunctionSnapshot};
-use crate::execution_runtime_api::FunctionGeneration;
 #[cfg(all(
     feature = "autoscaler",
     any(
@@ -45,7 +39,18 @@ use crate::execution_runtime_api::FunctionGeneration;
         feature = "container-deployment-provider"
     )
 ))]
-use crate::scaling_decision::ScalingDecision;
+use crate::autoscaler_api::ScalingDecision;
+#[cfg(feature = "concurrency-control")]
+use crate::concurrency_control::{
+    AdaptiveState, ControllerState, Demand, adaptive_effective_concurrency_core,
+    adaptive_initial_target, latency_interval, slo_demand, slo_record_grant, sojourn_limit,
+    static_effective_concurrency_core,
+};
+#[cfg(feature = "concurrency-control")]
+use crate::concurrency_control_api::ControllerDecision;
+use crate::config::MetricsProfile;
+use crate::core_api::{QueueCounters, QueueFunctionSnapshot};
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
@@ -127,28 +132,6 @@ pub(crate) struct ApplicationCounters {
     pub(crate) warm_start: u64,
     #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
     pub(crate) offload: OffloadCounters,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OffloadTrigger {
-    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-    Eager,
-    Depth,
-    #[cfg(any(
-        feature = "sync-queue",
-        offload_profiles,
-        feature = "ordinary-offload-preview"
-    ))]
-    EstWait,
-}
-
-#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-impl OffloadTrigger {
-    pub(crate) const ALL: [Self; 3] = [Self::Eager, Self::Depth, Self::EstWait];
-
-    pub(crate) fn label(self) -> &'static str {
-        ["eager", "depth", "est_wait"][self as usize]
-    }
 }
 
 #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
@@ -1568,7 +1551,7 @@ impl CapacityRegistry {
                 configured,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Fixed,
-                    target_in_flight_per_pod: 0,
+                    limit: 0,
                 },
             )
         })
@@ -1595,7 +1578,7 @@ impl CapacityRegistry {
                 effective,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::StaticPerPod,
-                    target_in_flight_per_pod: target,
+                    limit: target,
                 },
             )
         })
@@ -1648,7 +1631,7 @@ impl CapacityRegistry {
                 effective,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::AdaptivePerPod,
-                    target_in_flight_per_pod: target,
+                    limit: target,
                 },
             )
         })
@@ -1707,7 +1690,7 @@ impl CapacityRegistry {
                 granted,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Budgeted,
-                    target_in_flight_per_pod: granted,
+                    limit: granted,
                 },
             )
         })
@@ -1751,7 +1734,7 @@ impl CapacityRegistry {
                 limit,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Sojourn,
-                    target_in_flight_per_pod: limit,
+                    limit,
                 },
             )
         })
@@ -2945,7 +2928,7 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             2
         );
     }
@@ -2962,12 +2945,12 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
         assert_eq!(registry.controller_fixed("fn", first.id, 20), Some(false));
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             0
         );
         assert_eq!(
@@ -2975,7 +2958,7 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             4,
             "a fixed tick must not recreate the adaptive target at its initial value"
         );
@@ -3025,7 +3008,7 @@ mod controller_state_tests {
         );
         assert_eq!(registry.effective_concurrency("fn"), 5);
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
 
@@ -3038,7 +3021,7 @@ mod controller_state_tests {
         );
         assert_eq!(registry.effective_concurrency("fn"), 4);
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
     }

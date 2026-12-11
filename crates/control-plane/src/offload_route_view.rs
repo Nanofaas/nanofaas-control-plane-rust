@@ -539,12 +539,12 @@ async fn exercise_cloud_fallback(
         Err(RouteRefusal::Unavailable)
     ));
     let endpoint = |incarnation| {
-        Arc::new(crate::p2p_endpoint::Endpoint::new("edge", incarnation, "http://edge").unwrap())
+        Arc::new(crate::p2p_api::Endpoint::new("edge", incarnation, "http://edge").unwrap())
     };
     let initial = endpoint("edge-run");
     let (session_owner, session) = watch::channel(Some(Arc::clone(&initial)));
     let buyer =
-        Arc::new(crate::p2p_endpoint::Endpoint::new("buyer", "buyer-run", "http://buyer").unwrap());
+        Arc::new(crate::p2p_api::Endpoint::new("buyer", "buyer-run", "http://buyer").unwrap());
     // The configuration lookup sees an idle publication. Membership lookup
     // publishes readiness before this same inbound request selects its route.
     let (raced_owner, raced_current) = watch::channel(RoutePublication::Idle);

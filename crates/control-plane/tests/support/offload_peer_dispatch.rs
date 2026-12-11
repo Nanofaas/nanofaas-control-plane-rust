@@ -1,7 +1,7 @@
 use super::{Assignment, BTreeMap, Instant, PlanRouter, RoutePublication, RouteView, watch};
 use std::sync::Arc;
 
-use crate::p2p_endpoint::Endpoint;
+use crate::p2p_api::Endpoint;
 
 async fn external_peer(endpoint: String) -> (crate::AppState, axum::Router, i64) {
     let state = crate::AppState::new(crate::Config {

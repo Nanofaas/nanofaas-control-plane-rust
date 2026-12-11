@@ -6,30 +6,12 @@
 //! state, registry, queue, provider or metrics-reader interface: the caller
 //! supplies one observation per supported metric type.
 
+use crate::autoscaler_api::ScalingDecision;
 use crate::{java_text::java_is_blank, spring_number::parse_java_double};
 use nanofaas_protocol::{ScalingConfig, ScalingMetric};
 
 /// Java `ScalingDecisionCalculator.DEFAULT_TARGET`.
 pub(crate) const DEFAULT_TARGET: f64 = 50.0;
-
-/// Java `ScalingDecision`: the ratio's recommendation and the clamped answer
-/// are kept apart so a capped decision is distinguishable from a flat metric.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ScalingDecision {
-    pub(crate) current_replicas: i32,
-    pub(crate) recommended_replicas: i32,
-    pub(crate) desired_replicas: i32,
-    pub(crate) effective_replicas: i32,
-    pub(crate) max_ratio: f64,
-    pub(crate) downscale_signal: bool,
-}
-
-impl ScalingDecision {
-    /// Java `ScalingDecision.limited()`.
-    pub(crate) fn limited(&self) -> bool {
-        self.recommended_replicas != self.desired_replicas
-    }
-}
 
 /// Detached observations for one function evaluation.
 #[derive(Debug, Clone, Copy, Default)]

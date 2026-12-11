@@ -407,6 +407,11 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
         [
             ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
             ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
+            ("src/modules/deployment_provider/api.rs", "src/state.rs"),
+            (
+                "src/modules/deployment_provider/api.rs",
+                "src/modules/build_metadata/implementation.rs",
+            ),
             (
                 "src/modules/deployment_provider/backend.rs",
                 "src/modules/build_metadata/implementation.rs"
@@ -415,4 +420,18 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
         .into_iter()
         .collect()
     );
+}
+
+#[test]
+fn nested_provider_is_identified_by_ownership_even_with_a_short_file_name() {
+    let rule = RuleId::KubernetesToApplication;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    assert_eq!(violations.len(), 1);
+    assert_eq!(
+        violations[0].source,
+        "src/modules/deployment_provider/k8s/client.rs"
+    );
+    assert_eq!(violations[0].target, "src/state.rs");
 }

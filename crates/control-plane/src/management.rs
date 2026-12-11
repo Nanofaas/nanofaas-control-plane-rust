@@ -169,7 +169,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         &mut output,
         state
             .runtime_config()
-            .map_or(crate::runtime_config::MetricsSnapshot::EMPTY, |admin| {
+            .map_or(crate::runtime_config_api::MetricsSnapshot::EMPTY, |admin| {
                 admin.metrics()
             }),
     );
@@ -203,7 +203,10 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 #[cfg(feature = "runtime-config")]
-fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::MetricsSnapshot) {
+fn runtime_config_metrics(
+    output: &mut String,
+    snapshot: crate::runtime_config_api::MetricsSnapshot,
+) {
     const REVISION: &str = "controlplane_runtime_config_revision";
     const UPDATES: &str = "controlplane_runtime_config_updates_total";
     const TIMER: &str = "controlplane_runtime_config_apply_duration_seconds";
@@ -221,7 +224,7 @@ fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::
             "Runtime configuration apply outcomes.",
             "counter",
         );
-        for (&namespace, counts) in crate::runtime_config::METRIC_NAMESPACES
+        for (&namespace, counts) in crate::runtime_config_api::METRIC_NAMESPACES
             .iter()
             .zip(snapshot.updates)
         {
@@ -315,7 +318,7 @@ fn offload_metrics(
     output: &mut String,
     counters: &BTreeMap<String, crate::capacity::ApplicationCounters>,
 ) {
-    use crate::capacity::OffloadTrigger;
+    use crate::offload_api::OffloadTrigger;
 
     let attempts = "nanofaas_offload_total";
     let failures = "nanofaas_offload_failure_total";
@@ -722,7 +725,7 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
     )
 ))]
 fn scaling_metrics(state: &AppState, output: &mut String) {
-    use crate::scaling_decision::ScalingDecision;
+    use crate::autoscaler_api::ScalingDecision;
 
     let decisions = state.invocation().capacity().scaling_decision_snapshot();
     if decisions.is_empty() {
@@ -784,7 +787,7 @@ fn controller_metrics(state: &AppState, output: &mut String) {
             output,
             "function_target_inflight_per_pod",
             &[("function", name)],
-            decision.target_in_flight_per_pod.max(0) as usize,
+            decision.gauge_value() as usize,
         );
     }
     labeled_header(

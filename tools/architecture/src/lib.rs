@@ -226,19 +226,43 @@ fn is_production_module(path: &str) -> bool {
     })
 }
 
+fn belongs_to_provider(path: &str, backend: &str) -> bool {
+    control_plane_source(path)
+        .and_then(|path| path.strip_prefix("modules/deployment_provider/"))
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(directory, _)| directory == backend)
+}
+
 fn is_kubernetes_impl(path: &str) -> bool {
-    is_production_module(path) && file_stem(path).starts_with("kubernetes_")
+    belongs_to_provider(path, "k8s")
+        || (is_production_module(path) && file_stem(path).starts_with("kubernetes_"))
 }
 
 fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
     let source_owner = contract_owner(source);
     let target_owner = contract_owner(target);
-    if source == target || kind == ImportKind::Mod {
+    if source == target {
         return true;
     }
+    if kind == ImportKind::Mod {
+        return !is_component_api(source)
+            && (target_owner.is_none()
+                || matches!(
+                    control_plane_source(source),
+                    Some("lib.rs" | "modules/mod.rs")
+                )
+                || source_owner == target_owner
+                || (control_plane_source(source) == Some("forecasting.rs")
+                    && target_owner == Some("forecasting")
+                    && is_component_api(target)));
+    }
     if is_component_api(source) {
-        return (source_owner == Some("execution_runtime")
-            && control_plane_source(target) == Some("java_text.rs"))
+        return (matches!(
+            source_owner,
+            Some("execution_runtime" | "deployment_provider")
+        ) && control_plane_source(target) == Some("java_text.rs"))
+            || (source_owner == Some("runtime_config")
+                && control_plane_source(target) == Some("timer.rs"))
             || is_component_api(target)
                 && matches!(
                     (source_owner, target_owner),
@@ -262,6 +286,10 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
     }
     target_owner.is_none()
         || is_component_api(target)
+        // The provider-specific rules keep these existing facade callers explicit
+        // while provisioning and admission move behind the shared contract.
+        || (target_owner == Some("deployment_provider")
+            && managed_provider_edge_allowed(source, target, kind))
         || source_owner == target_owner
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
@@ -278,7 +306,10 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
 }
 
 fn is_named_application_module(path: &str, names: &[&str]) -> bool {
-    is_production_module(path) && !is_component_api(path) && names.contains(&file_stem(path))
+    if is_component_api(path) {
+        return contract_owner(path) == Some("forecasting") && names.contains(&"forecasting_holt");
+    }
+    is_production_module(path) && names.contains(&file_stem(path))
 }
 
 fn source_matches(rule: RuleId, path: &str) -> bool {
@@ -400,25 +431,27 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
 }
 
 fn is_docker_impl(path: &str) -> bool {
-    is_production_module(path)
-        && matches!(
-            file_stem(path),
-            "cli_command"
-                | "cli_container"
-                | "container_cleanup"
-                | "container_names"
-                | "container_one_shot"
-                | "container_ports"
-                | "container_readiness"
-                | "docker_engine"
-                | "docker_lifecycle"
-                | "docker_provider"
-                | "docker_runtime"
-        )
+    belongs_to_provider(path, "container")
+        || is_production_module(path)
+            && matches!(
+                file_stem(path),
+                "cli_command"
+                    | "cli_container"
+                    | "container_cleanup"
+                    | "container_names"
+                    | "container_one_shot"
+                    | "container_ports"
+                    | "container_readiness"
+                    | "docker_engine"
+                    | "docker_lifecycle"
+                    | "docker_provider"
+                    | "docker_runtime"
+            )
 }
 
 fn is_containerd_impl(path: &str) -> bool {
-    is_production_module(path) && file_stem(path).starts_with("containerd_")
+    belongs_to_provider(path, "containerd")
+        || (is_production_module(path) && file_stem(path).starts_with("containerd_"))
 }
 
 fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
@@ -428,7 +461,11 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
         _ => None,
     };
     if let Some(dependency) = leaf_dependency {
-        return source != target && file_stem(target) != dependency;
+        return source != target
+            && file_stem(target) != dependency
+            && !(dependency == "deployment_result"
+                && is_component_api(target)
+                && contract_owner(target) == Some("deployment_provider"));
     }
     if file_stem(source) == "containerd_lifecycle"
         && matches!(
@@ -456,6 +493,12 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
 
 fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
     source == target
+        || (file_stem(source) == "forecast_model"
+            && is_component_api(target)
+            && contract_owner(target) == Some("forecasting"))
+        || (file_stem(source) == "scaling_decision"
+            && is_component_api(target)
+            && contract_owner(target) == Some("autoscaler"))
         || matches!(
             (file_stem(source), file_stem(target)),
             (

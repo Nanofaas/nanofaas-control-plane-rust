@@ -93,7 +93,7 @@ pub struct OrdinaryCloudForward {
     /// The canonical target used in the origin's fresh response.
     pub(crate) target: String,
     pub(crate) headers: HeaderMap,
-    pub(crate) trigger: crate::capacity::OffloadTrigger,
+    pub(crate) trigger: crate::offload_api::OffloadTrigger,
 }
 
 /// A validated ordinary target. `target` preserves the configured base after trimming,
@@ -124,7 +124,7 @@ impl OrdinaryCloudForward {
             endpoint: endpoint.into(),
             target: target.target,
             headers,
-            trigger: crate::capacity::OffloadTrigger::Eager,
+            trigger: crate::offload_api::OffloadTrigger::Eager,
         }
     }
 }

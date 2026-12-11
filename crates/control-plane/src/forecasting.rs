@@ -1,6 +1,6 @@
 //! Forecasting service and the Holt update shared with concurrency control.
 
-#[path = "forecasting_holt.rs"]
+#[path = "modules/forecasting/api.rs"]
 pub(crate) mod holt;
 
 #[path = "forecasting_service.rs"]

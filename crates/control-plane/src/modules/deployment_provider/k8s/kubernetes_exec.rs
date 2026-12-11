@@ -201,5 +201,5 @@ pub(crate) async fn execute(exec: &ExecConfig) -> Result<ExecUpdate, ExecError> 
 }
 
 #[cfg(test)]
-#[path = "../tests/support/kubernetes_exec.rs"]
+#[path = "../../../../tests/support/kubernetes_exec.rs"]
 mod kubernetes_exec_tests;

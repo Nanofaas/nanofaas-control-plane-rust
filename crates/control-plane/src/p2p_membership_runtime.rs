@@ -26,9 +26,10 @@ use crate::{
     atomic_file::ReplaceError,
     generation::format_uuid_v4,
     p2p_admin_settings::{AdminSettingsHandle, AdminSettingsRuntime, PatchFailure},
+    p2p_api::Endpoint,
     p2p_application_requests::PeerSelection,
     p2p_bootstrap_policy::{StartupInput, resolve},
-    p2p_endpoint::{self, ApplicationEndpoint, Endpoint},
+    p2p_endpoint::{self, ApplicationEndpoint},
     p2p_file_format::{FileState, KnownPeer, P2pFile},
     p2p_membership_service::{
         ApplicationEndpointPublication, ApplicationResponder, ApplicationRoute, MembershipService,

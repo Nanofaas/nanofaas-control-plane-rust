@@ -1090,5 +1090,5 @@ fn effective_token_file(config: &Config) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/kubernetes_source_facade.rs"]
+#[path = "../../../../tests/support/kubernetes_source_facade.rs"]
 mod kubernetes_source_facade_tests;

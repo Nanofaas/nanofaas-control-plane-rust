@@ -46,3 +46,11 @@ pub(crate) struct SyncQueueRuntimeSettings {
     pub(crate) max_queue_wait_nanos: i128,
     pub(crate) retry_after_seconds: i32,
 }
+
+/// Runtime settings are read and replaced as a coherent snapshot.
+pub(crate) trait SyncQueueConfiguration {
+    fn runtime_snapshot(&self) -> SyncQueueRuntimeSettings;
+
+    #[cfg(feature = "runtime-config")]
+    fn replace_runtime_settings(&self, settings: SyncQueueRuntimeSettings);
+}

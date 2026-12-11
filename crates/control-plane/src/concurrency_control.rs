@@ -447,16 +447,6 @@ pub(crate) struct ControllerState {
     pub(crate) sojourn: SojournState,
 }
 
-/// Last decision exported by the governor. `target_in_flight_per_pod` is the
-/// actual gauge value: FIXED is 0, STATIC is the raw configured target (or 0),
-/// ADAPTIVE is the current target, and BUDGETED/SOJOURN are the actual grant.
-#[cfg(feature = "concurrency-control")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ControllerDecision {
-    pub(crate) mode: ConcurrencyControlMode,
-    pub(crate) target_in_flight_per_pod: i32,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct SloBounds {
     floor: i32,

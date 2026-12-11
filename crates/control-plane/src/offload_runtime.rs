@@ -188,7 +188,7 @@ impl OffloadRuntime {
     }
 }
 
-fn contact(endpoint: &crate::p2p_endpoint::Endpoint) -> PeerContact {
+fn contact(endpoint: &crate::p2p_api::Endpoint) -> PeerContact {
     PeerContact {
         incarnation: endpoint.incarnation.clone(),
         invocation_uri: Some(endpoint.invocation_url()),

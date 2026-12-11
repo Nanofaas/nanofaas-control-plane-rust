@@ -2,7 +2,8 @@
 //! Replica writes go through the catalog, and the providers own readiness.
 
 use super::{AppState, AppStateInner};
-use crate::scaling_decision::{ScalingDecision, calculate};
+use crate::autoscaler_api::ScalingDecision;
+use crate::scaling_decision::calculate;
 use crate::scaling_observation::ScalingObservation;
 use std::collections::HashMap;
 use std::sync::Weak;

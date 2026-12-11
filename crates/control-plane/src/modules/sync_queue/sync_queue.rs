@@ -26,7 +26,7 @@ use crate::sync_wait_estimator::{
 pub(crate) const ESTIMATOR_MAINTENANCE_PERIOD_MS: u64 = 500;
 
 use crate::sync_queue_api::SyncQueueRejectReason;
-use crate::sync_queue_api::SyncQueueRuntimeSettings;
+use crate::sync_queue_api::{SyncQueueConfiguration, SyncQueueRuntimeSettings};
 
 /// Java `Instant` bounds in epoch seconds. `Duration.toNanos` overflow and
 /// `Instant.plus` overflow are distinct; this module checks the latter.
@@ -51,6 +51,24 @@ impl std::fmt::Debug for SyncQueueModule {
             .field("max_depth", &self.max_depth)
             .field("profile", &self.profile)
             .finish_non_exhaustive()
+    }
+}
+
+impl SyncQueueConfiguration for SyncQueueModule {
+    /// One coherent snapshot of the five mutable settings.
+    fn runtime_snapshot(&self) -> SyncQueueRuntimeSettings {
+        *self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[cfg(feature = "runtime-config")]
+    fn replace_runtime_settings(&self, settings: SyncQueueRuntimeSettings) {
+        *self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
     }
 }
 
@@ -107,22 +125,6 @@ impl SyncQueueModule {
             *slot = Some(handle);
         }
         Ok(module)
-    }
-
-    /// One coherent snapshot of the five mutable settings.
-    pub(crate) fn runtime_snapshot(&self) -> SyncQueueRuntimeSettings {
-        *self
-            .runtime
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    #[cfg(feature = "runtime-config")]
-    pub(crate) fn replace_runtime_settings(&self, settings: SyncQueueRuntimeSettings) {
-        *self
-            .runtime
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
     }
 
     /// Whether the mutable flag currently routes fresh sync admissions through

@@ -21,11 +21,12 @@ use tokio::{
 
 use crate::{
     java_text::java_is_blank,
+    p2p_api::Endpoint,
     p2p_application_envelope::{self, ApplicationMessage, InboundApplication},
     p2p_application_requests::{
         self, ApplicationClient, ApplicationRequests, Command, OutboundRequest, OutboundSend,
     },
-    p2p_endpoint::{ApplicationEndpoint, Endpoint},
+    p2p_endpoint::ApplicationEndpoint,
     p2p_failure_probe::{FailureProbe, PROBE_INTERVAL, ProbeResult, Step},
     p2p_failure_relay::FailureRelay,
     p2p_gossip_rounds::{FANOUT, GossipRounds},
@@ -74,7 +75,7 @@ enum ApplicationReply {
         timeout: Duration,
     },
     #[cfg(feature = "p2p-discovery")]
-    Subscribed(crate::p2p_messaging::SubscriptionFuture),
+    Subscribed(crate::p2p_api::SubscriptionFuture),
 }
 
 impl ApplicationReply {

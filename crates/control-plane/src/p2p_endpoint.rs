@@ -4,20 +4,12 @@ use std::{net::Ipv4Addr, sync::Arc};
 
 use url::{Host, Url};
 
+use crate::p2p_api::Endpoint;
 use crate::{generation::format_uuid_v4, java_text::java_is_blank};
 
 pub(crate) const TOPIC: &str = "nanofaas.endpoint.v1";
 const MAX_BYTES: usize = 4096;
 const INCARNATION_BYTES: usize = "00000000-0000-0000-0000-000000000000".len();
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Endpoint {
-    pub(crate) node_id: String,
-    pub(crate) incarnation: String,
-    // Preserve the announced URI spelling. Invocation callers may parse the
-    // validated value with the existing HTTP client URL type.
-    invocation_uri: String,
-}
 
 impl Endpoint {
     pub(crate) fn new(node_id: &str, incarnation: &str, invocation_uri: &str) -> Option<Self> {

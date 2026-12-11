@@ -4,19 +4,18 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io,
-    pin::Pin,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use crate::{
     java_text::java_is_blank,
+    p2p_api::SubscriptionFuture,
     p2p_application_requests::{ApplicationClient, PeerSelection},
     p2p_membership_sync::Member,
 };
 
 const SUBSCRIPTION_LIMIT: usize = 16;
-pub(crate) type SubscriptionFuture = Pin<Box<dyn Future<Output = io::Result<Vec<u8>>> + Send>>;
 type Receiver = dyn Fn(String, Vec<u8>) -> SubscriptionFuture + Send + Sync;
 
 /// A client for the membership runtime configured on an `AppState`.

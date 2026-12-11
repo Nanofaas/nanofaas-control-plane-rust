@@ -302,6 +302,17 @@ pub(crate) struct ManagedReplicaLease {
     finished: bool,
 }
 
+#[cfg(any(test, feature = "k8s-deployment-provider"))]
+impl crate::deployment_result::DispatchReplica for ManagedReplicaLease {
+    fn endpoint_url(&self) -> String {
+        Self::endpoint_url(self)
+    }
+
+    fn mark_dispatched(&mut self) -> bool {
+        Self::mark_dispatched(self)
+    }
+}
+
 impl ManagedReplicaLease {
     #[cfg(any(
         test,
