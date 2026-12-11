@@ -1150,13 +1150,16 @@ mod tests {
 
         #[cfg(offload_one_shot)]
         let reader = {
+            use crate::p2p_api::ApplicationPeers;
+
             let client = peer.application_client();
             let timeout = Duration::from_secs(2);
             let advertised = client
                 .request("edge", p2p_endpoint::TOPIC, vec![], timeout)
                 .await
                 .unwrap();
-            assert_eq!(advertised, runtime.local_endpoint().unwrap().encode());
+            let local = runtime.active_endpoint_reader();
+            assert_eq!(advertised, local().unwrap().encode());
             assert_eq!(
                 client
                     .request("edge", "fixture.selected", vec![], timeout)
