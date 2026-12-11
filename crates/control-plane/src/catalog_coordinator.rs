@@ -1995,7 +1995,7 @@ impl CatalogCoordinator {
         };
         // The Desired record already owns the attempts. A shutdown during the
         // save may close admission, but must never trigger precommit rollback.
-        if !provider.publish(membership, name, response.concurrency) {
+        if !provider.publish(membership, name, Some(response.concurrency)) {
             candidate.mark_restore_failed(
                 name,
                 "containerd admission closed during registration".to_owned(),

@@ -23,6 +23,14 @@ This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
 
+The containerd recovery planner is private to the deployment provider family.
+The startup composition in `state.rs` uses the journaled provider API to
+preflight and recover attempts, and owns the durable catalog saves. The
+nested fixture rejects direct access from `state.rs` to the native planner.
+Shared provider utilities live under `deployment_provider/shared/`. The
+local provider rule still restricts the Docker and containerd use of process,
+readiness, port and one-shot helpers.
+
 ## Scope
 
 The checker evaluates source-visible dependency syntax extracted by

@@ -405,6 +405,10 @@ fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
     assert_eq!(
         edges,
         [
+            (
+                "src/state.rs",
+                "src/modules/deployment_provider/containerd/startup.rs",
+            ),
             ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
             ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
             ("src/modules/deployment_provider/api.rs", "src/state.rs"),

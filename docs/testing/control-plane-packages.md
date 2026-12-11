@@ -163,11 +163,14 @@ Containerd ha un contratto che preserva le scritture intermedie di intenti
 e tentativi. Le operazioni native di avvio, scala e rimozione appartengono al
 provider. Il catalogo serializza le mutazioni e salva ogni checkpoint prima
 che il provider pubblichi le repliche o ritiri gli oggetti corrispondenti.
-La composizione e la riconciliazione specifica di containerd usano ancora
-accessi espliciti alle implementazioni, delimitati dal controllo sorgente.
+Al riavvio il provider verifica le identità sull'intero catalogo prima di
+interagire con containerd. Il core salva le sostituzioni pianificate prima
+dell'avvio, poi salva le repliche pronte prima di aprire l'ammissione. Le prove
+simulano anche errori di scrittura in entrambi i punti. Le utilità dei tre
+backend sono riunite nella cartella della famiglia deployment.
 
 ### Lavoro residuo
 
-Completare la migrazione delle implementazioni rimaste piatte e il confronto
-dei pacchetti. Per le prove warm, fissare la revisione Java che integra #371
+Completare la migrazione delle implementazioni rimaste piatte fuori dalla
+famiglia deployment e il confronto dei pacchetti. Per le prove warm, fissare la revisione Java che integra #371
 e verificare separatamente il watchdog one-shot.

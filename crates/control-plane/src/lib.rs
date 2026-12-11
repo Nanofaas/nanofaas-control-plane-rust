@@ -26,11 +26,13 @@ mod child_process;
         feature = "containerd-backend"
     )
 ))]
+#[path = "modules/deployment_provider/shared/cli_command.rs"]
 mod cli_command;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
 #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+#[path = "modules/deployment_provider/container/cli_container.rs"]
 mod cli_container;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_container.rs"]
@@ -340,6 +342,7 @@ compile_error!("managed deployment providers are mutually exclusive");
 compile_error!("container-deployment-provider requires a Unix Engine socket");
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/container_names.rs"]
 mod container_names;
 
 #[cfg(any(
@@ -347,6 +350,7 @@ mod container_names;
     all(feature = "container-deployment-provider", unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/shared/container_one_shot.rs"]
 mod container_one_shot;
 
 #[cfg(test)]
@@ -361,6 +365,7 @@ mod container_one_shot_tests;
         feature = "containerd-backend"
     )
 ))]
+#[path = "modules/deployment_provider/shared/container_ports.rs"]
 mod container_ports;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
@@ -373,6 +378,7 @@ mod container_cleanup;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
+#[path = "modules/deployment_provider/shared/container_env.rs"]
 mod container_env;
 
 #[cfg(any(
@@ -380,6 +386,7 @@ mod container_env;
     all(feature = "container-deployment-provider", unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/shared/container_readiness.rs"]
 mod container_readiness;
 
 #[cfg(any(
@@ -503,6 +510,7 @@ mod kubernetes_provider_tests;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
+#[path = "modules/deployment_provider/shared/managed_replica_pool.rs"]
 mod managed_replica_pool;
 
 #[cfg(test)]

@@ -361,6 +361,7 @@ pub(crate) struct PreparedJournal<P> {
 pub(crate) trait JournaledLifecycle {
     type Prepared: Send + Sync;
     type Ready: Send;
+    type Recovery: Send;
 
     fn prepare(
         &self,
@@ -377,7 +378,7 @@ pub(crate) trait JournaledLifecycle {
         spec: &nanofaas_protocol::FunctionSpec,
     ) -> impl std::future::Future<Output = Result<(Self::Ready, String), LifecycleOperationFailed>> + Send;
 
-    fn publish(&self, membership: Self::Ready, name: &str, concurrency: i32) -> bool;
+    fn publish(&self, membership: Self::Ready, name: &str, concurrency: Option<i32>) -> bool;
 
     fn prepare_removal(
         &self,
@@ -398,7 +399,30 @@ pub(crate) trait JournaledLifecycle {
         &self,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, LifecycleOperationFailed>> + Send;
+    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
+
+    /// Inspect all owned records before any destructive cleanup or adoption.
+    fn recovery_actions<'a>(
+        &self,
+        objects: impl Iterator<Item = &'a BTreeMap<String, String>>,
+        max_bytes: usize,
+    ) -> Result<Vec<RecoveryAction>, String>;
+
+    fn prepare_recovery(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        objects: &mut BTreeMap<String, String>,
+        desired: u32,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<(Self::Recovery, bool), String>> + Send;
+
+    fn finish_recovery(
+        &self,
+        prepared: Self::Recovery,
+        spec: &nanofaas_protocol::FunctionSpec,
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<RecoveredJournal<Self::Ready>, String>> + Send;
 
     fn scale<F, E>(
         &self,
@@ -408,6 +432,20 @@ pub(crate) trait JournaledLifecycle {
     where
         F: std::future::Future<Output = Result<(), E>> + Send,
         E: Send;
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) enum RecoveryAction {
+    Cleanup,
+    Restore,
+    Unavailable(&'static str),
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) struct RecoveredJournal<R> {
+    pub(crate) membership: R,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) changed: bool,
 }
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
