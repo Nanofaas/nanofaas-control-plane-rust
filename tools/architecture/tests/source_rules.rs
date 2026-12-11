@@ -60,7 +60,7 @@ fn direct_use_is_reported() {
 }
 
 #[test]
-fn concurrency_policy_rejects_both_reverse_dependencies() {
+fn concurrency_policy_requires_capacity_to_use_the_contract() {
     let rule = RuleId::ConcurrencyPolicyBoundary;
     let evaluation = evaluate_fixture("concurrency_policy_violation", &[rule]);
     let violations = &report(&evaluation, rule).violations;
@@ -73,6 +73,7 @@ fn concurrency_policy_rejects_both_reverse_dependencies() {
     assert_eq!(
         edges,
         [
+            ("src/capacity.rs", "src/concurrency_control.rs"),
             ("src/capacity.rs", "src/concurrency_governor.rs"),
             ("src/concurrency_control.rs", "src/capacity.rs"),
         ]
@@ -390,4 +391,88 @@ fn p2p_transport_keeps_membership_above_the_frame_layer() {
     assert_eq!(violations[0].source, "src/p2p_transport.rs");
     assert_eq!(violations[0].target, "src/p2p_membership_service.rs");
     assert_eq!(violations[0].kind, ImportKind::Use);
+}
+
+#[test]
+fn nested_contracts_check_api_dependencies_and_implementation_visibility() {
+    let rule = RuleId::ModuleContractBoundary;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let edges: std::collections::BTreeSet<_> = report(&evaluation, rule)
+        .violations
+        .iter()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            (
+                "src/state.rs",
+                "src/modules/deployment_provider/containerd/startup.rs",
+            ),
+            (
+                "src/modules/offload/ingress.rs",
+                "src/modules/p2p_discovery/membership.rs",
+            ),
+            (
+                "src/modules/offload/offload_runtime.rs",
+                "src/modules/p2p_discovery/p2p_membership_runtime.rs",
+            ),
+            ("src/api.rs", "src/modules/offload/offload_http.rs"),
+            ("src/lib.rs", "src/modules/build_metadata/implementation.rs"),
+            ("src/modules/deployment_provider/api.rs", "src/core/api.rs"),
+            ("src/modules/deployment_provider/api.rs", "src/state.rs"),
+            (
+                "src/modules/deployment_provider/api.rs",
+                "src/modules/build_metadata/implementation.rs",
+            ),
+            (
+                "src/modules/deployment_provider/backend.rs",
+                "src/modules/build_metadata/implementation.rs"
+            ),
+        ]
+        .into_iter()
+        .collect()
+    );
+}
+
+#[test]
+fn nested_provider_is_identified_by_ownership_even_with_a_short_file_name() {
+    let rule = RuleId::KubernetesToApplication;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    let edges: std::collections::BTreeSet<_> = violations
+        .iter()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            (
+                "src/modules/deployment_provider/k8s/client.rs",
+                "src/state.rs"
+            ),
+            ("src/modules/deployment_provider/managed.rs", "src/state.rs"),
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(violations.len(), 2);
+}
+
+#[test]
+fn managed_provider_adapter_cannot_reach_catalog_storage() {
+    let rule = RuleId::LocalProviderBoundary;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    assert!(
+        violations.iter().any(|edge| {
+            edge.source == "src/modules/deployment_provider/managed.rs"
+                && edge.target == "src/catalog.rs"
+                && edge.kind == ImportKind::Use
+        }),
+        "{violations:?}"
+    );
 }

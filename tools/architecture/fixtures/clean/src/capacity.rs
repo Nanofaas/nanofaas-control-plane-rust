@@ -1,5 +1,5 @@
-use crate::concurrency_control::target;
+use crate::concurrency_control::api::Decision;
 
 pub fn apply_target() -> u32 {
-    target()
+    Decision::target()
 }

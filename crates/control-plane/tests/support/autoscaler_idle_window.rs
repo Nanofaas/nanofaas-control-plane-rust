@@ -6,7 +6,7 @@ use super::*;
 async fn autoscaler_restarts_idle_window_after_failed_observations_and_immediate_replacement() {
     use crate::{
         catalog::CatalogEntry,
-        generation::FunctionGeneration,
+        execution_runtime_api::FunctionGeneration,
         kubernetes_client::SharedTokenClient,
         kubernetes_http_fixture::{Fixture, Reply},
         kubernetes_provider::KubernetesProvider,

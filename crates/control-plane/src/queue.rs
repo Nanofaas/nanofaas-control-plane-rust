@@ -31,20 +31,22 @@ use crate::capacity::{CapacityRegistry, DispatchLease};
 #[cfg(feature = "sync-queue")]
 use crate::config::AdmissionProfile;
 use crate::config::{Config, LogLevel, LoggingConfig};
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::invocation::{
     ExecutionOwnership, InputReferenceGuard, InvocationShared, PreparedQueuedAttempt,
     TerminalAnswer,
 };
 use crate::log_event::LogEvent;
 use crate::pending_work::PendingEntry;
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::scheduler_engine::{
     EngineDispatch, EngineQueueSnapshot, LifecycleError, LifecycleFailure, SchedulerEngine,
     StrategyKind, SubmitFailure, WorkerControl,
 };
 use crate::scheduler_worker::{SchedulerWorker, WorkerError};
 #[cfg(feature = "sync-queue")]
-use crate::sync_queue::{self, SyncQueueModule, SyncQueueRejectReason, SyncQueueRejection};
+use crate::sync_queue::{self, SyncQueueModule};
+#[cfg(feature = "sync-queue")]
+use crate::sync_queue_api::{SyncQueueConfiguration, SyncQueueRejectReason, SyncQueueRejection};
 
 /// Java `SchedulerConfiguration.DEFAULT_MAX_PENDING`: an engine-wide backstop,
 /// not a tunable per-function policy.
@@ -616,7 +618,7 @@ impl QueueRuntime {
     }
 
     #[cfg(all(feature = "sync-queue", feature = "runtime-config"))]
-    pub(crate) fn sync_module(&self) -> Option<&SyncQueueModule> {
+    pub(crate) fn sync_configuration(&self) -> Option<&impl SyncQueueConfiguration> {
         self.sync.as_deref()
     }
 

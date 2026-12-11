@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap, btree_map};
 
-use crate::scheduler::{SchedulingTicket, TicketId};
+use crate::execution_runtime_api::{SchedulingTicket, TicketId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingWorkError {

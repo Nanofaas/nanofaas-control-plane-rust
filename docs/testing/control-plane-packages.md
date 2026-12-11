@@ -42,7 +42,7 @@ Il riferimento strutturale Java è `2ecd0e8ae298569347a18b292f0db3a0d473e7f0`
 con il plugin Gradle `0.1.5`. Il riferimento per l'interoperabilità warm
 sarà quello della [issue Java #371](https://github.com/Nanofaas/nanofaas/issues/371).
 
-## Composizione
+### Composizione
 
 `tests/composition/source.json` registra percorso upstream e SHA-256 per
 ognuno dei 13 descrittori copiati byte per byte con `git show`. I tre provider
@@ -62,3 +62,174 @@ concurrency-control, forecasting, k8s-deployment-provider, offload,
 runtime-config e sync-queue. `cargo test --locked --offline -p xtask` passa su
 macOS ARM64. I manifest degli altri oracoli continuano a identificare le
 revisioni da cui derivano le loro fixture.
+
+### Primo modulo
+
+Il controllo dei sorgenti riconosce le directory registrate e verifica
+gli import tra API e implementazioni. La fixture di architettura verifica
+anche tre archi vietati, compreso il re-export dell'implementazione.
+
+`build_metadata::api::BuildMetadata` espone i dati. Il produttore conserva
+la risoluzione una tantum. La prova HTTP confronta il JSON servito con
+la serializzazione della vista Rust, mantenendo i campi nullabili.
+La suite build-metadata e i 19 test OpenAPI mirati sono passati con
+`--features build-metadata,runtime-config` su macOS ARM64.
+
+
+### Verifiche dell'incremento strutturale
+
+- Il checker dei sorgenti ha superato le 22 fixture in `source_rules` e la scansione del repository.
+  Rileva le dichiarazioni `#[path] mod` che attraversano un confine e riconosce i backend
+  dalle directory anche quando un file viene rinominato. Il controllo Cargo passa sui
+  2.117 profili del target `aarch64-apple-darwin`.
+- I cinque target `build_metadata`, `m3_async_queue`, `m3_sync_queue`,
+  `m3_queue_metrics` e `m3_concurrency_control` hanno superato 57 casi con le
+  feature `build-metadata,runtime-config,async-queue,sync-queue,concurrency-control`.
+  Passano anche le prove mirate dell'endpoint P2P e dell'inventario Kubernetes
+  su API simulata.
+- Con Gradle 0.1.5 e il build script Cargo ho confrontato i documenti OpenAPI
+  generati per core, java-default, Kubernetes e Docker. I quattro documenti
+  Rust coincidono byte per byte con Rust `1bb8dba`. I profili a provider singolo
+  dichiarano le stesse operazioni nei due port. Nel core Java documenta due
+  operazioni sulle repliche (10 contro 8) e nel profilo java-default documenta
+  dieci operazioni amministrative one-shot aggiuntive (27 contro 17). Rimangono
+  anche differenze negli schemi e nei metadati delle operazioni comuni.
+- Linux ARM64 con Rust 1.100.1, come utente non root, al checkpoint `3362f0a`.
+  La suite workspace ha passato 1.984 test con 31 ignorati. Il profilo Docker
+  con P2P, forecasting WASM e offload ha passato 1.704 test con 16 ignorati.
+  Il filtro containerd ha passato 59 test con 2 integrazioni ignorate.
+  Queste prove usano le fixture dei provider e non richiedono daemon reali.
+- Ripetuti i due profili Linux dopo l'estrazione delle viste core e lo spostamento
+  di autoscaler e runtime-config. Lo snapshot `2481cd7` conferma 1.704 test
+  Docker e 59 containerd, con gli stessi test ignorati.
+- Sulla revisione Java `2ecd0e8ae`, `assembleRecipe -Precipe=recipes/local-demo.yaml`
+  ha creato le immagini locali del control plane e delle funzioni word-stats
+  Java Lite e Python. La conversione e la validazione Rust selezionano
+  `async-queue,container-deployment-provider`.
+- Con la coda sincrona o asincrona selezionata da sola hanno superato 52 casi
+  i target delle code e del controller di concorrenza. I test P2P sono stati
+  ripetuti dopo l'introduzione delle viste di catalogo e capacità nell'API del core.
+- La configurazione client dei provider e la gestione delle lease sono esercitate
+  con le fixture del repository. L'inventario Java mantiene le sue 2.676 coppie
+  sorgente/metodo e le revisioni storiche da cui derivano.
+- L'estrazione del lifecycle ha passato su Linux ARM64 42 test mirati per
+  Kubernetes, 1.704 test per il profilo Docker (16 ignorati) e 59 test per
+  containerd (2 integrazioni ignorate). Il profilo core compila con
+  `--no-default-features`. Le suite dei provider usano fixture locali.
+- La suite workspace del candidato ha passato 1.984 test con 31 ignorati.
+  `scripts/check_architecture.sh` ha verificato 2.117 composizioni Cargo sul
+  target macOS ARM64 e le 11 regole sui riferimenti riconosciuti nel sorgente.
+
+### Confronto breve del core
+
+Rust 1.100.1 su Linux ARM64, preset `core`, profilo Cargo `release`, stesso
+ambiente per le due revisioni. Ogni eseguibile ha completato una prova e un
+ciclo da 20 richieste a 10 richieste/s, senza errori o rifiuti. Il picco RSS
+è il massimo osservato tra prova e ciclo. I tempi indicano quando tutti e
+cinque i contatori di risorse sono tornati a zero, con TTL di 30 secondi.
+
+| Revisione | Eseguibile (byte) | Picco RSS (MiB) | Svuotamento prova / ciclo (s) |
+| --- | ---: | ---: | ---: |
+| Baseline `1bb8dba00e98` | 8.105.032 | 4,61 | 30,064 / 30,020 |
+| Candidato `3fb9dda1a01a` | 8.105.632 | 4,61 | 30,071 / 29,998 |
+
+I sette scenari `check_core_workload_local.py` hanno prodotto gli stessi
+contatori. Il caso retry ha completato la richiesta dopo due chiamate
+upstream su entrambe le revisioni. La prova breve misura un carico locale
+EXTERNAL con upstream loopback e non copre la saturazione.
+
+- SHA-256 eseguibile baseline `7394b6381f8d398aa59b53822c4156aa02331135159051d238f80faae9e9cd59`.
+- SHA-256 eseguibile candidato `f4b6e6057c85e3072bdbae65b17d06affe944a6a0a1fedd430cd8ded41c4b6d8`.
+
+Per riprodurre la misura, eseguire i comandi da ciascuna revisione con una directory di output distinta.
+
+```sh
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- build \
+  --preset core --profile release --output artifacts/core-checkpoint
+python3 scripts/check_core_workload_local.py \
+  --binary artifacts/core-checkpoint/nanofaas-control-plane --composition core
+python3 scripts/measure_local.py --smoke \
+  --binary artifacts/core-checkpoint/nanofaas-control-plane \
+  --manifest artifacts/core-checkpoint/artifact-manifest.json \
+  --output artifacts/core-checkpoint-smoke
+```
+
+### Contratto di lifecycle
+
+Il coordinatore usa il contratto condiviso per registrazione, aggiornamento,
+scala, rimozione e ripristino di Kubernetes e Docker. L'invocazione usa la
+stessa API di prenotazione delle repliche per tutti e tre i provider.
+Containerd ha un contratto che preserva le scritture intermedie di intenti
+e tentativi. Le operazioni native di avvio, scala e rimozione appartengono al
+provider. Il catalogo serializza le mutazioni e salva ogni checkpoint prima
+che il provider pubblichi le repliche o ritiri gli oggetti corrispondenti.
+Al riavvio il provider verifica le identità sull'intero catalogo prima di
+interagire con containerd. Il core salva le sostituzioni pianificate prima
+dell'avvio, poi salva le repliche pronte prima di aprire l'ammissione. Le prove
+simulano anche errori di scrittura in entrambi i punti. Le utilità dei tre
+backend sono riunite nella cartella della famiglia deployment.
+
+### Layout dei moduli opzionali
+
+Forecasting, WASM, concurrency-control, offload e P2P hanno le implementazioni
+nelle rispettive cartelle. La finestra di previsione espone una vista in sola
+lettura a offload e conserva la selezione del modello per la singola query.
+Offload dichiara le rotte P2P attraverso `ApplicationRoute` e `PeerSelection`.
+La gestione delle richieste, i limiti e i timeout restano nel servizio P2P.
+Il controllo sorgente esercita sia l'import dell'API sia il rifiuto di un
+accesso diretto all'implementazione della membership.
+
+La coda asincrona continua a usare il motore comune. Le superfici riservate
+per async-queue e forecasting-WASM rimangono nella mappa dei contratti.
+
+### Confronto finale della composizione e dell'OpenAPI
+
+Java `2ecd0e8ae298569347a18b292f0db3a0d473e7f0` con plugin Gradle `0.1.5`
+e il candidato Rust selezionano gli stessi moduli per i cinque profili.
+L'OpenAPI Rust, generata su Linux ARM64, è identica byte per byte alla
+baseline Rust `1bb8dba00e983098c92908396b6f0cb4392c669f` in tutti e cinque i
+profili. I tre profili con un singolo provider espongono le stesse operazioni
+in Java e Rust. Il confronto YAML mostra anche differenze preesistenti nelle
+definizioni delle operazioni comuni e negli schemi condivisi.
+
+| Profilo | Operazioni Java | Operazioni Rust | Operazioni presenti solo in Java |
+| --- | ---: | ---: | --- |
+| Core | 10 | 8 | Lettura e modifica del numero di repliche |
+| `java-default` | 27 | 17 | Dieci operazioni amministrative one-shot |
+| Kubernetes | 10 | 10 | Nessuna |
+| Docker | 10 | 10 | Nessuna |
+| Containerd | 10 | 10 | Nessuna |
+
+Per riprodurre le selezioni, usare `:control-plane:printSelectedControlPlaneModules`
+in Java e `cargo run --locked -p xtask -- modules validate` in Rust. Per i
+singoli provider selezionare un ID esplicito, per `java-default` usare i
+preset e per il core selezionare `none` in Java e `--preset core` in Rust.
+La generazione usa `:control-plane:composeControlPlaneOpenApi` e il file
+`openapi-composed.yaml` prodotto dal build script Cargo. La compilazione
+Rust di containerd richiede Linux.
+
+### Confini tra core e moduli
+
+Il core legge le decisioni e conserva lo stato di concorrenza per generazione
+tramite l'API del modulo. L'implementazione applica gli stessi calcoli e usa
+gli stessi campioni e limiti. Capacity controlla ancora la generazione
+attiva prima di applicare la decisione o il grant condiviso.
+
+Il router usa l'API di offload per validare i metadati degli hop e selezionare
+la destinazione ordinaria. Forecasting costruisce il router Oracle usando il
+proprio store. Runtime-config invia a forecasting il valore di selezione
+validato tramite l'API del modulo.
+
+Tutti e tre i provider espongono la lettura delle repliche tramite il
+contratto di osservazione. Il core conserva i controlli sulla generazione
+previsti per ciascun backend. Per containerd il catalogo ricontrolla il commit
+e il provider conferma che le identità osservate siano ancora quelle ammesse. Il server avvia P2P e offload. Offload
+riceve soltanto il client applicativo e le viste dei peer, mentre il server
+chiude P2P se l'avvio di offload fallisce. La prova di avvio parziale verifica
+che la porta P2P sia di nuovo disponibile.
+
+### Lavoro residuo
+
+Restano i collegamenti espliciti di avvio e integrazione elencati dal
+controllo sorgente. Per le prove warm, fissare la revisione Java che integra
+#371 e verificare separatamente il watchdog one-shot.

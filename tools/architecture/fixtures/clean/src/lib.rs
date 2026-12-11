@@ -1,6 +1,7 @@
 mod alpha;
 mod capacity;
 mod catalog;
+#[path = "modules/concurrency_control/concurrency_control.rs"]
 mod concurrency_control;
 mod concurrency_governor;
 mod http_pool;

@@ -4169,7 +4169,7 @@ async fn failed_delete_save_reconciles_with_fresh_generation_and_fences_old_perm
     else {
         panic!("registered function must be available");
     };
-    let old = crate::generation::FunctionGeneration::new(FUNCTION, old_generation)
+    let old = crate::execution_runtime_api::FunctionGeneration::new(FUNCTION, old_generation)
         .expect("old generation");
     let mut old_lease = state
         .invocation()
@@ -4198,8 +4198,9 @@ async fn failed_delete_save_reconciles_with_fresh_generation_and_fences_old_perm
         restored_generation, old_generation,
         "restoring availability must allocate a fresh identity"
     );
-    let restored = crate::generation::FunctionGeneration::new(FUNCTION, restored_generation)
-        .expect("restored generation");
+    let restored =
+        crate::execution_runtime_api::FunctionGeneration::new(FUNCTION, restored_generation)
+            .expect("restored generation");
     assert!(
         !state
             .invocation()

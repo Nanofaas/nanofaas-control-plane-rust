@@ -37,7 +37,7 @@ use crate::deployment_result::ImageValidationError;
     feature = "containerd-backend"
 ))]
 use crate::deployment_result::ProvisionResult;
-use crate::generation::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(
     test,
@@ -83,21 +83,40 @@ use tokio::time::Instant;
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdConfig, LifecycleError, PreparedDeployment, ReadyMembership, ScaleAttempts,
-    classify_startup, cleanup_catalog_removal, drain_one_shot_before_removal,
-    empty_desired_objects, load_scale_attempts, observe_tracked_replicas, prepare_catalog_cleanup,
-    prepare_growth, prepare_many, prove_one_shot_membership, supports_ordinary_dispatch,
+    ContainerdConfig, ContainerdDriver, LifecycleError, cleanup_catalog_removal,
+    empty_desired_objects, supports_ordinary_dispatch,
 };
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{PreparedAttempt, prepare};
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix),
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+use crate::deployment_result::ReplicaObserver;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-use crate::deployment_result::CONTAINERD_BACKEND_ID;
-#[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
-use crate::docker_lifecycle::{
-    DEPLOYMENT_PREFIX_KEY, DockerLifecycle, DockerLifecycleError, RUNTIME_ADAPTER_KEY,
+use crate::deployment_result::{
+    CONTAINERD_BACKEND_ID, JournalPreparationFailure, JournaledLifecycle, JournaledReplicaTarget,
+    JournaledScale, JournaledScaleFailure, PreparedJournal,
 };
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::deployment_result::{
+    DeploymentTarget, ManagedLifecycle, ProvisionFailure, RegistrationFailure,
+};
+#[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+use crate::docker_lifecycle::DockerLifecycle;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::kubernetes_provider::KubernetesProvider;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::managed_deployment::ManagedBackend;
 
 /// Bound on accepted-but-not-finished catalog mutations. Each pending task
 /// holds one parsed command; only the task that owns the serialization lock
@@ -375,210 +394,6 @@ pub(crate) struct CatalogCoordinator {
     test_fault: Mutex<Option<crate::catalog::test_hooks::FaultPoint>>,
     #[cfg(test)]
     test_pause: Mutex<Option<Arc<TestPause>>>,
-}
-
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
-))]
-enum ManagedBackend<'a> {
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
-    Kubernetes(&'a KubernetesProvider),
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-    Docker(&'a DockerLifecycle, Option<&'a str>),
-}
-
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
-))]
-enum ProvisionFailure {
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-    ImagePull,
-    Provider(Option<Vec<String>>),
-}
-
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider"
-))]
-impl ManagedBackend<'_> {
-    fn backend_id(&self) -> &str {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider.backend_id(),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider.backend_id(),
-        }
-    }
-
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
-    async fn validate_registration_image(
-        &self,
-        spec: &nanofaas_protocol::FunctionSpec,
-    ) -> Result<(), ImageValidationError> {
-        match self {
-            Self::Kubernetes(kubernetes) => kubernetes.validate_registration_image(spec).await,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(_, _) => Ok(()),
-        }
-    }
-
-    async fn set_replicas(
-        &self,
-        spec: &nanofaas_protocol::FunctionSpec,
-        replicas: i32,
-    ) -> Result<(), MutationError> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider
-                .set_replicas(
-                    spec.name.as_deref().expect("validated function name"),
-                    replicas,
-                )
-                .await
-                .map_err(|_| MutationError::Provider),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .set_replicas(spec, replicas, *callback)
-                .await
-                .map_err(|_| MutationError::Provider),
-        }
-    }
-
-    async fn update_spec(&self, entry: &CatalogEntry, _rollout: bool) -> Result<(), MutationError> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider
-                .update_spec(&entry.spec)
-                .await
-                .map_err(|_| MutationError::Provider),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .update_spec(
-                    &entry.spec,
-                    entry.deployment_metadata.desired_replicas.unwrap_or(1),
-                    _rollout,
-                    *callback,
-                )
-                .await
-                .map_err(|_| MutationError::Provider),
-        }
-    }
-
-    fn recovery_result(
-        &self,
-        spec: &nanofaas_protocol::FunctionSpec,
-    ) -> Result<ProvisionResult, MutationError> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => Ok(provider.recovery_result(spec)),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => {
-                let name = spec.name.as_deref().expect("resolved function name");
-                Ok(ProvisionResult {
-                    endpoint_url: None,
-                    backend_id: provider.backend_id().to_owned(),
-                    effective_execution_mode: spec
-                        .execution_mode
-                        .unwrap_or(ExecutionMode::Deployment),
-                    degradation_reason: None,
-                    deployment_objects: provider.recovery_objects(name),
-                })
-            }
-        }
-    }
-
-    async fn provision(
-        &self,
-        spec: &nanofaas_protocol::FunctionSpec,
-        _recovery: &CatalogEntry,
-    ) -> Result<ProvisionResult, ProvisionFailure> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider
-                .provision(spec)
-                .await
-                .map_err(|error| ProvisionFailure::Provider(error.cleanup_resources())),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => provider
-                .provision(
-                    spec,
-                    _recovery.deployment_metadata.desired_replicas.unwrap_or(1),
-                    *callback,
-                )
-                .await
-                .map_err(|error| {
-                    if error.is_image_pull_failure() {
-                        ProvisionFailure::ImagePull
-                    } else {
-                        ProvisionFailure::Provider(error.cleanup_resources())
-                    }
-                }),
-        }
-    }
-
-    fn validate_deprovision_target(&self, entry: &CatalogEntry) -> Result<(), String> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider
-                .validate_deprovision_target(
-                    &entry.spec,
-                    &entry.deployment_metadata.deployment_objects,
-                )
-                .map_err(|error| error.to_string()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider
-                .validate_deprovision_target(
-                    &entry.spec,
-                    persisted_container_prefix(provider, entry)
-                        .map_err(|error| error.to_string())?,
-                )
-                .map_err(|error| error.to_string()),
-        }
-    }
-
-    async fn deprovision(&self, entry: &CatalogEntry) -> Result<(), Option<Vec<String>>> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => provider
-                .deprovision(entry.spec.name.as_deref().expect("validated function name"))
-                .await
-                .map_err(|error| error.cleanup_resources()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, _) => provider
-                .deprovision(
-                    &entry.spec,
-                    persisted_container_prefix(provider, entry)
-                        .map_err(|error| error.cleanup_resources())?,
-                )
-                .await
-                .map_err(|error| match error {
-                    // The provider already fenced its replicas. A drain timeout
-                    // must not reopen the function before the next DELETE.
-                    DockerLifecycleError::DrainPending(replica) => Some(vec![replica]),
-                    error => error.cleanup_resources(),
-                }),
-        }
-    }
-
-    async fn reconcile(&self, entry: &mut CatalogEntry) -> Result<(), String> {
-        match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
-            Self::Kubernetes(provider) => reconcile_entry(provider, entry)
-                .await
-                .map_err(|error| error.to_string()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-            Self::Docker(provider, callback) => {
-                reconcile_container_entry(provider, entry, *callback)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
-        }
-    }
 }
 
 impl CatalogCoordinator {
@@ -980,15 +795,18 @@ impl CatalogCoordinator {
             }
             record.entry.deployment_metadata.clone()
         };
-        let tracked = admission.tracked_attempts(name);
-        let status = observe_tracked_replicas(
+        let provider = ContainerdDriver {
             config,
-            &observed_target.deployment_objects,
-            &tracked,
-            self.limits.max_bytes,
-        )
-        .await
-        .map_err(|_| MutationError::Provider)?;
+            admission: Some(admission),
+        };
+        let observed = provider
+            .observe_replicas(JournaledReplicaTarget {
+                function: name,
+                objects: &observed_target.deployment_objects,
+                max_bytes: self.limits.max_bytes,
+            })
+            .await
+            .map_err(|_| MutationError::Provider)?;
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
@@ -997,9 +815,12 @@ impl CatalogCoordinator {
             let record = registry.replica_target(name)?;
             record.generation == generation && record.entry.deployment_metadata == observed_target
         };
-        if !unchanged || admission.tracked_attempts(name) != tracked {
+        if !unchanged {
             return Err(MutationError::Provider);
         }
+        let status = provider
+            .confirm_replica_status(name, observed)
+            .ok_or(MutationError::Provider)?;
         Ok((status.desired_replicas, status.ready_replicas))
     }
 
@@ -1160,7 +981,7 @@ impl CatalogCoordinator {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    fn managed_backend(&self) -> Option<ManagedBackend<'_>> {
+    fn managed_backend(&self) -> Option<impl ManagedLifecycle + '_> {
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = self.managed_provider.as_deref() {
             return Some(ManagedBackend::Kubernetes(provider));
@@ -1672,7 +1493,10 @@ impl CatalogCoordinator {
         if expires_at.is_some_and(|deadline| deadline <= Instant::now()) {
             return Err(MutationError::Provider);
         }
-        provider.set_replicas(&spec, replicas).await?;
+        provider
+            .set_replicas(&spec, replicas)
+            .await
+            .map_err(|_| MutationError::Provider)?;
         self.lock_registry().complete_scale(name);
         Ok(MutationOutcome::Function(response))
     }
@@ -1814,9 +1638,9 @@ impl CatalogCoordinator {
             return Err(MutationError::Provider);
         }
         provider
-            .replica_status(name, replicas)
+            .observe_replicas((name, replicas))
             .await
-            .ok_or(MutationError::Provider)
+            .map_err(|_| MutationError::Provider)
     }
 
     #[cfg(any(offload_one_shot, all(test, unix)))]
@@ -2095,45 +1919,6 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    /// Resolve the image once and save every exact indexed attempt under the
-    /// function-level Cleanup intent before the first per-attempt RPC.
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-    async fn persist_containerd_registration(
-        &self,
-        spec: &ResolvedFunctionSpec,
-        config: &ContainerdConfig,
-        desired: u32,
-    ) -> Result<
-        (
-            PreparedDeployment,
-            std::collections::BTreeMap<String, String>,
-        ),
-        MutationError,
-    > {
-        let prepared = prepare_many(config, &spec.image, desired, self.limits.max_bytes)
-            .await
-            .map_err(|error| {
-                if error.is_image_pull_failure() {
-                    MutationError::ImageRegistryUnavailable {
-                        image: spec.image.clone(),
-                        details: error.to_string(),
-                    }
-                } else {
-                    map_containerd_prepare_error(error)
-                }
-            })?;
-        let mut objects = std::collections::BTreeMap::new();
-        prepared
-            .store_pending(&mut objects, self.limits.max_bytes)
-            .map_err(|error| MutationError::SaveFailed(error.to_string()))?;
-        let published = prepared
-            .published_objects(self.limits.max_bytes)
-            .map_err(|error| MutationError::SaveFailed(error.to_string()))?;
-        self.reserve_containerd_entry(spec, objects, "containerd attempts are pending readiness")
-            .await?;
-        Ok((prepared, published))
-    }
-
     /// The owned registration mutation. After the optional provider probe,
     /// zero desired replicas publish an empty state without image or task work.
     /// Otherwise: pending Cleanup save, one launch per exact attempt, bounded
@@ -2160,24 +1945,39 @@ impl CatalogCoordinator {
                 map_containerd_prepare_error(error)
             }
         })?;
-        if desired == 0 {
+        let Some(desired) = std::num::NonZeroU32::new(desired) else {
             return self.run_containerd_empty_register(spec).await;
-        }
-        let (prepared, published) = self
-            .persist_containerd_registration(spec, config, desired)
+        };
+        let provider = ContainerdDriver {
+            config,
+            admission: self.invocation.containerd_admission.as_ref(),
+        };
+        let PreparedJournal {
+            deployment,
+            pending,
+            published,
+        } = provider
+            .prepare(&spec.image, desired, self.limits.max_bytes)
+            .await
+            .map_err(|failure| match failure {
+                JournalPreparationFailure::ImagePull(details) => {
+                    MutationError::ImageRegistryUnavailable {
+                        image: spec.image.clone(),
+                        details,
+                    }
+                }
+                JournalPreparationFailure::Catalog(reason) => MutationError::SaveFailed(reason),
+                JournalPreparationFailure::Provider => MutationError::Provider,
+            })?;
+        self.reserve_containerd_entry(spec, pending, "containerd attempts are pending readiness")
             .await?;
         let name = &spec.name;
-        let admission = self.invocation.containerd_admission.as_ref();
         let result = async {
             let function = spec.to_function_spec();
-            let membership = prepared
-                .launch_for_registration(config, &function, admission)
+            let (membership, endpoint) = provider
+                .launch(&deployment, &function)
                 .await
                 .map_err(|_| MutationError::Provider)?;
-            let endpoint = membership
-                .endpoint()
-                .expect("positive desired count")
-                .to_owned();
             let entry = managed_entry(
                 spec,
                 &ProvisionResult {
@@ -2207,7 +2007,7 @@ impl CatalogCoordinator {
         };
         // The Desired record already owns the attempts. A shutdown during the
         // save may close admission, but must never trigger precommit rollback.
-        if !membership.publish(admission, name, Some(response.concurrency), config) {
+        if !provider.publish(membership, name, Some(response.concurrency)) {
             candidate.mark_restore_failed(
                 name,
                 "containerd admission closed during registration".to_owned(),
@@ -2291,7 +2091,10 @@ impl CatalogCoordinator {
         let Some(mut entry) = candidate.recovery_entry(name) else {
             return Ok(MutationOutcome::NotFound);
         };
-        let one_shot = !supports_ordinary_dispatch(&entry.spec);
+        let provider = ContainerdDriver {
+            config,
+            admission: self.invocation.containerd_admission.as_ref(),
+        };
         let ownership_objects: Vec<_> = candidate
             .recovery_names_for(CONTAINERD_BACKEND_ID)
             .into_iter()
@@ -2301,37 +2104,19 @@ impl CatalogCoordinator {
                     .map(|entry| entry.deployment_metadata.deployment_objects)
             })
             .collect();
-        classify_startup(config, ownership_objects.iter(), self.limits.max_bytes).map_err(
-            |error| RegistryError::ManagedUnavailable {
-                name: name.to_owned(),
-                reason: error.to_string(),
-            },
-        )?;
-
-        if one_shot {
-            drain_one_shot_before_removal(
-                config,
-                &entry.deployment_metadata.deployment_objects,
-                self.limits.max_bytes,
+        let ids = provider
+            .prepare_removal(
                 name,
-                self.invocation.containerd_admission.as_deref(),
+                &entry.spec,
+                &ownership_objects,
+                &mut entry.deployment_metadata.deployment_objects,
+                self.limits.max_bytes,
             )
             .await
-            .map_err(|error| RegistryError::ManagedUnavailable {
+            .map_err(|reason| RegistryError::ManagedUnavailable {
                 name: name.to_owned(),
-                reason: error.to_string(),
+                reason,
             })?;
-        }
-
-        let ids = prepare_catalog_cleanup(
-            config,
-            &mut entry.deployment_metadata.deployment_objects,
-            self.limits.max_bytes,
-        )
-        .map_err(|error| RegistryError::ManagedUnavailable {
-            name: name.to_owned(),
-            reason: error.to_string(),
-        })?;
         let cleanup_objects = entry.deployment_metadata.deployment_objects.clone();
         let response = candidate.replace_entry(name, entry, self.max_registry_bytes)?;
         assert!(candidate.mark_removal_pending(name, ids));
@@ -2352,15 +2137,12 @@ impl CatalogCoordinator {
         let deadline = tokio::time::Instant::now()
             .checked_add(Duration::from_millis(response.timeout_ms.max(1) as u64))
             .expect("a function timeout is representable");
-        if let Some(admission) = &self.invocation.containerd_admission
-            && let Some(drain) = admission.close_and_take(name)
-        {
-            drain.wait(deadline).await;
-        }
+        provider.stop_admission(name, deadline).await;
         self.invocation.pool().remove_reference(name);
 
-        let remaining =
-            cleanup_catalog_removal(config, &cleanup_objects, self.limits.max_bytes).await;
+        let remaining = provider
+            .cleanup_saved_removal(&cleanup_objects, self.limits.max_bytes)
+            .await;
         if !matches!(&remaining, Ok(resources) if resources.is_empty()) {
             let mut registry = self.lock_registry();
             if let Ok(resources) = remaining {
@@ -2414,10 +2196,7 @@ impl CatalogCoordinator {
                 "containerd scaling supports explicit operator requests only".to_owned(),
             ));
         }
-        if replicas < 0 {
-            return Err(MutationError::Provider);
-        }
-        let desired = replicas as u32;
+        let desired = u32::try_from(replicas).map_err(|_| MutationError::Provider)?;
 
         let (spec, concurrency, durable_objects, current_endpoint, saved_desired) = {
             let registry = self.lock_registry();
@@ -2438,12 +2217,13 @@ impl CatalogCoordinator {
                 record.response.concurrency,
                 record.entry.deployment_metadata.deployment_objects.clone(),
                 record.response.endpoint_url.clone(),
-                record.entry.deployment_metadata.desired_replicas,
+                record
+                    .entry
+                    .deployment_metadata
+                    .desired_replicas
+                    .and_then(|saved| u32::try_from(saved).ok()),
             )
         };
-        let one_shot = !supports_ordinary_dispatch(&spec);
-        let image_reference = spec.image.clone().ok_or(MutationError::Provider)?;
-
         // Ambiguous ownership anywhere in the containerd catalog fences the
         // operation before any runtime call. Collect under the registry lock,
         // then decode and validate without it.
@@ -2459,237 +2239,40 @@ impl CatalogCoordinator {
                 })
                 .collect::<Vec<_>>()
         };
-        classify_startup(config, ownership_objects.iter(), self.limits.max_bytes)
-            .map_err(|_| MutationError::Provider)?;
 
-        let mut attempts = load_scale_attempts(config, &durable_objects, self.limits.max_bytes)
-            .map_err(map_containerd_prepare_error)?;
-
-        let admission = self.invocation.containerd_admission.as_ref();
-        let starting_empty = one_shot && current_endpoint.is_none();
-        if one_shot {
-            if !attempts.departing_indices(desired).is_empty() {
-                attempts
-                    .drain_one_shot_departures(
-                        config,
-                        name,
-                        desired,
-                        admission.ok_or(MutationError::Provider)?,
-                    )
-                    .await
-                    .map_err(|error| RegistryError::ManagedUnavailable {
-                        name: name.to_owned(),
-                        reason: error.to_string(),
-                    })?;
-            } else if !(desired == 0 && attempts.is_converged(0))
-                && !admission.is_some_and(|admission| {
-                    admission.can_grow_one_shot(name, &attempts, starting_empty)
-                })
-            {
-                return Err(MutationError::Provider);
-            }
-        }
-
-        // A converged record needs no runtime call; replaying the same desired
-        // count must not reserve or launch anything new.
-        if attempts.is_converged(desired) {
-            let endpoint = if desired == 0 {
-                None
-            } else {
-                current_endpoint.clone()
-            };
-            if saved_desired != Some(replicas) {
-                self.persist_containerd_entry(name, replicas, durable_objects, endpoint)
-                    .await?;
-            }
-            self.lock_registry().complete_scale(name);
-            let response = self
-                .lock_registry()
-                .get(name)
-                .ok_or(MutationError::NotFound)?;
-            return Ok(MutationOutcome::Function(response));
-        }
-
-        // Persist the desired count before any runtime side effect. Departing
-        // attempts remain in the record until their exact cleanup is durable.
-        let initial_endpoint = if desired == 0 {
-            None
-        } else {
-            current_endpoint.clone()
-        };
-        self.persist_containerd_entry(name, replicas, durable_objects.clone(), initial_endpoint)
-            .await?;
-
-        let mut durable_objects = durable_objects;
-        let mut ready_endpoints = std::collections::BTreeMap::new();
-
-        attempts = prepare_growth(
+        let provider = ContainerdDriver {
             config,
-            &image_reference,
-            &durable_objects,
-            desired,
-            self.limits.max_bytes,
-        )
-        .await
-        .map_err(map_containerd_prepare_error)?;
-
-        let launch_indices = attempts.launch_indices(desired);
-        if !launch_indices.is_empty() {
-            // Reserve every exact new identity durably before the first
-            // per-attempt RPC.
-            let mut staged = durable_objects.clone();
-            attempts
-                .store(&mut staged, self.limits.max_bytes)
-                .map_err(map_containerd_prepare_error)?;
-            let staged_endpoint = if desired == 0 {
-                None
-            } else {
-                current_endpoint.clone()
-            };
-            self.persist_containerd_entry(name, replicas, staged.clone(), staged_endpoint)
-                .await?;
-            durable_objects = staged;
-
-            let mut ready = Vec::new();
-            let mut failure = None;
-            for index in launch_indices {
-                match attempts.launch(config, &spec, index).await {
-                    Ok(member) => {
-                        if !one_shot {
-                            attempts
-                                .mark_published(index)
-                                .map_err(map_containerd_prepare_error)?;
-                        }
-                        ready.push((index, member));
-                    }
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-            ready_endpoints = ready
-                .iter()
-                .map(|(_, member)| (member.attempt_id().to_owned(), member.endpoint.clone()))
-                .collect();
-
-            let indices: Vec<_> = ready.iter().map(|(index, _)| *index).collect();
-            let members: Vec<_> = ready.into_iter().map(|(_, member)| member).collect();
-            let membership: ReadyMembership;
-            if one_shot {
-                if let Some(error) = failure.take() {
-                    return Err(map_containerd_prepare_error(error));
-                }
-                membership =
-                    prove_one_shot_membership(members, admission.ok_or(MutationError::Provider)?)
-                        .await
-                        .map_err(map_containerd_prepare_error)?;
-                for index in indices {
-                    attempts
-                        .mark_published(index)
-                        .map_err(map_containerd_prepare_error)?;
-                }
-            } else {
-                membership = members.into();
-            }
-
-            // Publish only the attempts that became ready, with their durable
-            // Published phase saved first.
-            let endpoint = if one_shot {
-                current_endpoint
-                    .clone()
-                    .or_else(|| membership.endpoint().map(str::to_owned))
-            } else {
-                self.containerd_scale_endpoint(
+            admission: self.invocation.containerd_admission.as_ref(),
+        };
+        provider
+            .scale(
+                JournaledScale {
                     name,
-                    &attempts,
-                    &ready_endpoints,
+                    spec: &spec,
                     desired,
-                    current_endpoint.as_deref(),
-                )
-            };
-            let mut published = durable_objects.clone();
-            attempts
-                .store(&mut published, self.limits.max_bytes)
-                .map_err(map_containerd_prepare_error)?;
-            self.persist_containerd_entry(name, replicas, published.clone(), endpoint)
-                .await?;
-            durable_objects = published;
-            let installed = if starting_empty {
-                membership.publish(admission, name, Some(concurrency), config)
-            } else {
-                membership.add(admission, name, Some(concurrency))
-            };
-            if !installed {
-                return Err(MutationError::Closed);
-            }
-            if let Some(error) = failure {
-                return Err(map_containerd_prepare_error(error));
-            }
-        }
-
-        // Shrink exact departing indexes highest first. Each slot is fenced
-        // individually so surviving replicas keep serving; the readiness
-        // budget matches the original local provider's per-replica drain.
-        for index in attempts.departing_indices(desired) {
-            let attempt_id = attempts
-                .attempt_id(index)
-                .ok_or(MutationError::Provider)?
-                .to_owned();
-            // Save a repairable phase before cleanup can make this Published
-            // attempt unavailable. A later request may raise the target again.
-            if attempts
-                .mark_retiring(index)
-                .map_err(map_containerd_prepare_error)?
-            {
-                let mut retiring = durable_objects.clone();
-                attempts
-                    .store(&mut retiring, self.limits.max_bytes)
-                    .map_err(map_containerd_prepare_error)?;
-                let endpoint = self.containerd_scale_endpoint(
-                    name,
-                    &attempts,
-                    &ready_endpoints,
-                    desired,
-                    current_endpoint.as_deref(),
-                );
-                self.persist_containerd_entry(name, replicas, retiring.clone(), endpoint)
-                    .await?;
-                durable_objects = retiring;
-            }
-            if !one_shot
-                && let Some(admission) = admission
-                && !admission.drain(name, &attempt_id, config.timeout).await
-            {
-                return Err(MutationError::Provider);
-            }
-            attempts
-                .cleanup_index(config, index)
-                .await
-                .map_err(map_containerd_prepare_error)?;
-            attempts.remove(index);
-            let endpoint = self.containerd_scale_endpoint(
-                name,
-                &attempts,
-                &ready_endpoints,
-                desired,
-                current_endpoint.as_deref(),
-            );
-            let mut objects = durable_objects.clone();
-            attempts
-                .store(&mut objects, self.limits.max_bytes)
-                .map_err(map_containerd_prepare_error)?;
-            self.persist_containerd_entry(name, replicas, objects.clone(), endpoint)
-                .await?;
-            durable_objects = objects;
-            if let Some(admission) = &self.invocation.containerd_admission {
-                admission.remove_members(
-                    name,
-                    std::slice::from_ref(&attempt_id),
-                    Some(concurrency),
-                );
-            }
-        }
+                    concurrency,
+                    durable_objects,
+                    current_endpoint,
+                    saved_desired,
+                    ownership_objects: &ownership_objects,
+                    max_bytes: self.limits.max_bytes,
+                },
+                |objects, endpoint| {
+                    self.persist_containerd_entry(name, replicas, objects, endpoint)
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                JournaledScaleFailure::Persistence(error) => error,
+                JournaledScaleFailure::Catalog(reason) => MutationError::SaveFailed(reason),
+                JournaledScaleFailure::Unavailable(reason) => RegistryError::ManagedUnavailable {
+                    name: name.to_owned(),
+                    reason,
+                }
+                .into(),
+                JournaledScaleFailure::Provider => MutationError::Provider,
+                JournaledScaleFailure::Closed => MutationError::Closed,
+            })?;
 
         self.lock_registry().complete_scale(name);
         let response = self
@@ -2697,38 +2280,6 @@ impl CatalogCoordinator {
             .get(name)
             .ok_or(MutationError::NotFound)?;
         Ok(MutationOutcome::Function(response))
-    }
-
-    /// Lowest-index published attempt's observed endpoint, or the previous
-    /// endpoint when no observation is available. A zero desired count always
-    /// publishes no endpoint. Ownership is resolved by exact attempt ID.
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-    fn containerd_scale_endpoint(
-        &self,
-        name: &str,
-        attempts: &ScaleAttempts,
-        ready: &std::collections::BTreeMap<String, String>,
-        desired: u32,
-        fallback: Option<&str>,
-    ) -> Option<String> {
-        if desired == 0 {
-            return None;
-        }
-        let admission = self.invocation.containerd_admission.as_ref();
-        for index in attempts.published_indices() {
-            let Some(attempt_id) = attempts.attempt_id(index) else {
-                continue;
-            };
-            if let Some(endpoint) = ready.get(attempt_id).cloned() {
-                return Some(endpoint);
-            }
-            if let Some(endpoint) =
-                admission.and_then(|admission| admission.endpoint_for(name, attempt_id))
-            {
-                return Some(endpoint);
-            }
-        }
-        fallback.map(str::to_owned)
     }
 
     /// Save one containerd entry's desired count, attempt record and endpoint,
@@ -2772,11 +2323,11 @@ impl CatalogCoordinator {
     async fn run_managed_register(
         &self,
         spec: ResolvedFunctionSpec,
-        provider: ManagedBackend<'_>,
+        provider: impl ManagedLifecycle,
     ) -> Result<MutationOutcome, MutationError> {
         let name = spec.name.clone();
         let function_spec = spec.to_function_spec();
-        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec)?);
+        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec));
         let mut candidate = self.lock_registry().clone();
         candidate.register_entry(
             recovery.clone(),
@@ -2786,26 +2337,24 @@ impl CatalogCoordinator {
         let generation = candidate
             .generation(&name)
             .expect("registered candidate has an identity");
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        if matches!(provider, ManagedBackend::Docker(..))
-            && spec
-                .image_pull_secrets
-                .as_ref()
-                .is_some_and(|secrets| !secrets.is_empty())
-        {
-            return Err(MutationError::Unsupported(
-                "imagePullSecrets are not supported by the Docker provider".to_owned(),
-            ));
-        }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
         provider
-            .validate_registration_image(&function_spec)
+            .validate_registration(&function_spec)
             .await
-            .map_err(|error| MutationError::ImageValidation {
-                image: spec.image.clone(),
-                error,
+            .map_err(|error| match error {
+                #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+                RegistrationFailure::Unsupported(reason) => {
+                    MutationError::Unsupported(reason.to_owned())
+                }
+                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                RegistrationFailure::Image(error) => MutationError::ImageValidation {
+                    image: spec.image.clone(),
+                    error,
+                },
             })?;
-        let result = match provider.provision(&function_spec, &recovery).await {
+        let result = match provider
+            .provision(&function_spec, desired_replicas(&recovery))
+            .await
+        {
             Ok(result) => result,
             #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
             Err(ProvisionFailure::ImagePull) => {
@@ -2835,7 +2384,10 @@ impl CatalogCoordinator {
             Ok(response) => response,
             Err(error @ MutationError::CommitUncertain(_)) => return Err(error),
             Err(error) => {
-                if let Err(Some(resources)) = provider.deprovision(&recovery).await {
+                if let Err(Some(resources)) = provider
+                    .deprovision(DeploymentTarget::from(&recovery))
+                    .await
+                {
                     self.retain_register_recovery(recovery, resources).await?;
                 }
                 return Err(error);
@@ -2899,7 +2451,7 @@ impl CatalogCoordinator {
         }) else {
             return Ok(MutationOutcome::NotFound);
         };
-        if let Err(error) = provider.reconcile(&mut entry).await {
+        if let Err(error) = reconcile_managed_entry(&provider, &mut entry).await {
             self.lock_registry().mark_restore_failed(name, error);
             return Err(MutationError::Provider);
         }
@@ -2959,7 +2511,7 @@ impl CatalogCoordinator {
         &self,
         name: &str,
         request: FunctionUpdateRequest,
-        provider: ManagedBackend<'_>,
+        provider: impl ManagedLifecycle,
     ) -> Result<MutationOutcome, MutationError> {
         let mut candidate = self.lock_registry().clone();
         let pending = candidate.pending_update(name).unwrap_or(false);
@@ -2978,7 +2530,10 @@ impl CatalogCoordinator {
             .ok_or(MutationError::NotFound)?;
         if !changed {
             if pending {
-                provider.update_spec(&entry, true).await?;
+                provider
+                    .update_spec(DeploymentTarget::from(&entry), true)
+                    .await
+                    .map_err(|_| MutationError::Provider)?;
                 self.lock_registry().set_pending_update(name, false);
             }
             return Ok(MutationOutcome::Updated(UpdateResult {
@@ -3016,7 +2571,10 @@ impl CatalogCoordinator {
             self.capacity.notify_capacity_available(name);
         }
         let rollout = pending || previous_timeout != entry.spec.timeout_ms;
-        provider.update_spec(&entry, rollout).await?;
+        provider
+            .update_spec(DeploymentTarget::from(&entry), rollout)
+            .await
+            .map_err(|_| MutationError::Provider)?;
         self.lock_registry().set_pending_update(name, false);
         Ok(MutationOutcome::Updated(UpdateResult { response, changed }))
     }
@@ -3029,7 +2587,7 @@ impl CatalogCoordinator {
     async fn run_managed_remove(
         &self,
         name: &str,
-        provider: ManagedBackend<'_>,
+        provider: impl ManagedLifecycle,
     ) -> Result<MutationOutcome, MutationError> {
         let detached = {
             let mut registry = self.lock_registry();
@@ -3040,7 +2598,7 @@ impl CatalogCoordinator {
             // different object names. Resolve ownership before hiding the
             // record or deleting anything in the current namespace.
             provider
-                .validate_deprovision_target(&entry)
+                .validate_deprovision_target(DeploymentTarget::from(&entry))
                 .map_err(|error| RegistryError::ManagedUnavailable {
                     name: name.into(),
                     reason: error,
@@ -3056,7 +2614,10 @@ impl CatalogCoordinator {
         self.invocation.pool().remove_reference(name);
         self.invocation.retire_function(name);
 
-        if let Err(resources) = provider.deprovision(&detached.entry).await {
+        if let Err(resources) = provider
+            .deprovision(DeploymentTarget::from(&detached.entry))
+            .await
+        {
             if let Some(resources) = resources {
                 let marker = Unavailable::removal_pending(resources.clone());
                 let _generation = self
@@ -3079,7 +2640,7 @@ impl CatalogCoordinator {
             Err(error @ MutationError::CommitUncertain(_)) => Err(error),
             Err(error) => {
                 let mut detached = detached;
-                match provider.reconcile(&mut detached.entry).await {
+                match reconcile_managed_entry(&provider, &mut detached.entry).await {
                     Ok(()) => self.restore_available(name, detached)?,
                     Err(error) => {
                         let marker = Unavailable::application(error, true);
@@ -3291,19 +2852,40 @@ fn map_containerd_prepare_error(error: LifecycleError) -> MutationError {
     }
 }
 
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
-pub(crate) async fn reconcile_entry(
-    provider: &KubernetesProvider,
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+fn desired_replicas(entry: &CatalogEntry) -> i32 {
+    entry.deployment_metadata.desired_replicas.unwrap_or(1)
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+impl<'a> From<&'a CatalogEntry> for DeploymentTarget<'a> {
+    fn from(entry: &'a CatalogEntry) -> Self {
+        Self {
+            spec: &entry.spec,
+            desired_replicas: desired_replicas(entry),
+            objects: &entry.deployment_metadata.deployment_objects,
+        }
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+pub(crate) async fn reconcile_managed_entry(
+    provider: &impl ManagedLifecycle,
     entry: &mut CatalogEntry,
-) -> Result<(), crate::kubernetes_provider::ProviderError> {
-    let metadata = &entry.deployment_metadata;
-    let result = provider
-        .reconcile(
-            &entry.spec,
-            metadata.desired_replicas.unwrap_or(1),
-            &metadata.deployment_objects,
-        )
-        .await?;
+) -> Result<(), String> {
+    let result = provider.reconcile(DeploymentTarget::from(&*entry)).await?;
     entry.spec.endpoint_url = result.endpoint_url.clone();
     entry.deployment_metadata.effective_execution_mode = Some(result.effective_execution_mode);
     entry.deployment_metadata.deployment_backend = Some(result.backend_id);
@@ -3311,48 +2893,6 @@ pub(crate) async fn reconcile_entry(
     entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
     entry.deployment_metadata.deployment_objects = result.deployment_objects;
     Ok(())
-}
-
-/// Container-local recovery requires the persisted hashed prefix and checks
-/// one-shot runtime readiness before adopting a replica.
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-pub(crate) async fn reconcile_container_entry(
-    provider: &DockerLifecycle,
-    entry: &mut CatalogEntry,
-    callback_url: Option<&str>,
-) -> Result<(), DockerLifecycleError> {
-    let prefix = persisted_container_prefix(provider, entry)?;
-    let result = provider
-        .reconcile(
-            &entry.spec,
-            entry.deployment_metadata.desired_replicas.unwrap_or(1),
-            callback_url,
-            prefix,
-        )
-        .await?;
-    entry.spec.endpoint_url = result.endpoint_url.clone();
-    entry.deployment_metadata.effective_execution_mode = Some(result.effective_execution_mode);
-    entry.deployment_metadata.deployment_backend = Some(result.backend_id);
-    entry.deployment_metadata.degradation_reason = result.degradation_reason;
-    entry.deployment_metadata.effective_endpoint_url = result.endpoint_url;
-    entry.deployment_metadata.deployment_objects = result.deployment_objects;
-    Ok(())
-}
-
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-fn persisted_container_prefix<'a>(
-    provider: &DockerLifecycle,
-    entry: &'a CatalogEntry,
-) -> Result<&'a str, DockerLifecycleError> {
-    let objects = &entry.deployment_metadata.deployment_objects;
-    provider.validate_runtime_adapter(objects.get(RUNTIME_ADAPTER_KEY).map(String::as_str))?;
-    objects
-        .get(DEPLOYMENT_PREFIX_KEY)
-        .filter(|prefix| !crate::java_text::java_is_blank(prefix))
-        .ok_or(DockerLifecycleError::Identity(
-            "persisted container prefix is missing or blank",
-        ))
-        .map(String::as_str)
 }
 
 /// Test-only pause inside the blocking save. It lets a test observe an owned

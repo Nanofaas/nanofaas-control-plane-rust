@@ -62,7 +62,7 @@ async fn run_live_v1_auction(
 ) -> Vec<Vec<crate::offload_auction_state::Assignment>> {
     use crate::{
         config::ForecastProvider,
-        generation::FunctionGeneration,
+        execution_runtime_api::FunctionGeneration,
         offload_auction_codec::Phase,
         offload_auction_state::RoundStatus,
         offload_configured_epoch::ConfiguredEpoch,

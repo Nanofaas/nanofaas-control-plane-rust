@@ -5,9 +5,8 @@
 //! deliberately not a type or call graph, and it does not parse Rust itself.
 //!
 //! Rules are selected by workspace-relative source paths. Test targets are
-//! extracted so parser diagnostics are visible, but only flat `src/*.rs`
-//! modules participate in the rules; `tests/` and support fixtures are
-//! excluded by path.
+//! extracted so parser diagnostics are visible. Production source rules cover
+//! the flat migration layout and the registered component directories.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,11 +46,12 @@ pub enum RuleId {
     AuctionInboxBoundary,
     /// TCP framing stays independent of membership and application policy.
     P2pTransportBoundary,
+    ModuleContractBoundary,
 }
 
 impl RuleId {
     /// Every rule, in stable report order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RuntimeToKubernetes,
         Self::KubernetesToApplication,
         Self::CatalogToOrchestration,
@@ -62,6 +62,7 @@ impl RuleId {
         Self::AuctionStateBoundary,
         Self::AuctionInboxBoundary,
         Self::P2pTransportBoundary,
+        Self::ModuleContractBoundary,
     ];
 
     /// Stable report and command-line spelling.
@@ -78,6 +79,7 @@ impl RuleId {
             Self::AuctionStateBoundary => "auction-state-boundary",
             Self::AuctionInboxBoundary => "auction-inbox-boundary",
             Self::P2pTransportBoundary => "p2p-transport-boundary",
+            Self::ModuleContractBoundary => "module-contract-boundary",
         }
     }
 }
@@ -131,6 +133,10 @@ pub const RULES: &[Rule] = &[
         id: RuleId::P2pTransportBoundary,
         summary: "P2P TCP transport may only reference the frame codec",
     },
+    Rule {
+        id: RuleId::ModuleContractBoundary,
+        summary: "owned contracts use approved dependencies and private implementations stay inside their owner",
+    },
 ];
 
 /// Returns the rule table entry for `id`.
@@ -177,50 +183,223 @@ fn file_stem(path: &str) -> &str {
     file.strip_suffix(".rs").unwrap_or(file)
 }
 
-/// Matches the flat control-plane module layout: `crates/control-plane/src/name.rs`.
-/// A standalone fixture root (`src/name.rs`) uses the same evaluator. Other
-/// workspace crates are deliberately outside these component rules; the Cargo
-/// dependency checker covers workspace direction. Nested modules are rejected
-/// by `nested_src_layout` rather than silently ignored.
-fn is_flat_src_module(path: &str) -> bool {
-    let rest = path
-        .strip_prefix("crates/control-plane/src/")
-        .or_else(|| path.strip_prefix("src/"));
-    rest.is_some_and(|rest| !rest.contains('/') && rest.ends_with(".rs"))
+const MODULE_OWNERS: [&str; 12] = [
+    "async_queue",
+    "autoscaler",
+    "build_metadata",
+    "concurrency_control",
+    "deployment_provider",
+    "execution_runtime",
+    "forecasting",
+    "forecasting_wasm",
+    "offload",
+    "p2p_discovery",
+    "runtime_config",
+    "sync_queue",
+];
+
+fn control_plane_source(path: &str) -> Option<&str> {
+    path.strip_prefix("crates/control-plane/src/")
+        .or_else(|| path.strip_prefix("src/"))
+        .filter(|relative| relative.ends_with(".rs"))
+}
+
+fn contract_owner(path: &str) -> Option<&str> {
+    let path = control_plane_source(path)?;
+    if matches!(path, "core/api.rs" | "core/mod.rs") {
+        return Some("core");
+    }
+    let (owner, _) = path.strip_prefix("modules/")?.split_once('/')?;
+    MODULE_OWNERS.contains(&owner).then_some(owner)
+}
+
+fn is_component_api(path: &str) -> bool {
+    contract_owner(path).is_some()
+        && control_plane_source(path).is_some_and(|relative| {
+            relative.split('/').count() <= 3 && file_stem(relative) == "api"
+        })
+}
+
+fn is_production_module(path: &str) -> bool {
+    control_plane_source(path).is_some_and(|relative| {
+        !relative.contains('/') || relative == "modules/mod.rs" || contract_owner(path).is_some()
+    })
+}
+
+fn belongs_to_provider(path: &str, backend: &str) -> bool {
+    control_plane_source(path)
+        .and_then(|path| path.strip_prefix("modules/deployment_provider/"))
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(directory, _)| directory == backend)
+}
+
+fn is_managed_facade(path: &str) -> bool {
+    control_plane_source(path) == Some("modules/deployment_provider/managed.rs")
 }
 
 fn is_kubernetes_impl(path: &str) -> bool {
-    is_flat_src_module(path) && file_stem(path).starts_with("kubernetes_")
+    belongs_to_provider(path, "k8s")
+        || (is_production_module(path) && file_stem(path).starts_with("kubernetes_"))
 }
 
-/// The control-plane source root, plus a standalone fixture root. A nested
-/// production module would otherwise be invisible to the flat selectors, so it
-/// is rejected instead of silently passing.
-fn is_control_plane_src(path: &str) -> bool {
-    path.starts_with("crates/control-plane/src/") || path.starts_with("src/")
-}
-
-fn nested_src_layout(path: &str) -> bool {
-    if !is_control_plane_src(path) || !path.ends_with(".rs") {
+fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
+    let source_owner = contract_owner(source);
+    let target_owner = contract_owner(target);
+    if source == target {
+        return true;
+    }
+    if kind == ImportKind::Mod {
+        return !is_component_api(source)
+            && (target_owner.is_none()
+                || matches!(
+                    control_plane_source(source),
+                    Some("lib.rs" | "modules/mod.rs")
+                )
+                || source_owner == target_owner
+                || matches!(
+                    (control_plane_source(source), control_plane_source(target)),
+                    (Some("state.rs"), Some("modules/autoscaler/autoscaler.rs"))
+                )
+                || (control_plane_source(source) == Some("forecasting.rs")
+                    && target_owner == Some("forecasting")
+                    && is_component_api(target)));
+    }
+    if is_component_api(source) {
+        return (matches!(
+            source_owner,
+            Some("execution_runtime" | "deployment_provider")
+        ) && control_plane_source(target) == Some("java_text.rs"))
+            || (source_owner == Some("runtime_config")
+                && control_plane_source(target) == Some("timer.rs"))
+            || is_component_api(target)
+                && matches!(
+                    (source_owner, target_owner),
+                    (
+                        Some("core"),
+                        Some("execution_runtime" | "deployment_provider")
+                    ) | (
+                        Some("sync_queue" | "offload" | "forecasting"),
+                        Some("execution_runtime")
+                    )
+                );
+    }
+    if kind == ImportKind::PubUse && target_owner.is_some() {
+        return (source_owner == target_owner && is_component_api(target))
+            || existing_module_reexport(source, target);
+    }
+    if is_component_api(target)
+        && target_owner == Some("core")
+        && (source_owner == Some("deployment_provider")
+            || is_kubernetes_impl(source)
+            || is_containerd_impl(source)
+            || is_docker_impl(source))
+    {
         return false;
     }
-    let rest = path
-        .strip_prefix("crates/control-plane/src/")
-        .or_else(|| path.strip_prefix("src/"));
-    rest.is_some_and(|rest| rest.contains('/'))
+    target_owner.is_none()
+        || is_component_api(target)
+        // The provider-specific rules keep these existing facade callers explicit
+        // while provisioning and admission move behind the shared contract.
+        || (target_owner == Some("deployment_provider")
+            && managed_provider_edge_allowed(source, target, kind))
+        || source_owner == target_owner
+        || existing_module_wiring(source, target)
+        || matches!(
+            (control_plane_source(source), control_plane_source(target)),
+            (Some("api.rs"), Some("modules/build_metadata/mod.rs" | "modules/runtime_config/runtime_config.rs"))
+            | (Some("catalog_coordinator.rs" | "state.rs"), Some("modules/deployment_provider/managed.rs"))
+            | (Some("state.rs"), Some("modules/autoscaler/autoscaler.rs"))
+            | (Some("state.rs" | "management.rs"), Some("modules/runtime_config/runtime_config.rs"))
+                | (
+                    Some("queue.rs"),
+                    Some(
+                        "modules/execution_runtime/scheduler_engine.rs"
+                            | "modules/execution_runtime/scheduler_worker.rs"
+                            | "modules/sync_queue/sync_queue.rs"
+                    )
+                )
+        )
+}
+
+// These paths are existing Rust export points. Re-exports do not grant any
+// new caller access to the implementation files.
+fn existing_module_reexport(source: &str, target: &str) -> bool {
+    matches!(
+        (control_plane_source(source), control_plane_source(target)),
+        (Some("config.rs"), Some("modules/forecasting/api.rs"))
+            | (
+                Some("modules/forecasting/forecasting.rs"),
+                Some("modules/forecasting/forecasting_service.rs")
+            )
+            | (
+                Some("modules/offload/offload_epoch_lifecycle.rs"),
+                Some(
+                    "modules/offload/offload_epoch_service.rs"
+                        | "modules/offload/offload_round_inbox.rs"
+                        | "modules/offload/offload_route_view.rs"
+                )
+            )
+            | (
+                Some("modules/offload/offload_epoch_service.rs"),
+                Some(
+                    "modules/offload/offload_clock_health.rs"
+                        | "modules/offload/offload_legacy_schedule.rs"
+                        | "modules/offload/offload_prepare_service.rs"
+                        | "modules/offload/offload_scheduled_service.rs"
+                )
+            )
+    )
+}
+
+// Composition and the remaining core adapters identified during the directory
+// move. Keep this list file-scoped so new callers must use the module APIs.
+fn existing_module_wiring(source: &str, target: &str) -> bool {
+    matches!(
+        (control_plane_source(source), control_plane_source(target)),
+        (Some("state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
+            | (Some("api.rs" | "state.rs"), Some(
+                "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
+            ))
+            | (Some("state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
+            | (Some("state.rs" | "modules/forecasting/forecasting_service.rs"),
+               Some("modules/forecasting_wasm/forecasting_wasm.rs"))
+            | (Some("invocation.rs"), Some("modules/offload/offload_http.rs"))
+            | (Some("api.rs" | "invocation.rs" | "state.rs"), Some("modules/offload/offload_invocation.rs"))
+            | (Some("api.rs"), Some("modules/offload/offload_profile_http.rs"))
+            | (Some("state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
+            | (Some("server.rs"), Some("modules/offload/offload_runtime.rs"))
+            | (Some("server.rs"), Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
+            | (Some("startup_input.rs"), Some("modules/p2p_discovery/p2p_endpoint.rs" | "modules/p2p_discovery/p2p_settings.rs"))
+            | (Some("state.rs"), Some("modules/p2p_discovery/p2p_messaging.rs"))
+            // Inline integration fixtures exercise the backing stores.
+            | (Some("modules/forecasting/forecast_oracle.rs"), Some("modules/offload/flow_units.rs"))
+            | (Some("modules/offload/offload_epoch_input.rs"), Some(
+                "modules/forecasting/forecasting.rs" | "modules/forecasting/forecast_oracle.rs"
+            ))
+            | (Some("modules/offload/offload_scheduled_service.rs"), Some("modules/p2p_discovery/p2p_membership_service.rs"))
+    )
 }
 
 fn is_named_application_module(path: &str, names: &[&str]) -> bool {
-    is_flat_src_module(path) && names.contains(&file_stem(path))
+    if is_component_api(path) {
+        return contract_owner(path) == Some("forecasting") && names.contains(&"forecasting_holt");
+    }
+    is_production_module(path) && names.contains(&file_stem(path))
 }
 
 fn source_matches(rule: RuleId, path: &str) -> bool {
     match rule {
-        RuleId::RuntimeToKubernetes => is_flat_src_module(path) && !is_kubernetes_impl(path),
-        RuleId::KubernetesToApplication => is_kubernetes_impl(path),
-        RuleId::CatalogToOrchestration => is_flat_src_module(path) && file_stem(path) == "catalog",
-        RuleId::HttpPoolToApplication => is_flat_src_module(path) && file_stem(path) == "http_pool",
-        RuleId::LocalProviderBoundary => is_flat_src_module(path),
+        RuleId::RuntimeToKubernetes => is_production_module(path) && !is_kubernetes_impl(path),
+        RuleId::KubernetesToApplication => is_kubernetes_impl(path) || is_managed_facade(path),
+        RuleId::CatalogToOrchestration => {
+            is_production_module(path) && file_stem(path) == "catalog"
+        }
+        RuleId::HttpPoolToApplication => {
+            is_production_module(path) && file_stem(path) == "http_pool"
+        }
+        RuleId::LocalProviderBoundary | RuleId::ModuleContractBoundary => {
+            is_production_module(path)
+        }
         RuleId::ConcurrencyPolicyBoundary => {
             is_named_application_module(path, &["capacity", "concurrency_control"])
         }
@@ -256,9 +435,11 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
         RuleId::CatalogToOrchestration | RuleId::HttpPoolToApplication => {
             is_named_application_module(path, ORCHESTRATION_AND_API) || is_kubernetes_impl(path)
         }
-        RuleId::LocalProviderBoundary | RuleId::NumericLeafBoundary => is_flat_src_module(path),
+        RuleId::LocalProviderBoundary
+        | RuleId::NumericLeafBoundary
+        | RuleId::ModuleContractBoundary => is_production_module(path),
         RuleId::AuctionStateBoundary => {
-            is_flat_src_module(path)
+            is_production_module(path)
                 && !is_named_application_module(
                     path,
                     &[
@@ -271,14 +452,14 @@ fn target_matches(rule: RuleId, path: &str) -> bool {
                 )
         }
         RuleId::AuctionInboxBoundary => {
-            is_flat_src_module(path)
+            is_production_module(path)
                 && !is_named_application_module(
                     path,
                     &["offload_auction_codec", "offload_round_inbox"],
                 )
         }
         RuleId::P2pTransportBoundary => {
-            is_flat_src_module(path)
+            is_production_module(path)
                 && !is_named_application_module(path, &["p2p_frame", "p2p_transport"])
         }
         RuleId::ConcurrencyPolicyBoundary => {
@@ -301,7 +482,8 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
         | RuleId::NumericLeafBoundary
         | RuleId::AuctionStateBoundary
         | RuleId::AuctionInboxBoundary
-        | RuleId::P2pTransportBoundary => false,
+        | RuleId::P2pTransportBoundary
+        | RuleId::ModuleContractBoundary => false,
     }
 }
 
@@ -309,6 +491,12 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
 /// reference a concrete provider facade. Application state and the serialized
 /// coordinator reach containerd through private imports of its facade.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
+    if is_managed_facade(source) {
+        return matches!(
+            file_stem(target),
+            "kubernetes_provider" | "docker_lifecycle"
+        ) && matches!(kind, ImportKind::Use | ImportKind::PathReference);
+    }
     matches!(
         (file_stem(source), file_stem(target), kind),
         (
@@ -324,35 +512,44 @@ fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -
 }
 
 fn is_docker_impl(path: &str) -> bool {
-    is_flat_src_module(path)
-        && matches!(
-            file_stem(path),
-            "cli_command"
-                | "cli_container"
-                | "container_cleanup"
-                | "container_names"
-                | "container_one_shot"
-                | "container_ports"
-                | "container_readiness"
-                | "docker_engine"
-                | "docker_lifecycle"
-                | "docker_provider"
-                | "docker_runtime"
-        )
+    belongs_to_provider(path, "container")
+        || is_production_module(path)
+            && matches!(
+                file_stem(path),
+                "cli_command"
+                    | "cli_container"
+                    | "container_cleanup"
+                    | "container_names"
+                    | "container_one_shot"
+                    | "container_ports"
+                    | "container_readiness"
+                    | "docker_engine"
+                    | "docker_lifecycle"
+                    | "docker_provider"
+                    | "docker_runtime"
+            )
 }
 
 fn is_containerd_impl(path: &str) -> bool {
-    is_flat_src_module(path) && file_stem(path).starts_with("containerd_")
+    belongs_to_provider(path, "containerd")
+        || (is_production_module(path) && file_stem(path).starts_with("containerd_"))
 }
 
 fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
+    if is_managed_facade(source) && file_stem(target) == "catalog" {
+        return true;
+    }
     let leaf_dependency = match file_stem(source) {
         "containerd_cni_attachment" => Some("atomic_file"),
         "containerd_recovery" => Some("deployment_result"),
         _ => None,
     };
     if let Some(dependency) = leaf_dependency {
-        return source != target && file_stem(target) != dependency;
+        return source != target
+            && file_stem(target) != dependency
+            && !(dependency == "deployment_result"
+                && is_component_api(target)
+                && contract_owner(target) == Some("deployment_provider"));
     }
     if file_stem(source) == "containerd_lifecycle"
         && matches!(
@@ -380,10 +577,22 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
 
 fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
     source == target
+        || (file_stem(source) == "forecast_model"
+            && is_component_api(target)
+            && contract_owner(target) == Some("forecasting"))
+        || (is_component_api(source)
+            && contract_owner(source) == Some("forecasting")
+            && is_component_api(target)
+            && contract_owner(target) == Some("execution_runtime"))
+        || (file_stem(source) == "scaling_decision"
+            && is_component_api(target)
+            && contract_owner(target) == Some("autoscaler"))
         || matches!(
             (file_stem(source), file_stem(target)),
-            ("catalog_codec", "bounded_json" | "catalog" | "java_text" | "resolve")
-                | ("forecast_model", "forecasting_holt")
+            (
+                "catalog_codec",
+                "bounded_json" | "catalog" | "java_text" | "resolve"
+            ) | ("forecast_model", "forecasting_holt")
                 | ("invocation_input", "config")
                 | ("offload_solver" | "scaling_decision", "java_text")
                 | ("scaling_decision", "spring_number")
@@ -528,7 +737,7 @@ fn summarize_diagnostics(
 /// Extracts the project at `root` and evaluates `rules`.
 ///
 /// Test, example and benchmark targets are included so extraction diagnostics
-/// are surfaced. Rules themselves match only flat `src/*.rs` modules.
+/// are surfaced. Rules apply to flat and owned nested production sources.
 pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitError> {
     let project = locate_project_from(&ProjectLocator::from_path(root))?;
     let options = SourceOptions::new().with_dev_targets(true);
@@ -542,10 +751,11 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
         fatal.push("no rules selected".to_owned());
     }
     for source in &sources {
-        if nested_src_layout(source.identifier()) {
+        if control_plane_source(source.identifier()).is_some()
+            && !is_production_module(source.identifier())
+        {
             fatal.push(format!(
-                "unsupported nested source layout: {} (rules require flat src/*.rs \
-                 modules; add explicit component ownership before relocating)",
+                "unsupported nested source layout: {} (register the owning component before relocating)",
                 source.identifier()
             ));
         }
@@ -575,7 +785,12 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
                 || (rule == RuleId::ConcurrencyPolicyBoundary
                     && (reference.source() == target
                         || (file_stem(reference.source()) == "capacity"
-                            && file_stem(target) != "concurrency_governor")))
+                            && !matches!(
+                                file_stem(target),
+                                "concurrency_control" | "concurrency_governor"
+                            ))))
+                || (rule == RuleId::ModuleContractBoundary
+                    && contract_edge_allowed(reference.source(), target, reference.kind()))
                 || (rule == RuleId::NumericLeafBoundary
                     && numeric_leaf_edge_allowed(reference.source(), target))
             {

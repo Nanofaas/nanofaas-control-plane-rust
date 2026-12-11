@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn deployment_static_per_pod_uses_unresolved_targets() {
-        use crate::concurrency_control::static_effective_concurrency;
+        use crate::concurrency_control::api::ControllerDecision;
 
         for (control, ready, effective) in [
             (json!({"mode":"STATIC_PER_POD"}), 4, 4),
@@ -526,8 +526,13 @@ mod tests {
             let expected = input.scaling_config.clone();
             let resolved = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
             assert_eq!(resolved.scaling_config, expected);
+            let spec = resolved.to_function_spec();
+            let control = spec
+                .scaling_config
+                .as_ref()
+                .and_then(|c| c.concurrency_control.as_ref());
             assert_eq!(
-                static_effective_concurrency(&resolved.to_function_spec(), ready),
+                ControllerDecision::for_static(spec.concurrency.unwrap(), control, ready).0,
                 effective
             );
         }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::capacity::{
     CapacityError, CapacityRegistry, CapacitySnapshot, DispatchLease, GenerationPhase,
 };
-use crate::scheduler::FunctionGeneration;
+use crate::execution_runtime_api::FunctionGeneration;
 
 fn register(registry: &CapacityRegistry, name: &str, configured: i32) -> FunctionGeneration {
     registry.register(name, configured).expect("register")

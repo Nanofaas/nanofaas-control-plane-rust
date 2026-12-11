@@ -4,6 +4,7 @@ mod body_buffer;
 pub(crate) mod boot_duration;
 mod bounded_json;
 #[cfg(feature = "build-metadata")]
+#[path = "modules/build_metadata/mod.rs"]
 pub mod build_metadata;
 pub(crate) mod caffeine_expiry;
 pub(crate) mod capacity;
@@ -25,38 +26,58 @@ mod child_process;
         feature = "containerd-backend"
     )
 ))]
+#[path = "modules/deployment_provider/shared/cli_command.rs"]
 mod cli_command;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
 #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+#[path = "modules/deployment_provider/container/cli_container.rs"]
 mod cli_container;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
 pub mod config;
 #[cfg(all(unix, any(test, feature = "containerd-backend")))]
+#[path = "modules/deployment_provider/containerd/containerd_cni.rs"]
 mod containerd_cni;
 #[cfg(all(unix, any(test, feature = "containerd-backend")))]
+#[path = "modules/deployment_provider/containerd/containerd_cni_attachment.rs"]
 mod containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_cni_lifecycle.rs"]
 mod containerd_cni_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_lifecycle.rs"]
 mod containerd_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_replica.rs"]
 mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/containerd_resources.rs"]
 mod containerd_resources;
 mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
+#[path = "core/api.rs"]
+mod core_api;
+#[path = "modules/deployment_provider/api.rs"]
 mod deployment_result;
+#[path = "modules/execution_runtime/api.rs"]
+mod execution_runtime_api;
 mod generation;
 pub(crate) mod idempotency;
 pub mod invocation;
 mod invocation_input;
 mod java_text;
 mod log_event;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[path = "modules/deployment_provider/managed.rs"]
+mod managed_deployment;
 pub mod management;
 pub mod openapi;
 pub(crate) mod rate;
@@ -82,135 +103,189 @@ pub use state::{AppState, AppStateError};
 pub(crate) mod http_pool;
 
 #[cfg(any(test, feature = "concurrency-control"))]
+#[path = "modules/concurrency_control/concurrency_control.rs"]
 mod concurrency_control;
 
 #[cfg(feature = "concurrency-control")]
+#[path = "modules/concurrency_control/concurrency_governor.rs"]
 mod concurrency_governor;
 
+#[path = "modules/offload/api.rs"]
+mod offload_api;
 #[cfg(feature = "runtime-config")]
+#[path = "modules/runtime_config/runtime_config.rs"]
 mod runtime_config;
+#[cfg(feature = "runtime-config")]
+#[path = "modules/runtime_config/api.rs"]
+mod runtime_config_api;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_model.rs"]
 mod forecast_model;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_observations.rs"]
 mod forecast_observations;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_oracle.rs"]
 mod forecast_oracle;
 
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecast_oracle_http.rs"]
 mod forecast_oracle_http;
 
-#[cfg(feature = "forecasting")]
-mod forecast_selection;
-
 #[cfg(any(test, feature = "forecasting"))]
+#[path = "modules/forecasting/forecasting.rs"]
 mod forecasting;
 
 #[cfg(feature = "forecasting-wasm")]
+#[path = "modules/forecasting_wasm/forecasting_wasm.rs"]
 mod forecasting_wasm;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/flow_units.rs"]
 mod flow_units;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_solver.rs"]
 mod offload_solver;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_bids.rs"]
 mod offload_bids;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_memory.rs"]
 mod offload_auction_memory;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_state.rs"]
 mod offload_auction_state;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_auction_codec.rs"]
 mod offload_auction_codec;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_round_inbox.rs"]
 mod offload_round_inbox;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_coordinator.rs"]
 mod offload_coordinator;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_readiness.rs"]
 mod offload_readiness;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_routing_plan.rs"]
 mod offload_routing_plan;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_router.rs"]
 mod offload_router;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_actuation.rs"]
 mod offload_actuation;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_epoch_lifecycle.rs"]
 mod offload_epoch_lifecycle;
 
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_admin_settings.rs"]
 mod p2p_admin_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/api.rs"]
+mod p2p_api;
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_application_envelope.rs"]
 mod p2p_application_envelope;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_application_requests.rs"]
 mod p2p_application_requests;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_bootstrap_policy.rs"]
 mod p2p_bootstrap_policy;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_endpoint.rs"]
 mod p2p_endpoint;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_failure_probe.rs"]
 mod p2p_failure_probe;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_failure_relay.rs"]
 mod p2p_failure_relay;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_file_format.rs"]
 mod p2p_file_format;
 #[cfg(test)]
+#[path = "modules/p2p_discovery/p2p_frame.rs"]
 mod p2p_frame;
 #[cfg(not(test))]
 #[cfg(feature = "p2p-membership-preview")]
 use nanofaas_scalecube_wire::frame as p2p_frame;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_gossip_rounds.rs"]
 mod p2p_gossip_rounds;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_latency.rs"]
 mod p2p_latency;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_admission.rs"]
 mod p2p_membership_admission;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_bootstrap.rs"]
 mod p2p_membership_bootstrap;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_membership_runtime.rs"]
 mod p2p_membership_runtime;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_membership_service.rs"]
 mod p2p_membership_service;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 use nanofaas_scalecube_wire::membership as p2p_membership_sync;
 #[cfg(feature = "p2p-discovery")]
+#[path = "modules/p2p_discovery/p2p_messaging.rs"]
 pub mod p2p_messaging;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_neighbors.rs"]
 mod p2p_neighbors;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node.rs"]
 mod p2p_node;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_node_cache.rs"]
 mod p2p_node_cache;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node_collector.rs"]
 mod p2p_node_collector;
 #[cfg(test)]
 #[path = "../tests/support/p2p_node_collector_kubernetes.rs"]
 mod p2p_node_collector_kubernetes_tests;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_node_information.rs"]
 mod p2p_node_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_peer_mode.rs"]
 mod p2p_peer_mode;
 #[cfg(feature = "p2p-membership-preview")]
+#[path = "modules/p2p_discovery/p2p_remote_information.rs"]
 mod p2p_remote_information;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_settings.rs"]
 mod p2p_settings;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_state_file.rs"]
 mod p2p_state_file;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_transport.rs"]
 mod p2p_transport;
 #[cfg(any(test, feature = "p2p-membership-preview"))]
+#[path = "modules/p2p_discovery/p2p_vivaldi.rs"]
 mod p2p_vivaldi;
 
 #[cfg(test)]
@@ -218,18 +293,22 @@ mod p2p_vivaldi;
 mod offload_round_ingress_tests;
 
 #[cfg(any(offload_one_shot, all(test, feature = "forecasting")))]
+#[path = "modules/offload/offload_epoch_input.rs"]
 mod offload_epoch_input;
 
 #[cfg(any(
     offload_one_shot,
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_configured_epoch.rs"]
 mod offload_configured_epoch;
 
 #[cfg(any(test, offload_profiles))]
+#[path = "modules/offload/service_profiles.rs"]
 mod service_profiles;
 
 #[cfg(offload_profiles)]
+#[path = "modules/offload/offload_profile_http.rs"]
 mod offload_profile_http;
 
 #[cfg(any(test, offload_profiles))]
@@ -239,6 +318,7 @@ mod java_json;
     offload_one_shot,
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_invocation.rs"]
 mod offload_invocation;
 
 #[cfg(any(
@@ -246,12 +326,15 @@ mod offload_invocation;
     feature = "ordinary-offload-preview",
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[path = "modules/offload/offload_http.rs"]
 mod offload_http;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_workload_hash.rs"]
 mod offload_workload_hash;
 
 #[cfg(any(offload_one_shot, test))]
+#[path = "modules/offload/offload_settings.rs"]
 mod offload_settings;
 
 #[cfg(any(
@@ -264,6 +347,20 @@ mod offload_settings;
         )
     )
 ))]
+#[path = "modules/autoscaler/api.rs"]
+mod autoscaler_api;
+
+#[cfg(any(
+    test,
+    all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    )
+))]
+#[path = "modules/autoscaler/scaling_decision.rs"]
 mod scaling_decision;
 
 #[cfg(any(
@@ -276,6 +373,7 @@ mod scaling_decision;
         )
     )
 ))]
+#[path = "modules/autoscaler/scaling_observation.rs"]
 mod scaling_observation;
 
 #[cfg(all(
@@ -294,6 +392,7 @@ compile_error!("managed deployment providers are mutually exclusive");
 compile_error!("container-deployment-provider requires a Unix Engine socket");
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/container_names.rs"]
 mod container_names;
 
 #[cfg(any(
@@ -301,6 +400,7 @@ mod container_names;
     all(feature = "container-deployment-provider", unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/shared/container_one_shot.rs"]
 mod container_one_shot;
 
 #[cfg(test)]
@@ -315,9 +415,11 @@ mod container_one_shot_tests;
         feature = "containerd-backend"
     )
 ))]
+#[path = "modules/deployment_provider/shared/container_ports.rs"]
 mod container_ports;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/container_cleanup.rs"]
 mod container_cleanup;
 
 #[cfg(any(
@@ -326,6 +428,7 @@ mod container_cleanup;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
+#[path = "modules/deployment_provider/shared/container_env.rs"]
 mod container_env;
 
 #[cfg(any(
@@ -333,6 +436,7 @@ mod container_env;
     all(feature = "container-deployment-provider", unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/shared/container_readiness.rs"]
 mod container_readiness;
 
 #[cfg(any(
@@ -344,9 +448,11 @@ mod container_readiness;
 mod cpu_quantity;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_engine.rs"]
 mod docker_engine;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_lifecycle.rs"]
 mod docker_lifecycle;
 
 #[cfg(all(test, unix))]
@@ -357,6 +463,7 @@ mod docker_engine_tests;
     all(test, unix),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
+#[path = "modules/deployment_provider/containerd/containerd_recovery.rs"]
 mod containerd_recovery;
 
 #[cfg(all(test, unix))]
@@ -380,12 +487,15 @@ mod containerd_scaling_tests;
 mod containerd_startup_save_fault_tests;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_provider.rs"]
 mod docker_provider;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
+#[path = "modules/deployment_provider/container/docker_runtime.rs"]
 mod docker_runtime;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_resources.rs"]
 mod kubernetes_resources;
 
 #[cfg(test)]
@@ -397,6 +507,7 @@ mod kubernetes_resources_tests;
 mod kubernetes_http_fixture;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_resource_manager.rs"]
 mod kubernetes_resource_manager;
 
 #[cfg(test)]
@@ -416,9 +527,11 @@ mod kubernetes_image_inventory_tests;
 mod kubernetes_environment_update_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_client.rs"]
 mod kubernetes_client;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_exec.rs"]
 mod kubernetes_exec;
 
 #[cfg(test)]
@@ -426,6 +539,7 @@ mod kubernetes_exec;
 mod kubernetes_watch_pacing_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_endpoints.rs"]
 mod kubernetes_endpoints;
 
 #[cfg(test)]
@@ -433,6 +547,7 @@ mod kubernetes_endpoints;
 mod kubernetes_endpointslice_watch_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_provider.rs"]
 mod kubernetes_provider;
 
 #[cfg(test)]
@@ -445,6 +560,7 @@ mod kubernetes_provider_tests;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
+#[path = "modules/deployment_provider/shared/managed_replica_pool.rs"]
 mod managed_replica_pool;
 
 #[cfg(test)]
@@ -452,6 +568,7 @@ mod managed_replica_pool;
 mod managed_replica_pool_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_retry.rs"]
 mod kubernetes_retry;
 
 #[cfg(test)]
@@ -463,6 +580,7 @@ mod kubernetes_shared_token_client_tests;
 mod kubernetes_management_retries_tests;
 
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[path = "modules/deployment_provider/k8s/kubernetes_bootstrap.rs"]
 mod kubernetes_bootstrap;
 
 #[cfg(test)]
@@ -474,6 +592,7 @@ mod kubernetes_bootstrap_tests;
 mod http_pool_fixture;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler.rs"]
 mod scheduler;
 
 #[cfg(test)]
@@ -488,6 +607,7 @@ mod pending_work;
 mod pending_work_tests;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler_engine.rs"]
 mod scheduler_engine;
 
 #[cfg(test)]
@@ -495,6 +615,7 @@ mod scheduler_engine;
 mod scheduler_engine_tests;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/scheduler_worker.rs"]
 mod scheduler_worker;
 
 #[cfg(test)]
@@ -505,6 +626,11 @@ mod scheduler_worker_tests;
 pub(crate) mod queue;
 
 #[cfg(feature = "sync-queue")]
+#[path = "modules/sync_queue/api.rs"]
+mod sync_queue_api;
+
+#[cfg(feature = "sync-queue")]
+#[path = "modules/sync_queue/sync_queue.rs"]
 mod sync_queue;
 
 #[cfg(test)]
@@ -550,6 +676,7 @@ mod scheduler_engine_root_review;
 // Private Task 5 wait-estimator foundation. Compiled into production only with
 // the sync-queue module; the test build always includes it.
 #[cfg(any(test, feature = "sync-queue"))]
+#[path = "modules/sync_queue/sync_wait_estimator.rs"]
 mod sync_wait_estimator;
 
 #[cfg(test)]
@@ -585,9 +712,11 @@ mod removal_pending_root;
 mod p2p_application_requests_tests;
 
 #[cfg(any(offload_one_shot, all(test, unix)))]
+#[path = "modules/offload/offload_p2p_ingress.rs"]
 mod offload_p2p_ingress;
 
 #[cfg(offload_one_shot)]
+#[path = "modules/offload/offload_runtime.rs"]
 mod offload_runtime;
 
 #[cfg(all(test, unix))]

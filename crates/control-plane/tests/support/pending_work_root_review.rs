@@ -1,6 +1,6 @@
 //! Independent replay of the executed Java store observations (legal transitions).
+use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::pending_work::{PendingEntry, PendingWorkStore};
-use crate::scheduler::{FunctionGeneration, SchedulingTicket, TicketId};
 use std::time::Instant;
 
 type Store = PendingWorkStore<Box<u8>>;

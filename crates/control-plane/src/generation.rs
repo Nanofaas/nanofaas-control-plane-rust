@@ -12,36 +12,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::java_text::java_is_blank;
-
-/// Internal function incarnation identity: the function name plus the
-/// monotonic id minted by the shared allocator. It is never a public identifier
-/// or metric label.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct FunctionGeneration {
-    pub(crate) function: String,
-    pub(crate) id: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GenerationError {
-    BlankFunction,
-    NonPositiveId,
-}
-
-impl FunctionGeneration {
-    pub(crate) fn new(function: impl Into<String>, id: u64) -> Result<Self, GenerationError> {
-        let function = function.into();
-        if java_is_blank(&function) {
-            return Err(GenerationError::BlankFunction);
-        }
-        if id == 0 {
-            return Err(GenerationError::NonPositiveId);
-        }
-        Ok(Self { function, id })
-    }
-}
-
 static NEXT_GENERATION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Allocates the next process-wide identity, or `None` at `u64::MAX`.

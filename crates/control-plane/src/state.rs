@@ -8,27 +8,30 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdAdmission, ContainerdConfig, ReadyMembership,
-    StartupAttempt::{
-        Cleanup, DesiredEmpty, DesiredMulti, Invalid, Published, Replacing, Unowned, Unsupported,
-    },
-    classify_startup, cleanup_catalog_removal, from_settings as configure_containerd,
-    plan_startup_restore, prove_one_shot_membership, supports_ordinary_dispatch,
+    ContainerdAdmission, ContainerdConfig, ContainerdDriver, from_settings as configure_containerd,
 };
 #[cfg(test)]
 use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
 use crate::delivery_body_cache::{DeliveryBodyCache, DeliveryBodyKey};
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::deployment_result::ReplicaObserver;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-use crate::deployment_result::CONTAINERD_BACKEND_ID;
+use crate::deployment_result::{
+    CONTAINERD_BACKEND_ID, JournaledLifecycle, RecoveredJournal, RecoveryAction,
+};
 #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
+use crate::execution_runtime_api::FunctionGeneration;
 #[cfg(test)]
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
-#[cfg(any(test, feature = "forecasting"))]
+#[cfg(test)]
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(any(test, feature = "forecasting"))]
 use crate::forecasting::Forecasting;
-use crate::generation::FunctionGeneration;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
@@ -59,7 +62,7 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "autoscaler.rs"]
+#[path = "modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
@@ -164,6 +167,21 @@ struct AppStateInner {
         all(test, unix, feature = "forecasting", offload_profiles)
     ))]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
+}
+
+#[cfg(any(test, feature = "p2p-membership-preview"))]
+impl crate::core_api::FunctionCatalogView for AppState {
+    fn catalog_failed(&self) -> bool {
+        self.catalog_failed()
+    }
+
+    fn node_catalog_projection<T>(
+        &self,
+        limit: usize,
+        project: impl FnMut(&FunctionResponse) -> T,
+    ) -> Option<Vec<T>> {
+        self.with_registry(|registry| registry.node_catalog_projection(limit, project))
+    }
 }
 
 impl AppState {
@@ -373,7 +391,12 @@ impl AppState {
                     let mut entry = registry
                         .recovery_entry(&name)
                         .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_entry(provider, &mut entry).await {
+                    match crate::catalog_coordinator::reconcile_managed_entry(
+                        &crate::managed_deployment::ManagedBackend::Kubernetes(provider),
+                        &mut entry,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             registry
                                 .replace_entry(&name, entry, config.max_registry_bytes)
@@ -409,10 +432,12 @@ impl AppState {
                     let mut entry = registry
                         .recovery_entry(&name)
                         .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_container_entry(
-                        provider,
+                    match crate::catalog_coordinator::reconcile_managed_entry(
+                        &crate::managed_deployment::ManagedBackend::Docker(
+                            provider,
+                            container_callback.as_deref(),
+                        ),
                         &mut entry,
-                        container_callback.as_deref(),
                     )
                     .await
                     {
@@ -448,9 +473,11 @@ impl AppState {
         {
             reconcile_containerd_catalog(
                 &mut registry,
-                provider,
+                &ContainerdDriver {
+                    config: provider,
+                    admission: Some(admission),
+                },
                 storage,
-                admission,
                 catalog_limits,
                 config.max_registry_bytes,
             )
@@ -776,6 +803,14 @@ impl AppState {
     }
 
     #[cfg(any(test, feature = "forecasting"))]
+    pub(crate) fn forecast_oracle_routes(&self) -> Option<axum::Router<Self>> {
+        self.inner
+            .forecast
+            .as_ref()
+            .map(|forecast| forecast.oracle_routes())
+    }
+
+    #[cfg(all(test, feature = "forecasting", offload_profiles))]
     pub(crate) fn forecast_oracle(&self) -> Option<&Arc<OracleForecastStore>> {
         self.inner
             .forecast
@@ -1070,7 +1105,7 @@ impl AppState {
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
             let status = provider
-                .replica_status(name)
+                .observe_replicas(name)
                 .await
                 .map_err(|_| MutationError::Provider)?;
             return self.with_registry(|registry| {
@@ -1200,9 +1235,9 @@ impl AppState {
         };
         let (desired, one_shot) = current()?;
         let status = provider
-            .replica_status(&target.function, desired)
+            .observe_replicas((target.function.as_str(), desired))
             .await
-            .ok_or(MutationError::Provider)?;
+            .map_err(|_| MutationError::Provider)?;
         if one_shot && current()? != (desired, one_shot) {
             return Err(MutationError::Provider);
         }
@@ -1284,30 +1319,27 @@ impl AppState {
             crate::deployment_result::ImageInventoryError,
         >,
     )> {
+        use crate::deployment_result::ImageInventorySource;
+
         #[cfg(any(test, feature = "k8s-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_provider {
             return Some((
-                provider.backend_id(),
+                provider.inventory_backend(),
                 provider.node_image_inventory(timeout, limit).await,
             ));
         }
         #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
         if let Some(provider) = &self.inner.invocation.managed_container {
             return Some((
-                provider.backend_id(),
+                provider.inventory_backend(),
                 provider.node_image_inventory(timeout, limit).await,
             ));
         }
         None
     }
 
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) fn node_catalog_projection<T>(
-        &self,
-        limit: usize,
-        project: impl FnMut(&FunctionResponse) -> T,
-    ) -> Option<Vec<T>> {
-        self.with_registry(|registry| registry.node_catalog_projection(limit, project))
+    pub(crate) fn workload_metrics(&self) -> &impl crate::core_api::WorkloadMetricsSource {
+        self.inner.invocation.capacity().as_ref()
     }
 
     pub(crate) fn invocation(&self) -> &Arc<InvocationShared> {
@@ -2959,9 +2991,8 @@ mod governor_shutdown_review {
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 async fn reconcile_containerd_catalog(
     registry: &mut Registry,
-    provider: &ContainerdConfig,
+    provider: &impl JournaledLifecycle,
     storage: &Catalog,
-    admission: &Arc<ContainerdAdmission>,
     limits: CatalogLimits,
     max_registry_bytes: usize,
 ) -> Result<(), AppStateError> {
@@ -2977,28 +3008,27 @@ async fn reconcile_containerd_catalog(
         .collect();
     // Structural ownership validation runs across the whole catalog before any
     // daemon effect, including mismatched and malformed decoded records.
-    let classified = classify_startup(
-        provider,
-        entries
-            .iter()
-            .map(|(_, entry)| &entry.deployment_metadata.deployment_objects),
-        limits.max_bytes,
-    )
-    .map_err(|error| AppStateError::Catalog(error.to_string()))?;
+    let classified = provider
+        .recovery_actions(
+            entries
+                .iter()
+                .map(|(_, entry)| &entry.deployment_metadata.deployment_objects),
+            limits.max_bytes,
+        )
+        .map_err(AppStateError::Catalog)?;
 
     let mut changed = false;
     let mut pending_admissions = Vec::new();
     for ((name, entry), phase) in entries.into_iter().zip(classified) {
         let unavailable = match phase {
-            Unowned => "legacy containerd record has no owned attempt".to_owned(),
-            Invalid => "invalid containerd attempt or recovery location".to_owned(),
-            Cleanup => {
-                match cleanup_catalog_removal(
-                    provider,
-                    &entry.deployment_metadata.deployment_objects,
-                    limits.max_bytes,
-                )
-                .await
+            RecoveryAction::Unavailable(reason) => reason.to_owned(),
+            RecoveryAction::Cleanup => {
+                match provider
+                    .cleanup_saved_removal(
+                        &entry.deployment_metadata.deployment_objects,
+                        limits.max_bytes,
+                    )
+                    .await
                 {
                     Ok(resources) if resources.is_empty() => {
                         registry.detach(&name);
@@ -3009,15 +3039,14 @@ async fn reconcile_containerd_catalog(
                         assert!(registry.mark_removal_pending(&name, resources));
                         continue;
                     }
-                    Err(error) => error.to_string(),
+                    Err(reason) => reason,
                 }
             }
-            DesiredEmpty | DesiredMulti | Published | Replacing => {
+            RecoveryAction::Restore => {
                 match reconcile_containerd_desired(
                     registry,
                     provider,
                     storage,
-                    admission,
                     limits,
                     max_registry_bytes,
                     &name,
@@ -3025,18 +3054,15 @@ async fn reconcile_containerd_catalog(
                 )
                 .await?
                 {
-                    Ok((members, concurrency, dirty)) => {
-                        changed |= dirty;
-                        if members.endpoint().is_some() {
-                            pending_admissions.push((name, members, concurrency));
+                    Ok((restored, concurrency)) => {
+                        changed |= restored.changed;
+                        if restored.endpoint.is_some() {
+                            pending_admissions.push((name, restored.membership, concurrency));
                         }
                         continue;
                     }
                     Err(reason) => reason,
                 }
-            }
-            Unsupported => {
-                "containerd multi-attempt deployment is not supported by startup".to_owned()
             }
         };
         registry.mark_restore_failed(&name, unavailable);
@@ -3048,7 +3074,7 @@ async fn reconcile_containerd_catalog(
         save_containerd_entries(storage, registry, limits).await?;
     }
     for (name, members, configured_concurrency) in pending_admissions {
-        if !members.publish(Some(admission), &name, configured_concurrency, provider) {
+        if !provider.publish(members, &name, configured_concurrency) {
             registry.mark_restore_failed(
                 &name,
                 "containerd admission closed during recovery".to_owned(),
@@ -3059,34 +3085,32 @@ async fn reconcile_containerd_catalog(
 }
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-async fn reconcile_containerd_desired(
+async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     registry: &mut Registry,
-    provider: &ContainerdConfig,
+    provider: &P,
     storage: &Catalog,
-    admission: &ContainerdAdmission,
     limits: CatalogLimits,
     max_registry_bytes: usize,
     name: &str,
     mut entry: CatalogEntry,
-) -> Result<Result<(ReadyMembership, Option<i32>, bool), String>, AppStateError> {
+) -> Result<Result<(RecoveredJournal<P::Ready>, Option<i32>), String>, AppStateError> {
     let desired = entry.deployment_metadata.desired_replicas.unwrap_or(1);
     let Ok(desired) = u32::try_from(desired) else {
         return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
-    let one_shot = !supports_ordinary_dispatch(&entry.spec);
-    let restore = match plan_startup_restore(
-        provider,
-        &entry.spec,
-        &mut entry.deployment_metadata.deployment_objects,
-        desired,
-        limits.max_bytes,
-    )
-    .await
+    let (plan, must_save) = match provider
+        .prepare_recovery(
+            &entry.spec,
+            &mut entry.deployment_metadata.deployment_objects,
+            desired,
+            limits.max_bytes,
+        )
+        .await
     {
-        Ok(restore) => restore,
+        Ok(prepared) => prepared,
         Err(reason) => return Ok(Err(reason)),
     };
-    if restore.must_save_before_launch() {
+    if must_save {
         registry
             .replace_entry(name, entry.clone(), max_registry_bytes)
             .map_err(|error| AppStateError::Registry(error.to_string()))?;
@@ -3096,38 +3120,30 @@ async fn reconcile_containerd_desired(
         );
         save_containerd_entries(storage, registry, limits).await?;
     }
-    let (ready, changed) = match restore
-        .finish(
-            provider,
+    let mut restored = match provider
+        .finish_recovery(
+            plan,
             &entry.spec,
             &mut entry.deployment_metadata.deployment_objects,
             limits.max_bytes,
         )
         .await
     {
-        Ok(finished) => finished,
+        Ok(restored) => restored,
         Err(reason) => return Ok(Err(reason)),
     };
-    let members: ReadyMembership;
-    if one_shot && !ready.is_empty() {
-        match prove_one_shot_membership(ready, admission).await {
-            Ok(verified) => members = verified,
-            Err(error) => return Ok(Err(error.to_string())),
-        }
-    } else {
-        members = ready.into();
-    }
-    let endpoint = members.endpoint().map(str::to_owned);
-    let changed = changed
-        || entry.spec.endpoint_url != endpoint
-        || entry.deployment_metadata.effective_endpoint_url != endpoint;
-    entry.spec.endpoint_url = endpoint.clone();
-    entry.deployment_metadata.effective_endpoint_url = endpoint;
+    restored.changed |= entry.spec.endpoint_url != restored.endpoint
+        || entry.deployment_metadata.effective_endpoint_url != restored.endpoint;
+    entry.spec.endpoint_url.clone_from(&restored.endpoint);
+    entry
+        .deployment_metadata
+        .effective_endpoint_url
+        .clone_from(&restored.endpoint);
     let concurrency = entry.spec.concurrency;
     registry
         .replace_entry(name, entry, max_registry_bytes)
         .map_err(|error| AppStateError::Registry(error.to_string()))?;
-    Ok(Ok((members, concurrency, changed)))
+    Ok(Ok((restored, concurrency)))
 }
 
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]

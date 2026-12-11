@@ -1,8 +1,9 @@
 //! Fixed queue counters and bounded workload snapshots.
+
 use super::*;
+use crate::execution_runtime_api::{SchedulingTicket, TicketId};
 use crate::invocation::InvocationKind;
 use crate::pending_work::{PendingEntry, PendingWorkStore};
-use crate::scheduler::{SchedulingTicket, TicketId};
 use std::time::{Duration, Instant};
 
 fn make_ticket(execution_id: &str, function: &str) -> SchedulingTicket {

@@ -1,4 +1,5 @@
 use crate::config::MetricsProfile;
+use crate::core_api::WorkloadMetricsSource;
 use crate::state::AppState;
 use crate::timer::{
     BUCKET_LABELS, FINITE_BUCKETS, FunctionTimerSnapshot, TimerOutcome, TimerPath, TimerSnapshot,
@@ -153,7 +154,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         // Preserve the accepted export order and single capacity snapshot:
         // workload gauges then path counters, before scheduler_active/switch
         // and sync-module families.
-        let capacity = state.invocation().capacity().queue_metric_snapshot();
+        let capacity = state.workload_metrics().queue_metric_snapshot();
         workload_gauge_metrics(&state, &capacity, &mut output);
         #[cfg(feature = "concurrency-control")]
         controller_metrics(&state, &mut output);
@@ -169,7 +170,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         &mut output,
         state
             .runtime_config()
-            .map_or(crate::runtime_config::MetricsSnapshot::EMPTY, |admin| {
+            .map_or(crate::runtime_config_api::MetricsSnapshot::EMPTY, |admin| {
                 admin.metrics()
             }),
     );
@@ -203,7 +204,10 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 #[cfg(feature = "runtime-config")]
-fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::MetricsSnapshot) {
+fn runtime_config_metrics(
+    output: &mut String,
+    snapshot: crate::runtime_config_api::MetricsSnapshot,
+) {
     const REVISION: &str = "controlplane_runtime_config_revision";
     const UPDATES: &str = "controlplane_runtime_config_updates_total";
     const TIMER: &str = "controlplane_runtime_config_apply_duration_seconds";
@@ -221,7 +225,7 @@ fn runtime_config_metrics(output: &mut String, snapshot: crate::runtime_config::
             "Runtime configuration apply outcomes.",
             "counter",
         );
-        for (&namespace, counts) in crate::runtime_config::METRIC_NAMESPACES
+        for (&namespace, counts) in crate::runtime_config_api::METRIC_NAMESPACES
             .iter()
             .zip(snapshot.updates)
         {
@@ -315,7 +319,7 @@ fn offload_metrics(
     output: &mut String,
     counters: &BTreeMap<String, crate::capacity::ApplicationCounters>,
 ) {
-    use crate::capacity::OffloadTrigger;
+    use crate::offload_api::OffloadTrigger;
 
     let attempts = "nanofaas_offload_total";
     let failures = "nanofaas_offload_failure_total";
@@ -567,15 +571,15 @@ fn bucket_sample(output: &mut String, name: &str, labels: &[(&str, &str)], le: &
     writeln!(output, "le=\"{le}\"}} {value}").expect("writing to a String cannot fail");
 }
 
-type QueueCounterSelector = fn(crate::capacity::QueueCounters) -> [u64; 2];
+type QueueCounterSelector = fn(crate::core_api::QueueCounters) -> [u64; 2];
 
-type CapacitySnapshotMap = BTreeMap<String, crate::capacity::QueueFunctionSnapshot>;
+type CapacitySnapshotMap = BTreeMap<String, crate::core_api::QueueFunctionSnapshot>;
 
 /// The generic path counters exist in every build. Core emits zero async cells
 /// even though its async route is unavailable; no workload gauge is implied.
 #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
 fn path_counter_metrics(state: &AppState, output: &mut String) {
-    let capacity = state.invocation().capacity().queue_metric_snapshot();
+    let capacity = state.workload_metrics().queue_metric_snapshot();
     path_counter_metrics_from(&capacity, output);
 }
 
@@ -722,7 +726,7 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
     )
 ))]
 fn scaling_metrics(state: &AppState, output: &mut String) {
-    use crate::scaling_decision::ScalingDecision;
+    use crate::autoscaler_api::ScalingDecision;
 
     let decisions = state.invocation().capacity().scaling_decision_snapshot();
     if decisions.is_empty() {
@@ -784,7 +788,7 @@ fn controller_metrics(state: &AppState, output: &mut String) {
             output,
             "function_target_inflight_per_pod",
             &[("function", name)],
-            decision.target_in_flight_per_pod.max(0) as usize,
+            decision.gauge_value() as usize,
         );
     }
     labeled_header(
@@ -880,7 +884,7 @@ fn switch_metrics(output: &mut String, counts: [u64; 3]) {
 #[cfg(feature = "sync-queue")]
 fn sync_queue_metrics(state: &AppState, output: &mut String) {
     use crate::config::AdmissionProfile;
-    use crate::sync_queue::SyncQueueRejectReason;
+    use crate::sync_queue_api::SyncQueueRejectReason;
 
     let profile = state.config().admission_profile;
 
@@ -978,15 +982,15 @@ fn sync_queue_metrics(state: &AppState, output: &mut String) {
     }
 }
 
-fn fn_admitted(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_admitted(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.admitted
 }
 
-fn fn_refused(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_refused(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.refused
 }
 
-fn fn_replayed(counters: crate::capacity::QueueCounters) -> [u64; 2] {
+fn fn_replayed(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.replayed
 }
 

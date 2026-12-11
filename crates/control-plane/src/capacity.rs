@@ -25,17 +25,12 @@
 //! physical lease returns; a lifecycle install adopts and owns it instead.
 
 use std::collections::{BTreeMap, HashMap};
+
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+use crate::offload_api::OffloadTrigger;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(feature = "concurrency-control")]
-use crate::concurrency_control::{
-    AdaptiveState, ControllerDecision, ControllerState, Demand,
-    adaptive_effective_concurrency_core, adaptive_initial_target, latency_interval, slo_demand,
-    slo_record_grant, sojourn_limit, static_effective_concurrency_core,
-};
-use crate::config::MetricsProfile;
-use crate::generation::FunctionGeneration;
 #[cfg(all(
     feature = "autoscaler",
     any(
@@ -44,7 +39,12 @@ use crate::generation::FunctionGeneration;
         feature = "container-deployment-provider"
     )
 ))]
-use crate::scaling_decision::ScalingDecision;
+use crate::autoscaler_api::ScalingDecision;
+#[cfg(feature = "concurrency-control")]
+use crate::concurrency_control::api::{ControllerDecision, ControllerState, Demand};
+use crate::config::MetricsProfile;
+use crate::core_api::{QueueCounters, QueueFunctionSnapshot, WorkloadMetricsSource};
+use crate::execution_runtime_api::FunctionGeneration;
 use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
@@ -128,28 +128,6 @@ pub(crate) struct ApplicationCounters {
     pub(crate) offload: OffloadCounters,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OffloadTrigger {
-    #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-    Eager,
-    Depth,
-    #[cfg(any(
-        feature = "sync-queue",
-        offload_profiles,
-        feature = "ordinary-offload-preview"
-    ))]
-    EstWait,
-}
-
-#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-impl OffloadTrigger {
-    pub(crate) const ALL: [Self; 3] = [Self::Eager, Self::Depth, Self::EstWait];
-
-    pub(crate) fn label(self) -> &'static str {
-        ["eager", "depth", "est_wait"][self as usize]
-    }
-}
-
 #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct OffloadCounters {
@@ -207,17 +185,6 @@ pub(crate) enum ApplicationMetric {
     Timeout,
 }
 
-/// The fixed per-door admission observations. Each array is indexed by
-/// `InvocationKind`: index 0 is sync, index 1 is async. These six counters are
-/// present in every build; the core emits async path zeros even though its
-/// async route is unavailable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct QueueCounters {
-    pub(crate) admitted: [u64; 2],
-    pub(crate) refused: [u64; 2],
-    pub(crate) replayed: [u64; 2],
-}
-
 /// One Java-compatible admission/replay observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueMetric {
@@ -245,19 +212,6 @@ impl QueueMetric {
     }
 }
 
-/// Bounded observation of one current active capacity generation. Unowned
-/// entries are included so a gauge name already present in the engine's
-/// reservation map can be interpreted, but only lifecycle-owned entries emit
-/// counters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QueueFunctionSnapshot {
-    pub(crate) lifecycle_owned: bool,
-    pub(crate) in_flight: usize,
-    pub(crate) effective: i32,
-    pub(crate) can_dispatch: bool,
-    pub(crate) counters: QueueCounters,
-}
-
 /// Fixed sync-queue admission counters. They live in the same capacity entry
 /// as the generic queue counters, so removal and re-registration have one
 /// lifecycle authority and no second historical-name map.
@@ -274,7 +228,7 @@ pub(crate) struct SyncQueueCounters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyncQueueMetric {
     Admitted,
-    Rejected(crate::sync_queue::SyncQueueRejectReason),
+    Rejected(crate::sync_queue_api::SyncQueueRejectReason),
 }
 
 /// One registered function's sync metric cells. The snapshot only contains
@@ -659,6 +613,35 @@ pub(crate) struct CapacityRegistry {
 impl Default for CapacityRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl WorkloadMetricsSource for CapacityRegistry {
+    /// Bounded snapshot of current active capacity, including unowned entries
+    /// whose fields are needed to interpret a gauge name already present in the
+    /// engine's maintained reservation map. Counters are emitted only for
+    /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
+    fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
+        let entries = self.inner.entries();
+        entries
+            .iter()
+            .filter_map(|(function, entry)| {
+                let current = entry.current.as_ref()?;
+                if !current.phase.admits_new_work() {
+                    return None;
+                }
+                Some((
+                    function.clone(),
+                    QueueFunctionSnapshot {
+                        lifecycle_owned: entry.lifecycle_owned,
+                        in_flight: current.retained,
+                        effective: current.effective,
+                        can_dispatch: current.can_dispatch(),
+                        counters: current.queue_counters,
+                    },
+                ))
+            })
+            .collect()
     }
 }
 
@@ -1298,33 +1281,6 @@ impl CapacityRegistry {
             .collect()
     }
 
-    /// Bounded snapshot of current active capacity, including unowned entries
-    /// whose fields are needed to interpret a gauge name already present in the
-    /// engine's maintained reservation map. Counters are emitted only for
-    /// lifecycle-owned entries by the caller. No ticket enumeration occurs.
-    pub(crate) fn queue_metric_snapshot(&self) -> BTreeMap<String, QueueFunctionSnapshot> {
-        let entries = self.inner.entries();
-        entries
-            .iter()
-            .filter_map(|(function, entry)| {
-                let current = entry.current.as_ref()?;
-                if !current.phase.admits_new_work() {
-                    return None;
-                }
-                Some((
-                    function.clone(),
-                    QueueFunctionSnapshot {
-                        lifecycle_owned: entry.lifecycle_owned,
-                        in_flight: current.retained,
-                        effective: current.effective,
-                        can_dispatch: current.can_dispatch(),
-                        counters: current.queue_counters,
-                    },
-                ))
-            })
-            .collect()
-    }
-
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
@@ -1591,7 +1547,7 @@ impl CapacityRegistry {
                 configured,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Fixed,
-                    target_in_flight_per_pod: 0,
+                    limit: 0,
                 },
             )
         })
@@ -1609,18 +1565,9 @@ impl CapacityRegistry {
         ready_replicas: i32,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let effective = static_effective_concurrency_core(configured, control, ready_replicas);
-            let target = control
-                .and_then(|control| control.target_in_flight_per_pod)
-                .unwrap_or(0)
-                .max(0);
-            current.apply_controller_decision(
-                effective,
-                ControllerDecision {
-                    mode: ConcurrencyControlMode::StaticPerPod,
-                    target_in_flight_per_pod: target,
-                },
-            )
+            let (effective, decision) =
+                ControllerDecision::for_static(configured, control, ready_replicas);
+            current.apply_controller_decision(effective, decision)
         })
     }
 
@@ -1641,39 +1588,16 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let (effective, target) = {
-                let controller = current.controller_mut();
-                if controller.adaptive.is_none() {
-                    let initial = control
-                        .map(adaptive_initial_target)
-                        .unwrap_or(default_target);
-                    controller.adaptive = Some(AdaptiveState::new(initial));
-                }
-                let state = controller.adaptive.as_mut().expect("adaptive state exists");
-                let effective = adaptive_effective_concurrency_core(
-                    configured,
-                    control,
-                    ready_replicas,
-                    state,
-                    latency_count,
-                    latency_total_ms,
-                    now_epoch_ms,
-                );
-                // The coordinator's property fallback is read after computation
-                // created the state; the state target is therefore authoritative.
-                let target = controller
-                    .adaptive
-                    .as_ref()
-                    .map_or(default_target, |state| state.target_in_flight_per_pod);
-                (effective, target)
-            };
-            current.apply_controller_decision(
-                effective,
-                ControllerDecision {
-                    mode: ConcurrencyControlMode::AdaptivePerPod,
-                    target_in_flight_per_pod: target,
-                },
-            )
+            let (effective, decision) = current.controller_mut().adaptive(
+                configured,
+                control,
+                default_target,
+                ready_replicas,
+                latency_count,
+                latency_total_ms,
+                now_epoch_ms,
+            );
+            current.apply_controller_decision(effective, decision)
         })
     }
 
@@ -1694,20 +1618,13 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<Demand> {
         self.with_current_controller(function, id, |current| {
-            let controller = current.controller_mut();
-            let interval = latency_interval(
-                &mut controller.slo.intervals,
+            current.controller_mut().budget_demand(
+                configured,
+                control,
+                in_flight,
                 latency_count,
                 latency_total_ms,
                 now_epoch_ms,
-            );
-            slo_demand(
-                configured,
-                control,
-                interval.mean_latency_ms,
-                interval.throughput_rps,
-                in_flight,
-                &mut controller.slo,
             )
         })
     }
@@ -1722,15 +1639,12 @@ impl CapacityRegistry {
         granted: i32,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            {
-                let controller = current.controller_mut();
-                slo_record_grant(&mut controller.slo, granted);
-            }
+            current.controller_mut().record_grant(granted);
             current.apply_controller_decision(
                 granted,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Budgeted,
-                    target_in_flight_per_pod: granted,
+                    limit: granted,
                 },
             )
         })
@@ -1756,8 +1670,7 @@ impl CapacityRegistry {
         now_epoch_ms: i64,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
-            let controller = current.controller_mut();
-            let limit = sojourn_limit(
+            let limit = current.controller_mut().sojourn(
                 configured,
                 queue_size,
                 control,
@@ -1768,13 +1681,12 @@ impl CapacityRegistry {
                 service_total_ms,
                 queue_depth,
                 now_epoch_ms,
-                &mut controller.sojourn,
             );
             current.apply_controller_decision(
                 limit,
                 ControllerDecision {
                     mode: ConcurrencyControlMode::Sojourn,
-                    target_in_flight_per_pod: limit,
+                    limit,
                 },
             )
         })
@@ -2771,7 +2683,7 @@ mod application_metric_tests {
 #[cfg(all(test, feature = "sync-queue"))]
 mod sync_metrics_tests {
     use super::*;
-    use crate::sync_queue::SyncQueueRejectReason;
+    use crate::sync_queue_api::SyncQueueRejectReason;
 
     fn generation(function: &str, id: u64) -> FunctionGeneration {
         FunctionGeneration::new(function, id).expect("valid generation")
@@ -2968,7 +2880,7 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             2
         );
     }
@@ -2985,12 +2897,12 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
         assert_eq!(registry.controller_fixed("fn", first.id, 20), Some(false));
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             0
         );
         assert_eq!(
@@ -2998,7 +2910,7 @@ mod controller_state_tests {
             Some(false)
         );
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             4,
             "a fixed tick must not recreate the adaptive target at its initial value"
         );
@@ -3048,7 +2960,7 @@ mod controller_state_tests {
         );
         assert_eq!(registry.effective_concurrency("fn"), 5);
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
 
@@ -3061,7 +2973,7 @@ mod controller_state_tests {
         );
         assert_eq!(registry.effective_concurrency("fn"), 4);
         assert_eq!(
-            registry.controller_decision_snapshot()["fn"].target_in_flight_per_pod,
+            registry.controller_decision_snapshot()["fn"].gauge_value(),
             5
         );
     }

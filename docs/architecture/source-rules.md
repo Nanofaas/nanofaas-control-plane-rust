@@ -1,4 +1,4 @@
-# Source-boundary rules (version 17)
+# Source-boundary rules (version 22)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -13,9 +13,50 @@ Version 16 allows invocation to privately import the same lifecycle facade for
 ordinary multi-replica admission. Codec and replica imports and facade
 re-exports remain forbidden.
 Version 17 checks the P2P TCP transport boundary.
+Version 19 grants the catalog coordinator and startup state private access to
+`deployment_provider/managed.rs`. This provider adapter may privately call
+`kubernetes_provider` and `docker_lifecycle`. It inherits the ban on imports
+from the application or catalog storage, which the nested module fixture exercises. These edges
+serve the current concrete composition and can be removed when composition
+installs providers through their contract without calling the adapter.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
+
+The containerd recovery planner is private to the deployment provider family.
+The startup composition in `state.rs` uses the journaled provider API to
+preflight and recover attempts, and owns the durable catalog saves. The
+nested fixture rejects direct access from `state.rs` to the native planner.
+Shared provider utilities live under `deployment_provider/shared/`. The
+local provider rule still restricts the Docker and containerd use of process,
+readiness, port and one-shot helpers.
+
+Version 20 registers the moved forecasting, forecasting-WASM, concurrency,
+P2P and offload implementations under their existing owners. Forecasting's
+read contract can use the execution-runtime generation identity. The two
+cross-module clients in offload use the forecast read and P2P application route
+contracts. `existing_module_wiring` names the remaining composition and
+adapter edges by file. `existing_module_reexport` preserves the existing
+intra-owner facades and the public `config::ForecastProvider` path. Move a
+caller to an API before removing its wiring exception. The fixture accepts
+an offload import of the P2P route contract and rejects an import of the
+membership implementation from the same file.
+
+Version 21 makes capacity use the concurrency-control API for state and
+calculations. The numeric implementation and governor stay private to their
+owner, with the existing governor startup connection. The HTTP router uses
+`InboundHop` and the ordinary offload target contract. Its direct import of
+the offload HTTP implementation is forbidden. Forecasting supplies the
+Oracle router from its own store and exposes the validated selection value to
+runtime configuration. Fixtures reject direct imports of the concurrency
+formulas by capacity and of the offload HTTP implementation by the router.
+
+Version 22 uses the provider replica observation contract for Kubernetes,
+Docker and containerd. The catalog checks generation and commit state before
+accepting a containerd observation, and the provider rechecks the exact
+tracked membership. The server composes P2P and offload. Offload uses the
+P2P application transport and endpoint views from `p2p_api`. The nested
+fixture forbids offload from importing the membership runtime directly.
 
 ## Scope
 
@@ -24,24 +65,26 @@ The checker evaluates source-visible dependency syntax extracted by
 paths, and visible macro/attribute paths. It does **not** build a type graph, a
 call graph, or evaluate runtime reachability.
 
-Only flat files in the control-plane source tree (`crates/control-plane/src/*.rs`)
-participate in the rules. Test targets are included in extraction so parser and
-resolution diagnostics are visible, but sources under `tests/` do not
-participate in any rule. A nested Rust file under `crates/control-plane/src/`
-is a fatal unsupported-layout condition: the flat selectors would otherwise
-silently ignore it, so relocation must add explicit component ownership first.
+The checker covers flat production files and nested files under registered
+owners in `crates/control-plane/src/modules/`. Test targets still contribute
+extraction diagnostics. A nested production source outside a registered
+directory is fatal. `src/core/api.rs` is the kernel extension contract.
+The 12 module owners include the mandatory execution runtime and the
+deployment provider family. The async queue and WASM forecasting owners
+reserve API paths for future contracts.
 
 ## Rule table
 
 | Rule | Source | Forbidden internal target |
 | --- | --- | --- |
+| `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue, offload and forecasting APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
 | `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
-| `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
+| `kubernetes-to-application` | `src/kubernetes_*.rs`, the Kubernetes owner and `deployment_provider/managed.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
 | `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Its lifecycle facade may privately use the shared one-shot slot, port and readiness primitives. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The application `state`, serialized `catalog_coordinator` and dispatch `invocation` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
-| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity can call the formulas and cannot reference `concurrency_governor`. |
-| `numeric-leaf-boundary` | `src/{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::holt`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
+| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity uses the controller state and methods from the API. It cannot reference the formula implementation or `concurrency_governor`. |
+| `numeric-leaf-boundary` | `src/{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::api`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
 | `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
 | `auction-inbox-boundary` | `src/offload_round_inbox.rs` | All other flat internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
 | `p2p-transport-boundary` | `src/p2p_transport.rs` | All other flat internal modules except `p2p_frame`. Inline `cfg(test)` references count. |

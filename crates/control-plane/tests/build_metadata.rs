@@ -38,6 +38,9 @@ async fn metadata_endpoint_has_the_java_field_shape_and_nullable_values() {
         "unexpected Content-Type: {content_type}"
     );
     let metadata = response.json();
+    let view: &nanofaas_control_plane::build_metadata::api::BuildMetadata =
+        nanofaas_control_plane::build_metadata::metadata();
+    assert_eq!(metadata, serde_json::to_value(view).unwrap());
 
     assert_eq!(
         object_keys(&metadata),
