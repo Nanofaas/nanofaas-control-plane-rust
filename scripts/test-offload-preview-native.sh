@@ -52,7 +52,7 @@ cleanup() {
 trap cleanup EXIT
 
 control=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]["id"])' "$package/package-report.json")
-function=$(python3 - "$workload" <<'PY'
+function_ids=$(python3 - "$workload" <<'PYTHON'
 import hashlib
 import json
 import sys
@@ -61,11 +61,34 @@ import tarfile
 with tarfile.open(sys.argv[1]) as archive:
     manifest, = json.load(archive.extractfile("manifest.json"))
     with archive.extractfile(manifest["Config"]) as config:
-        print("sha256:" + hashlib.file_digest(config, "sha256").hexdigest())
-PY
+        config_id = "sha256:" + hashlib.file_digest(config, "sha256").hexdigest()
+    print(config_id)
+
+    # Docker's containerd image store can identify the image by its OCI
+    # manifest digest. Accept only manifests describing this same config.
+    if "index.json" in archive.getnames():
+        index = json.load(archive.extractfile("index.json"))
+        for descriptor in index["manifests"]:
+            if descriptor["mediaType"] != "application/vnd.oci.image.manifest.v1+json":
+                continue
+            digest = descriptor["digest"]
+            with archive.extractfile("blobs/" + digest.replace(":", "/")) as data:
+                if json.load(data)["config"]["digest"] == config_id:
+                    print(digest)
+PYTHON
 )
 runtime load -i "$package/nanofaas-control-plane-image.tar"
 runtime load -i "$workload"
+function=
+for candidate in $function_ids; do
+    if function=$(runtime image inspect --format '{{.Id}}' "$candidate" 2>/dev/null); then
+        break
+    fi
+done
+if [ -z "$function" ]; then
+    printf '%s\n' 'error: loaded one-shot workload image ID was not found' >&2
+    exit 1
+fi
 runtime network create "$network" >/dev/null
 network_owned=true
 start() {
