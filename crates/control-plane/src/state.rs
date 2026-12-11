@@ -388,7 +388,12 @@ impl AppState {
                     let mut entry = registry
                         .recovery_entry(&name)
                         .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_entry(provider, &mut entry).await {
+                    match crate::catalog_coordinator::reconcile_managed_entry(
+                        &crate::managed_deployment::ManagedBackend::Kubernetes(provider),
+                        &mut entry,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             registry
                                 .replace_entry(&name, entry, config.max_registry_bytes)
@@ -424,10 +429,12 @@ impl AppState {
                     let mut entry = registry
                         .recovery_entry(&name)
                         .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_container_entry(
-                        provider,
+                    match crate::catalog_coordinator::reconcile_managed_entry(
+                        &crate::managed_deployment::ManagedBackend::Docker(
+                            provider,
+                            container_callback.as_deref(),
+                        ),
                         &mut entry,
-                        container_callback.as_deref(),
                     )
                     .await
                     {

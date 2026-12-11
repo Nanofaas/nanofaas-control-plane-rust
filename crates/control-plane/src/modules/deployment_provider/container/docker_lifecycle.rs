@@ -102,6 +102,33 @@ impl crate::deployment_result::ImageInventorySource for DockerLifecycle {
     }
 }
 
+impl crate::deployment_result::ReplicaAdmission for DockerLifecycle {
+    type Lease = DockerLease;
+
+    fn try_acquire_replica(
+        &self,
+        attempt: crate::deployment_result::ReplicaAttempt<'_>,
+    ) -> Option<Self::Lease> {
+        self.acquire(attempt.function, attempt.execution_id, attempt.attempt)
+    }
+}
+
+impl crate::deployment_result::ReplicaReleaseWait for DockerLifecycle {
+    async fn wait_for_releasing_replica(
+        &self,
+        attempt: crate::deployment_result::ReplicaAttempt<'_>,
+        deadline: tokio::time::Instant,
+    ) -> Option<Self::Lease> {
+        self.acquire_releasing_one_shot(
+            attempt.function,
+            attempt.execution_id,
+            attempt.attempt,
+            deadline,
+        )
+        .await
+    }
+}
+
 impl DockerLifecycle {
     pub(crate) fn new(
         runtime: impl Into<DockerRuntime>,

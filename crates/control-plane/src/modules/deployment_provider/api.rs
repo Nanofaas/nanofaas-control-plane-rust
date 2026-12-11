@@ -222,3 +222,212 @@ pub(crate) enum ProvisionFailure {
     ImagePull,
     Provider(Option<Vec<String>>),
 }
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+pub(crate) struct DeploymentTarget<'a> {
+    pub(crate) spec: &'a nanofaas_protocol::FunctionSpec,
+    pub(crate) desired_replicas: i32,
+    pub(crate) objects: &'a BTreeMap<String, String>,
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+pub(crate) enum RegistrationFailure {
+    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    Unsupported(&'static str),
+    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    Image(ImageValidationError),
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+pub(crate) struct LifecycleOperationFailed;
+
+/// Lifecycle with compensating cleanup. The caller still owns serialization,
+/// durable catalog writes, and publication of the active generation.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+pub(crate) trait ManagedLifecycle {
+    fn backend_id(&self) -> &str;
+
+    fn validate_registration(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+    ) -> impl std::future::Future<Output = Result<(), RegistrationFailure>> + Send;
+
+    fn set_replicas(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        replicas: i32,
+    ) -> impl std::future::Future<Output = Result<(), LifecycleOperationFailed>> + Send;
+
+    fn update_spec(
+        &self,
+        target: DeploymentTarget<'_>,
+        rollout: bool,
+    ) -> impl std::future::Future<Output = Result<(), LifecycleOperationFailed>> + Send;
+
+    fn recovery_result(&self, spec: &nanofaas_protocol::FunctionSpec) -> ProvisionResult;
+
+    fn provision(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        desired_replicas: i32,
+    ) -> impl std::future::Future<Output = Result<ProvisionResult, ProvisionFailure>> + Send;
+
+    fn validate_deprovision_target(&self, target: DeploymentTarget<'_>) -> Result<(), String>;
+
+    fn deprovision(
+        &self,
+        target: DeploymentTarget<'_>,
+    ) -> impl std::future::Future<Output = Result<(), Option<Vec<String>>>> + Send;
+
+    fn reconcile(
+        &self,
+        target: DeploymentTarget<'_>,
+    ) -> impl std::future::Future<Output = Result<ProvisionResult, String>> + Send;
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct ReplicaAttempt<'a> {
+    pub(crate) function: &'a str,
+    pub(crate) execution_id: &'a str,
+    pub(crate) attempt: i32,
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+pub(crate) trait ReplicaAdmission {
+    type Lease: DispatchReplica;
+
+    fn try_acquire_replica(&self, attempt: ReplicaAttempt<'_>) -> Option<Self::Lease>;
+}
+
+#[cfg(any(
+    all(test, unix),
+    feature = "container-deployment-provider",
+    all(feature = "containerd-backend", target_os = "linux")
+))]
+pub(crate) trait ReplicaReleaseWait: ReplicaAdmission {
+    fn wait_for_releasing_replica(
+        &self,
+        attempt: ReplicaAttempt<'_>,
+        deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = Option<Self::Lease>> + Send;
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) enum JournalPreparationFailure {
+    ImagePull(String),
+    Catalog(String),
+    Provider,
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) struct PreparedJournal<P> {
+    pub(crate) deployment: P,
+    pub(crate) pending: BTreeMap<String, String>,
+    pub(crate) published: BTreeMap<String, String>,
+}
+
+/// A provider whose exact attempt identities must be saved before launch.
+/// The coordinator saves the pending journal before launch and the published
+/// journal before making the ready membership available to dispatch.
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) trait JournaledLifecycle {
+    type Prepared: Send + Sync;
+    type Ready: Send;
+
+    fn prepare(
+        &self,
+        image: &str,
+        desired: std::num::NonZeroU32,
+        max_bytes: usize,
+    ) -> impl std::future::Future<
+        Output = Result<PreparedJournal<Self::Prepared>, JournalPreparationFailure>,
+    > + Send;
+
+    fn launch(
+        &self,
+        deployment: &Self::Prepared,
+        spec: &nanofaas_protocol::FunctionSpec,
+    ) -> impl std::future::Future<Output = Result<(Self::Ready, String), LifecycleOperationFailed>> + Send;
+
+    fn publish(&self, membership: Self::Ready, name: &str, concurrency: i32) -> bool;
+
+    fn prepare_removal(
+        &self,
+        function: &str,
+        spec: &nanofaas_protocol::FunctionSpec,
+        existing: &[BTreeMap<String, String>],
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
+
+    fn stop_admission(
+        &self,
+        function: &str,
+        deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = ()> + Send;
+
+    fn cleanup_saved_removal(
+        &self,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, LifecycleOperationFailed>> + Send;
+
+    fn scale<F, E>(
+        &self,
+        request: JournaledScale<'_>,
+        persist: impl FnMut(BTreeMap<String, String>, Option<String>) -> F + Send,
+    ) -> impl std::future::Future<Output = Result<(), JournaledScaleFailure<E>>> + Send
+    where
+        F: std::future::Future<Output = Result<(), E>> + Send,
+        E: Send;
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) struct JournaledScale<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) spec: &'a nanofaas_protocol::FunctionSpec,
+    pub(crate) desired: u32,
+    pub(crate) concurrency: i32,
+    pub(crate) durable_objects: BTreeMap<String, String>,
+    pub(crate) current_endpoint: Option<String>,
+    pub(crate) saved_desired: Option<u32>,
+    pub(crate) ownership_objects: &'a [BTreeMap<String, String>],
+    pub(crate) max_bytes: usize,
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) enum JournaledScaleFailure<E> {
+    Persistence(E),
+    Catalog(String),
+    Unavailable(String),
+    Provider,
+    Closed,
+}

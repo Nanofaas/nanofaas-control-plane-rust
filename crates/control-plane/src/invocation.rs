@@ -4403,8 +4403,11 @@ async fn dispatch(
             #[cfg(any(test, feature = "k8s-deployment-provider"))]
             if let Some(provider) = &shared.managed_provider {
                 let generation = _generation;
+                use crate::deployment_result::ReplicaAdmission;
+
+                let attempt = replica_attempt(generation, &context);
                 let replica = match reserve_managed(shared, generation, || {
-                    provider.acquire(&generation.function)
+                    provider.try_acquire_replica(attempt)
                 })
                 .await
                 {
@@ -4427,21 +4430,7 @@ async fn dispatch(
                     shared,
                     generation,
                     &context,
-                    || {
-                        provider.acquire(
-                            &generation.function,
-                            &context.execution_id,
-                            context.attempt,
-                        )
-                    },
-                    |deadline| {
-                        provider.acquire_releasing_one_shot(
-                            &generation.function,
-                            &context.execution_id,
-                            context.attempt,
-                            deadline,
-                        )
-                    },
+                    provider.as_ref(),
                 )
                 .await
                 {
@@ -4533,21 +4522,7 @@ async fn dispatch(
                     shared,
                     generation,
                     &context,
-                    || {
-                        admission.acquire(
-                            &generation.function,
-                            &context.execution_id,
-                            context.attempt,
-                        )
-                    },
-                    |deadline| {
-                        admission.acquire_releasing_one_shot(
-                            &generation.function,
-                            &context.execution_id,
-                            context.attempt,
-                            deadline,
-                        )
-                    },
+                    admission.as_ref(),
                 )
                 .await
                 {
@@ -4805,14 +4780,14 @@ pub(crate) async fn confirm_managed_wake_up(
     feature = "container-deployment-provider",
     all(feature = "containerd-backend", target_os = "linux")
 ))]
-async fn reserve_managed_with_release_wait<T, F: std::future::Future<Output = Option<T>>>(
+async fn reserve_managed_with_release_wait<P: crate::deployment_result::ReplicaReleaseWait>(
     shared: &InvocationShared,
     generation: &FunctionGeneration,
     context: &AttemptContext,
-    acquire: impl FnMut() -> Option<T>,
-    wait_for_release: impl FnOnce(tokio::time::Instant) -> F,
-) -> Result<(T, Option<tokio::time::Instant>), ManagedReplicaError> {
-    match reserve_managed(shared, generation, acquire).await {
+    provider: &P,
+) -> Result<(P::Lease, Option<tokio::time::Instant>), ManagedReplicaError> {
+    let attempt = replica_attempt(generation, context);
+    match reserve_managed(shared, generation, || provider.try_acquire_replica(attempt)).await {
         Ok(lease) => Ok((lease, None)),
         Err(ManagedReplicaError::Saturated)
             if shared
@@ -4829,7 +4804,8 @@ async fn reserve_managed_with_release_wait<T, F: std::future::Future<Output = Op
                 .map_or(dispatch_end, |end| {
                     dispatch_end.min(tokio::time::Instant::from_std(end))
                 });
-            let lease = wait_for_release(deadline)
+            let lease = provider
+                .wait_for_releasing_replica(attempt, deadline)
                 .await
                 .ok_or(ManagedReplicaError::Saturated)?;
             Ok((lease, Some(deadline)))
@@ -4863,6 +4839,23 @@ async fn dispatch_managed_http(
         }
     })
     .await
+}
+
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+fn replica_attempt<'a>(
+    generation: &'a FunctionGeneration,
+    context: &'a AttemptContext,
+) -> crate::deployment_result::ReplicaAttempt<'a> {
+    crate::deployment_result::ReplicaAttempt {
+        function: &generation.function,
+        execution_id: &context.execution_id,
+        attempt: context.attempt,
+    }
 }
 
 async fn dispatch_http(

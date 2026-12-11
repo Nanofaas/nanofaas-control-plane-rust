@@ -334,6 +334,17 @@ impl crate::deployment_result::ImageInventorySource for KubernetesProvider {
     }
 }
 
+impl crate::deployment_result::ReplicaAdmission for KubernetesProvider {
+    type Lease = ManagedReplicaLease;
+
+    fn try_acquire_replica(
+        &self,
+        attempt: crate::deployment_result::ReplicaAttempt<'_>,
+    ) -> Option<Self::Lease> {
+        self.acquire(attempt.function)
+    }
+}
+
 impl KubernetesProvider {
     /// Builds the provider from the documented product environment inputs.
     /// The configured namespace/callback URL come from the validated startup

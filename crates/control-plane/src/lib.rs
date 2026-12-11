@@ -69,6 +69,13 @@ pub mod invocation;
 mod invocation_input;
 mod java_text;
 mod log_event;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[path = "modules/deployment_provider/managed.rs"]
+mod managed_deployment;
 pub mod management;
 pub mod openapi;
 pub(crate) mod rate;

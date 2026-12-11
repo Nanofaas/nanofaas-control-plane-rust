@@ -233,6 +233,10 @@ fn belongs_to_provider(path: &str, backend: &str) -> bool {
         .is_some_and(|(directory, _)| directory == backend)
 }
 
+fn is_managed_facade(path: &str) -> bool {
+    control_plane_source(path) == Some("modules/deployment_provider/managed.rs")
+}
+
 fn is_kubernetes_impl(path: &str) -> bool {
     belongs_to_provider(path, "k8s")
         || (is_production_module(path) && file_stem(path).starts_with("kubernetes_"))
@@ -298,6 +302,7 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
             (Some("api.rs"), Some("modules/build_metadata/mod.rs" | "modules/runtime_config/runtime_config.rs"))
+            | (Some("catalog_coordinator.rs" | "state.rs"), Some("modules/deployment_provider/managed.rs"))
             | (Some("state.rs"), Some("modules/autoscaler/autoscaler.rs"))
             | (Some("state.rs" | "management.rs"), Some("modules/runtime_config/runtime_config.rs"))
                 | (
@@ -321,7 +326,7 @@ fn is_named_application_module(path: &str, names: &[&str]) -> bool {
 fn source_matches(rule: RuleId, path: &str) -> bool {
     match rule {
         RuleId::RuntimeToKubernetes => is_production_module(path) && !is_kubernetes_impl(path),
-        RuleId::KubernetesToApplication => is_kubernetes_impl(path),
+        RuleId::KubernetesToApplication => is_kubernetes_impl(path) || is_managed_facade(path),
         RuleId::CatalogToOrchestration => {
             is_production_module(path) && file_stem(path) == "catalog"
         }
@@ -422,6 +427,12 @@ fn kind_allowed(rule: RuleId, source: &str, kind: ImportKind) -> bool {
 /// reference a concrete provider facade. Application state and the serialized
 /// coordinator reach containerd through private imports of its facade.
 fn managed_provider_edge_allowed(source: &str, target: &str, kind: ImportKind) -> bool {
+    if is_managed_facade(source) {
+        return matches!(
+            file_stem(target),
+            "kubernetes_provider" | "docker_lifecycle"
+        ) && matches!(kind, ImportKind::Use | ImportKind::PathReference);
+    }
     matches!(
         (file_stem(source), file_stem(target), kind),
         (
@@ -461,6 +472,9 @@ fn is_containerd_impl(path: &str) -> bool {
 }
 
 fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -> bool {
+    if is_managed_facade(source) && file_stem(target) == "catalog" {
+        return true;
+    }
     let leaf_dependency = match file_stem(source) {
         "containerd_cni_attachment" => Some("atomic_file"),
         "containerd_recovery" => Some("deployment_result"),

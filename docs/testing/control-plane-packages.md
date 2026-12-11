@@ -113,14 +113,22 @@ La suite build-metadata e i 19 test OpenAPI mirati sono passati con
   con le fixture del repository. L'inventario Java mantiene le sue 2.676 coppie
   sorgente/metodo e le revisioni storiche da cui derivano.
 
+- L'estrazione del lifecycle ha passato su Linux ARM64 42 test mirati per
+  Kubernetes, 1.704 test per il profilo Docker (16 ignorati) e 59 test per
+  containerd (2 integrazioni ignorate). Il profilo core compila con
+  `--no-default-features`. Le suite dei provider usano fixture locali.
+
 ### Lavoro residuo
 
-La famiglia deployment ha un contratto comune per risultati, lease e
-inventario. Il catalogo conserva percorsi distinti per la mutazione persistente
-di containerd e per Kubernetes/Docker. Le eccezioni ai confini nominano i
-chiamanti dei facade ancora coinvolti. Completare il passaggio per
-provisioning, scala, rimozione e ammissione mantenendo la pubblicazione
-dello stato dopo la persistenza e l'ownership delle lease.
+Il coordinatore usa il contratto condiviso per registrazione, aggiornamento,
+scala, rimozione e ripristino di Kubernetes e Docker. L'invocazione usa la
+stessa API di prenotazione delle repliche per tutti e tre i provider.
+Containerd ha un contratto che preserva le scritture intermedie di intenti
+e tentativi. Le operazioni native di avvio, scala e rimozione appartengono al
+provider. Il catalogo serializza le mutazioni e salva ogni checkpoint prima
+che il provider pubblichi le repliche o ritiri gli oggetti corrispondenti.
+La composizione e la riconciliazione specifica di containerd usano ancora
+accessi espliciti alle implementazioni, delimitati dal controllo sorgente.
 
 Completare la migrazione delle implementazioni rimaste piatte, il confronto
 dei pacchetti e le nuove misure di footprint e drain. Per le prove warm,

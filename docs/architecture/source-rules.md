@@ -1,4 +1,4 @@
-# Source-boundary rules (version 18)
+# Source-boundary rules (version 19)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -13,6 +13,12 @@ Version 16 allows invocation to privately import the same lifecycle facade for
 ordinary multi-replica admission. Codec and replica imports and facade
 re-exports remain forbidden.
 Version 17 checks the P2P TCP transport boundary.
+Version 19 grants the catalog coordinator and startup state private access to
+`deployment_provider/managed.rs`. This provider adapter may privately call
+`kubernetes_provider` and `docker_lifecycle`. It inherits the ban on imports
+from the application or catalog storage, which the nested module fixture exercises. These edges
+serve the current concrete composition and can be removed when composition
+installs providers through their contract without calling the adapter.
 This document owns the source-rule contract. The executable tool is
 `tools/architecture`. The broader architecture contract is in
 `docs/architecture/README.md`.
@@ -38,7 +44,7 @@ reserve API paths for future contracts.
 | --- | --- | --- |
 | `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue and offload APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
 | `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
-| `kubernetes-to-application` | `src/kubernetes_*.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
+| `kubernetes-to-application` | `src/kubernetes_*.rs`, the Kubernetes owner and `deployment_provider/managed.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
 | `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
 | `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
 | `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Its lifecycle facade may privately use the shared one-shot slot, port and readiness primitives. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The application `state`, serialized `catalog_coordinator` and dispatch `invocation` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |

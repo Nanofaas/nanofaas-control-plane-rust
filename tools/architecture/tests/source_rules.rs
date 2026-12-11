@@ -428,10 +428,37 @@ fn nested_provider_is_identified_by_ownership_even_with_a_short_file_name() {
     let evaluation = evaluate_fixture("module_contracts", &[rule]);
     assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
     let violations = &report(&evaluation, rule).violations;
-    assert_eq!(violations.len(), 1);
+    let edges: std::collections::BTreeSet<_> = violations
+        .iter()
+        .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+        .collect();
     assert_eq!(
-        violations[0].source,
-        "src/modules/deployment_provider/k8s/client.rs"
+        edges,
+        [
+            (
+                "src/modules/deployment_provider/k8s/client.rs",
+                "src/state.rs"
+            ),
+            ("src/modules/deployment_provider/managed.rs", "src/state.rs"),
+        ]
+        .into_iter()
+        .collect()
     );
-    assert_eq!(violations[0].target, "src/state.rs");
+    assert_eq!(violations.len(), 2);
+}
+
+#[test]
+fn managed_provider_adapter_cannot_reach_catalog_storage() {
+    let rule = RuleId::LocalProviderBoundary;
+    let evaluation = evaluate_fixture("module_contracts", &[rule]);
+    assert!(evaluation.fatal.is_empty(), "{:?}", evaluation.fatal);
+    let violations = &report(&evaluation, rule).violations;
+    assert!(
+        violations.iter().any(|edge| {
+            edge.source == "src/modules/deployment_provider/managed.rs"
+                && edge.target == "src/catalog.rs"
+                && edge.kind == ImportKind::Use
+        }),
+        "{violations:?}"
+    );
 }

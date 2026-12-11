@@ -353,6 +353,129 @@ fn new_attempt(location: &RecoveryLocation, parent_chain_id: String) -> AttemptR
     )
 }
 
+#[path = "containerd_scale.rs"]
+mod scale;
+
+pub(crate) struct ContainerdDriver<'a> {
+    pub(crate) config: &'a ContainerdConfig,
+    pub(crate) admission: Option<&'a Arc<ContainerdAdmission>>,
+}
+
+impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
+    type Prepared = PreparedDeployment;
+    type Ready = ReadyMembership;
+
+    async fn prepare(
+        &self,
+        image: &str,
+        desired: std::num::NonZeroU32,
+        max_bytes: usize,
+    ) -> Result<
+        crate::deployment_result::PreparedJournal<Self::Prepared>,
+        crate::deployment_result::JournalPreparationFailure,
+    > {
+        use crate::deployment_result::{JournalPreparationFailure, PreparedJournal};
+
+        let deployment = prepare_many(self.config, image, desired.get(), max_bytes)
+            .await
+            .map_err(|error| {
+                if error.is_image_pull_failure() {
+                    JournalPreparationFailure::ImagePull(error.to_string())
+                } else if error.is_catalog_size_limit() {
+                    JournalPreparationFailure::Catalog(error.to_string())
+                } else {
+                    JournalPreparationFailure::Provider
+                }
+            })?;
+        let mut pending = BTreeMap::new();
+        deployment
+            .store_pending(&mut pending, max_bytes)
+            .map_err(|error| JournalPreparationFailure::Catalog(error.to_string()))?;
+        let published = deployment
+            .published_objects(max_bytes)
+            .map_err(|error| JournalPreparationFailure::Catalog(error.to_string()))?;
+        Ok(PreparedJournal {
+            deployment,
+            pending,
+            published,
+        })
+    }
+
+    async fn launch(
+        &self,
+        deployment: &Self::Prepared,
+        spec: &FunctionSpec,
+    ) -> Result<(Self::Ready, String), crate::deployment_result::LifecycleOperationFailed> {
+        let membership = deployment
+            .launch_for_registration(self.config, spec, self.admission)
+            .await
+            .map_err(|_| crate::deployment_result::LifecycleOperationFailed)?;
+        let endpoint = membership
+            .endpoint()
+            .expect("positive desired count")
+            .to_owned();
+        Ok((membership, endpoint))
+    }
+
+    fn publish(&self, membership: Self::Ready, name: &str, concurrency: i32) -> bool {
+        membership.publish(self.admission, name, Some(concurrency), self.config)
+    }
+
+    async fn prepare_removal(
+        &self,
+        function: &str,
+        spec: &FunctionSpec,
+        existing: &[BTreeMap<String, String>],
+        objects: &mut BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<Vec<String>, String> {
+        classify_startup(self.config, existing.iter(), max_bytes)
+            .map_err(|error| error.to_string())?;
+        if !supports_ordinary_dispatch(spec) {
+            drain_one_shot_before_removal(
+                self.config,
+                objects,
+                max_bytes,
+                function,
+                self.admission.map(Arc::as_ref),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        prepare_catalog_cleanup(self.config, objects, max_bytes).map_err(|error| error.to_string())
+    }
+
+    async fn stop_admission(&self, function: &str, deadline: tokio::time::Instant) {
+        if let Some(admission) = self.admission
+            && let Some(drain) = admission.close_and_take(function)
+        {
+            drain.wait(deadline).await;
+        }
+    }
+
+    async fn cleanup_saved_removal(
+        &self,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<Vec<String>, crate::deployment_result::LifecycleOperationFailed> {
+        cleanup_catalog_removal(self.config, objects, max_bytes)
+            .await
+            .map_err(|_| crate::deployment_result::LifecycleOperationFailed)
+    }
+
+    async fn scale<F, E>(
+        &self,
+        request: crate::deployment_result::JournaledScale<'_>,
+        persist: impl FnMut(BTreeMap<String, String>, Option<String>) -> F + Send,
+    ) -> Result<(), crate::deployment_result::JournaledScaleFailure<E>>
+    where
+        F: std::future::Future<Output = Result<(), E>> + Send,
+        E: Send,
+    {
+        scale::run(self, request, persist).await
+    }
+}
+
 /// Shared image metadata and the exact indexed attempts for one desired
 /// deployment. `prepare_many` resolves and unpacks the image once, then builds
 /// attempts one at a time so an untrusted desired count is bounded by the
@@ -1231,6 +1354,33 @@ impl FunctionMembership {
             pool: Arc::new(ManagedReplicaPool::new()),
             endpoints: BTreeMap::new(),
         })
+    }
+}
+
+impl crate::deployment_result::ReplicaAdmission for ContainerdAdmission {
+    type Lease = ContainerdLease;
+
+    fn try_acquire_replica(
+        &self,
+        attempt: crate::deployment_result::ReplicaAttempt<'_>,
+    ) -> Option<Self::Lease> {
+        self.acquire(attempt.function, attempt.execution_id, attempt.attempt)
+    }
+}
+
+impl crate::deployment_result::ReplicaReleaseWait for ContainerdAdmission {
+    async fn wait_for_releasing_replica(
+        &self,
+        attempt: crate::deployment_result::ReplicaAttempt<'_>,
+        deadline: tokio::time::Instant,
+    ) -> Option<Self::Lease> {
+        self.acquire_releasing_one_shot(
+            attempt.function,
+            attempt.execution_id,
+            attempt.attempt,
+            deadline,
+        )
+        .await
     }
 }
 
