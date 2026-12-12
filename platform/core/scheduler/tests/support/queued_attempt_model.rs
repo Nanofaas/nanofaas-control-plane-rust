@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     config::AdmissionProfile,
     queue::{QueueRuntime, QueuedGrant, QueuedTicket},
-    scheduler_engine::StrategyKind,
 };
 use std::collections::BTreeSet;
 
@@ -64,6 +63,7 @@ async fn seeded_scheduler_model_keeps_retries_and_terminal_outcomes_consistent()
             .unwrap();
     let runtime = QueueRuntime::start(&shared, Arc::clone(&capacity), &config).unwrap();
     let engine = runtime.engine_for_test();
+    let strategies = runtime.registered_strategy_ids();
     let generations = [
         capacity.register("echo", 1).unwrap(),
         capacity.register("other", 1).unwrap(),
@@ -242,8 +242,10 @@ async fn seeded_scheduler_model_keeps_retries_and_terminal_outcomes_consistent()
                 engine.signal();
             }
             7 => {
-                let strategy = [StrategyKind::PerFunction, StrategyKind::SharedQueue][function];
-                engine.switch_to(strategy).unwrap();
+                // Sync-only recipes still exercise the model without inventing a second index.
+                engine
+                    .switch_to(strategies[function % strategies.len()])
+                    .unwrap();
             }
             8 if active.get(index).is_some_and(|job| job.attempt == 2) => {
                 assert!(
