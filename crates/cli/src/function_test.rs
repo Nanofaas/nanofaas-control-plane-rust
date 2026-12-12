@@ -26,7 +26,14 @@ pub(crate) async fn run(
         let payload = read_payload(&file)?;
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let outcome = match client
-            .invoke_sync(function, payload.input, None, None, timeout_ms)
+            .invoke_sync(
+                function,
+                payload.input,
+                Default::default(),
+                None,
+                None,
+                timeout_ms,
+            )
             .await
         {
             Ok(outcome) => outcome,

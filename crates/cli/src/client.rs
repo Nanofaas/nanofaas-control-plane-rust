@@ -40,6 +40,12 @@ impl ClientError {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct InvocationOptions {
+    pub metadata: std::collections::BTreeMap<String, String>,
+    pub show_routing: bool,
+}
+
 pub struct InvokeOutcome {
     pub http_status: u16,
     pub response: InvocationResponse,
@@ -332,10 +338,30 @@ impl ControlPlaneClient {
             .map_err(|_| ClientError::Parse("Failed to parse runtime config JSON"))
     }
 
+    pub(crate) async fn admin(&self, request: crate::admin::Request) -> Result<Value, ClientError> {
+        let url = self.endpoint(&request.path)?;
+        let action = format!("{} {}", request.method, request.path);
+        let response = self
+            .send(
+                request.method,
+                url.clone(),
+                request.body,
+                &request.headers,
+                MANAGEMENT_TIMEOUT,
+            )
+            .await?;
+        if response.status != 200 {
+            return Err(http_error(response.status, &action, &url, &response.body));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
+    }
+
     pub async fn invoke_sync(
         &self,
         name: &str,
         input: serde_json::Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
         timeout_ms: Option<i64>,
@@ -344,6 +370,7 @@ impl ControlPlaneClient {
             .post_invocation(
                 name,
                 input,
+                options,
                 idempotency_key,
                 trace_id,
                 InvocationMode::Sync(timeout_ms),
@@ -386,6 +413,7 @@ impl ControlPlaneClient {
         &self,
         name: &str,
         input: Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
     ) -> Result<InvocationResponse, ClientError> {
@@ -393,6 +421,7 @@ impl ControlPlaneClient {
             .post_invocation(
                 name,
                 input,
+                options,
                 idempotency_key,
                 trace_id,
                 InvocationMode::Enqueue,
@@ -414,6 +443,7 @@ impl ControlPlaneClient {
         &self,
         name: &str,
         input: Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
         mode: InvocationMode,
@@ -428,7 +458,7 @@ impl ControlPlaneClient {
         ))?;
         let request = InvocationRequest {
             input,
-            metadata: None,
+            metadata: (!options.metadata.is_empty()).then_some(options.metadata),
             headers: None,
         };
         let body = serde_json::to_vec(&request)
@@ -452,6 +482,28 @@ impl ControlPlaneClient {
                 request_timeout,
             )
             .await?;
+        let show = |name: &str| {
+            if let Some(value) = response.headers.get(name).and_then(|v| v.to_str().ok()) {
+                eprintln!("{name}: {value}");
+            }
+        };
+        #[cfg(feature = "offload")]
+        if options.show_routing {
+            for name in [
+                "X-NanoFaaS-Execution-Node",
+                "X-NanoFaaS-Offloaded",
+                "X-NanoFaaS-Terminal-Execution-Id",
+            ] {
+                show(name);
+            }
+        }
+        if response.status == 429 {
+            show("Retry-After");
+            #[cfg(feature = "sync-queue")]
+            if operation == "invoke" {
+                show("X-Queue-Reject-Reason");
+            }
+        }
         Ok((url, response))
     }
 

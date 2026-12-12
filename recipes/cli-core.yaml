@@ -1,0 +1,7 @@
+kind: nanofaas-rust
+schemaVersion: 1
+name: cli-core
+controlPlane:
+  modules: []
+  profile: dev
+  cli: true

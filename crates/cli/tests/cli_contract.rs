@@ -4745,3 +4745,54 @@ exit 9
     assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
     assert_eq!(server.requests()[0].json()["image"], json!(image_id));
 }
+
+#[test]
+fn metadata_is_repeatable_and_invalid_entries_fail_before_http() {
+    let home = TempDir::new();
+    let server = FakeServer::start(vec![FakeResponse::json(
+        200,
+        invocation_response("e1", "success", 200),
+    )]);
+    for invalid in ["k=duplicate", "missing", "=empty"] {
+        let run = run_cli(
+            &[
+                "invoke",
+                "echo",
+                "-d",
+                "{}",
+                "--metadata",
+                "k=x",
+                "--metadata",
+                invalid,
+                "--endpoint",
+                &server.url(),
+            ],
+            &[],
+            None,
+            home.path(),
+        );
+        assert_exit(&run, 2);
+    }
+    assert_eq!(server.request_count(), 0);
+    let run = run_cli(
+        &[
+            "invoke",
+            "echo",
+            "-d",
+            "{}",
+            "--metadata",
+            "k=x=y",
+            "--metadata=empty=",
+            "--endpoint",
+            &server.url(),
+        ],
+        &[],
+        None,
+        home.path(),
+    );
+    assert_exit(&run, 0);
+    assert_eq!(
+        server.requests()[0].json()["metadata"],
+        json!({"k":"x=y","empty":""})
+    );
+}

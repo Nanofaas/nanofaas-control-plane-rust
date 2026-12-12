@@ -12,8 +12,17 @@ path = "src/main.rs"
 
 [features]
 default = []
+recipe = []
+async-queue = []
+sync-queue = []
+runtime-config = []
+build-metadata = []
+forecasting = []
+offload = ["dep:ring"]
+p2p-discovery = []
 
 [dependencies]
+ring = { version = "0.17", optional = true }
 nanofaas-protocol = { path = "../protocol" }
 base64 = "0.23"
 jiff = { version = "=0.2.46", default-features = false, features = ["std"] }

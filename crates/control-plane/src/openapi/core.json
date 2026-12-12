@@ -378,6 +378,11 @@
               "schema": {
                 "$ref": "#/components/schemas/InvocationRequest"
               }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvocationRequest"
+              }
             }
           }
         },
@@ -523,6 +528,11 @@
           "required": true,
           "content": {
             "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvocationRequest"
+              }
+            },
+            "application/*+json": {
               "schema": {
                 "$ref": "#/components/schemas/InvocationRequest"
               }
@@ -1121,9 +1131,6 @@
               },
               {
                 "type": "boolean"
-              },
-              {
-                "type": "null"
               }
             ]
           },
@@ -1133,7 +1140,10 @@
               "type": "string"
             }
           }
-        }
+        },
+        "required": [
+          "input"
+        ]
       },
       "InvocationResponse": {
         "type": "object",

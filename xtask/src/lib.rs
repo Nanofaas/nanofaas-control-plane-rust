@@ -1,7 +1,7 @@
 //! Build-composition driver.
 //!
 //! The module validator in [`modules`] is independent of Cargo features. This
-//! crate only turns an exact module selection into a server-only Cargo build,
+//! crate turns a validated selection into separate server and CLI builds,
 //! records the compiler-artifact facts and writes an artifact manifest. It
 //! never links into the control plane.
 
@@ -530,6 +530,22 @@ pub fn write_artifact(
     mut manifest: BuildManifest,
     binary_source: &Path,
 ) -> Result<BuildOutcome, String> {
+    let manifest_path = publish(output, "nanofaas-control-plane", binary_source, |path| {
+        manifest.binary_sha256 = hash_file(path)?;
+        Ok(manifest.to_json())
+    })?;
+    Ok(BuildOutcome {
+        manifest_path,
+        manifest,
+    })
+}
+
+fn publish(
+    output: &Path,
+    name: &str,
+    binary_source: &Path,
+    describe: impl FnOnce(&Path) -> Result<Value, String>,
+) -> Result<PathBuf, String> {
     fs::create_dir_all(output)
         .map_err(|error| format!("cannot create output directory: {error}"))?;
     let staging_name = OsStr::new(".nanofaas-artifact-staging");
@@ -540,8 +556,8 @@ pub fn write_artifact(
             staging.display()
         )
     })?;
-    let binary_destination = output.join("nanofaas-control-plane");
-    let binary_temp = staging.join("nanofaas-control-plane");
+    let binary_destination = output.join(name);
+    let binary_temp = staging.join(name);
     let manifest_path = output.join("artifact-manifest.json");
     let manifest_temp = staging.join("artifact-manifest.json");
 
@@ -555,8 +571,7 @@ pub fn write_artifact(
                 binary_source.display()
             )
         })?;
-        manifest.binary_sha256 = hash_file(&binary_temp)?;
-        let bytes = serde_json::to_vec_pretty(&manifest.to_json())
+        let bytes = serde_json::to_vec_pretty(&describe(&binary_temp)?)
             .map_err(|error| format!("cannot serialize manifest: {error}"))?;
         fs::write(&manifest_temp, bytes)
             .map_err(|error| format!("cannot write manifest: {error}"))?;
@@ -575,10 +590,7 @@ pub fn write_artifact(
     }
     let _ = fs::remove_dir(&staging);
     result?;
-    Ok(BuildOutcome {
-        manifest_path,
-        manifest,
-    })
+    Ok(manifest_path)
 }
 
 /// Keep Cargo's chosen storage root but give distribution builds a private
@@ -625,6 +637,59 @@ pub fn run_build(
     repo: &Path,
 ) -> Result<BuildOutcome, String> {
     modules::ensure_buildable(requested, &implemented_modules())?;
+    let Compiled {
+        units,
+        rustc,
+        before,
+        _lock,
+    } = compile(
+        repo,
+        output,
+        requested,
+        profile,
+        "nanofaas-control-plane",
+        requested.join(","),
+    )?;
+    let artifacts = analyze_artifacts(&units, requested)?;
+
+    if !artifacts.server_binary.is_file() {
+        return Err(format!(
+            "Cargo reported a server binary that does not exist: {}",
+            artifacts.server_binary.display()
+        ));
+    }
+
+    let manifest = BuildManifest {
+        requested_modules: requested.to_vec(),
+        effective_modules: artifacts.effective_modules,
+        dependency_features: artifacts.dependency_features,
+        source_commit: before.commit,
+        lockfile_sha256: before.lockfile_sha256,
+        target: rustc.host,
+        rustc_version: rustc.version,
+        profile: profile.as_str().to_string(),
+        tls: artifacts.tls,
+        binary_sha256: String::new(),
+    };
+    write_artifact(output, manifest, &artifacts.server_binary)
+}
+
+// Keep the build lock through publication, after Cargo releases its own lock.
+struct Compiled {
+    units: Vec<ArtifactUnit>,
+    rustc: RustcInfo,
+    before: SourceState,
+    _lock: fs::File,
+}
+
+fn compile(
+    repo: &Path,
+    output: &Path,
+    requested: &[String],
+    profile: Profile,
+    package: &str,
+    features: String,
+) -> Result<Compiled, String> {
     preflight_output(output)?;
 
     let before = read_source_state(repo)?;
@@ -659,15 +724,15 @@ pub fn run_build(
         .current_dir(repo)
         .arg("build")
         .arg("-p")
-        .arg("nanofaas-control-plane")
+        .arg(package)
         .arg("--locked")
         .arg("--no-default-features")
         .arg("--target-dir")
         .arg(&target_dir)
         .arg("--config")
         .arg(build_dir_config);
-    if !requested.is_empty() {
-        command.arg("--features").arg(requested.join(","));
+    if !features.is_empty() {
+        command.arg("--features").arg(features);
     }
     command
         .arg("--target")
@@ -690,31 +755,87 @@ pub fn run_build(
     }
 
     let units = parse_artifact_json(&String::from_utf8_lossy(&cargo_output.stdout))?;
-    let artifacts = analyze_artifacts(&units, requested)?;
+    verify_source_unchanged(&before, &read_source_state(repo)?)?;
+    Ok(Compiled {
+        units,
+        rustc,
+        before,
+        _lock: build_lock,
+    })
+}
 
-    let after = read_source_state(repo)?;
-    verify_source_unchanged(&before, &after)?;
+fn cli_features(requested: &[String]) -> Vec<String> {
+    const CLI_MODULES: &[&str] = &[
+        "async-queue",
+        "sync-queue",
+        "runtime-config",
+        "p2p-discovery",
+        "forecasting",
+        "offload",
+        "build-metadata",
+    ];
+    let mut features = vec!["recipe".to_owned()];
+    features.extend(
+        requested
+            .iter()
+            .filter(|id| CLI_MODULES.contains(&id.as_str()))
+            .cloned(),
+    );
+    features
+}
 
-    if !artifacts.server_binary.is_file() {
+/// Build the public CLI with exactly the selected public module features. The
+/// CLI has its own artifact and package graph; it never links the server.
+pub fn run_cli_build(
+    requested: &[String],
+    profile: Profile,
+    output: &Path,
+    repo: &Path,
+) -> Result<PathBuf, String> {
+    let selected = modules::validate(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let features = cli_features(&selected);
+    let build = compile(
+        repo,
+        output,
+        &selected,
+        profile,
+        "nanofaas-cli",
+        features.join(","),
+    )?;
+    let units = &build.units;
+    let cli = units
+        .iter()
+        .find(|unit| {
+            unit.package == "nanofaas-cli"
+                && unit.target_name == "nanofaas"
+                && unit.kinds.iter().any(|kind| kind == "bin")
+        })
+        .ok_or("Cargo did not report the nanofaas CLI executable")?;
+    if units
+        .iter()
+        .any(|unit| unit.package == "nanofaas-control-plane")
+    {
+        return Err("CLI build unexpectedly linked the control plane".into());
+    }
+    if cli.features.iter().collect::<BTreeSet<_>>() != features.iter().collect::<BTreeSet<_>>() {
         return Err(format!(
-            "Cargo reported a server binary that does not exist: {}",
-            artifacts.server_binary.display()
+            "CLI feature mismatch: expected {features:?}, got {:?}",
+            cli.features
         ));
     }
-
-    let manifest = BuildManifest {
-        requested_modules: requested.to_vec(),
-        effective_modules: artifacts.effective_modules,
-        dependency_features: artifacts.dependency_features,
-        source_commit: before.commit,
-        lockfile_sha256: before.lockfile_sha256,
-        target: rustc.host,
-        rustc_version: rustc.version,
-        profile: profile.as_str().to_string(),
-        tls: artifacts.tls,
-        binary_sha256: String::new(),
-    };
-    write_artifact(output, manifest, &artifacts.server_binary)
+    let source = cli
+        .executable
+        .as_ref()
+        .ok_or("CLI artifact has no executable path")?;
+    publish(output, "nanofaas", source, |path| {
+        Ok(json!({
+            "schemaVersion":1, "artifact":"cli", "modules": selected, "features":features,
+            "sourceCommit":build.before.commit, "lockfileSha256": build.before.lockfile_sha256,
+            "profile":profile.as_str(), "target":build.rustc.host, "rustcVersion":build.rustc.version,
+            "binarySha256": hash_file(path)?,
+            "binarySizeBytes": fs::metadata(path).map_err(|e|e.to_string())?.len()
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -1193,6 +1314,17 @@ mod tests {
         assert!(write_artifact(output.path(), manifest, &binary).is_err());
         assert_eq!(fs::read(&keep).unwrap(), b"unowned");
         assert!(!output.path().join("artifact-manifest.json").exists());
+    }
+
+    #[test]
+    fn cli_features_exclude_server_only_modules() {
+        assert_eq!(cli_features(&[]), ["recipe"]);
+        let selection =
+            ["build-metadata", "container-deployment-provider", "offload"].map(String::from);
+        assert_eq!(
+            cli_features(&selection),
+            ["recipe", "build-metadata", "offload"]
+        );
     }
 
     #[test]
