@@ -28,7 +28,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          for manifest in platform/modules/*/Cargo.toml tests/external/*/Cargo.toml tools/architecture/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" -- --check
+          done
+      - name: Fetch dependencies for offline composition tests
+        run: cargo fetch --locked
       - name: Test workspace without optional modules
         run: cargo test --locked --workspace --no-fail-fast
 
@@ -47,7 +53,61 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path tools/architecture/Cargo.toml
       - name: Check dependencies, module boundaries and intentional violations
-        run: sh scripts/check_architecture.sh
+        run: |
+          python3 scripts/check_selected_crates.py --self-test
+          python3 scripts/test-recipe-isolation.py
+          sh scripts/check_architecture.sh
+
+  selected-modules:
+    name: Verify recipe / ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core
+            modules: ""
+          - name: async
+            modules: async-queue
+          - name: sync
+            modules: sync-queue
+          - name: config
+            modules: runtime-config
+          - name: combined
+            modules: async-queue,sync-queue,autoscaler,concurrency-control,forecasting,forecasting-wasm,runtime-config,build-metadata
+          - name: offload
+            modules: offload
+          - name: peers
+            modules: p2p-discovery,offload
+          - name: docker
+            modules: container-deployment-provider
+          - name: kubernetes
+            modules: k8s-deployment-provider
+          - name: containerd
+            modules: containerd-deployment-provider
+          - name: external
+            modules: external
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Protobuf compiler
+        if: matrix.name == 'containerd'
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Test and build only the recipe
+        env:
+          MODULES: ${{ matrix.modules }}
+        run: |
+          cargo fetch --locked
+          if [[ "$MODULES" == external ]]; then
+            python3 tests/external/verify.py
+          else
+            selector=(--preset core)
+            if [[ -n "$MODULES" ]]; then selector=(--modules "$MODULES"); fi
+            cargo run --locked -p xtask -- build --profile dev --verify "${selector[@]}" --output target/verified
+            cat target/verified/artifact-manifest.json
+          fi
 
   cli-api:
     name: Rust CLI API parity

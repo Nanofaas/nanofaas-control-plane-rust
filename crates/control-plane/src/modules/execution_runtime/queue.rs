@@ -64,6 +64,7 @@ pub struct QueueSnapshot {
 
 #[derive(Debug)]
 pub(crate) enum QueueError {
+    Unavailable(String),
     Worker(WorkerError),
     #[cfg(feature = "sync-queue")]
     Sync(String),
@@ -72,6 +73,7 @@ pub(crate) enum QueueError {
 impl std::fmt::Display for QueueError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unavailable(id) => write!(formatter, "unavailable scheduling strategy: {id}"),
             Self::Worker(error) => write!(formatter, "scheduler worker failed to start: {error:?}"),
             #[cfg(feature = "sync-queue")]
             Self::Sync(message) => formatter.write_str(message),
@@ -96,21 +98,22 @@ impl From<SyncQueueRejection> for SyncEnqueueError {
     }
 }
 
-/// Strategies registered by the actual modules.
-#[cfg(all(feature = "async-queue", feature = "sync-queue"))]
-const REGISTERED_STRATEGIES: [StrategyKind; 2] =
-    [StrategyKind::PerFunction, StrategyKind::SharedQueue];
-#[cfg(all(feature = "async-queue", not(feature = "sync-queue")))]
-const REGISTERED_STRATEGIES: [StrategyKind; 1] = [StrategyKind::PerFunction];
-#[cfg(all(feature = "sync-queue", not(feature = "async-queue")))]
-const REGISTERED_STRATEGIES: [StrategyKind; 1] = [StrategyKind::SharedQueue];
+#[cfg(external_queue)]
+const REGISTERED_STRATEGIES: &[StrategyKind] = crate::external_queue::STRATEGIES;
+#[cfg(not(external_queue))]
+const REGISTERED_STRATEGIES: &[StrategyKind] = &[
+    #[cfg(feature = "async-queue")]
+    crate::async_strategy::STRATEGY,
+    #[cfg(feature = "sync-queue")]
+    crate::sync_strategy::STRATEGY,
+];
 
-fn strategy_from_id(id: &str) -> StrategyKind {
-    if id == "shared-queue" {
-        StrategyKind::SharedQueue
-    } else {
-        StrategyKind::PerFunction
-    }
+fn strategy_from_id(id: &str) -> Result<StrategyKind, QueueError> {
+    REGISTERED_STRATEGIES
+        .iter()
+        .copied()
+        .find(|strategy| strategy.id() == id)
+        .ok_or_else(|| QueueError::Unavailable(id.to_owned()))
 }
 
 /// One committed attempt, delivered from the engine worker to the execution's
@@ -226,7 +229,7 @@ impl QueueDispatch {
     }
 }
 
-impl EngineDispatch<QueuedTicket> for QueueDispatch {
+impl EngineDispatch<QueuedTicket, DispatchLease> for QueueDispatch {
     fn try_acquire(
         &self,
         ticket: &SchedulingTicket,
@@ -458,6 +461,16 @@ impl QueueRuntime {
         capacity: Arc<CapacityRegistry>,
         config: &Config,
     ) -> Result<Arc<Self>, QueueError> {
+        #[cfg(external_queue)]
+        for (i, strategy) in REGISTERED_STRATEGIES.iter().enumerate() {
+            if strategy.id().is_empty()
+                || REGISTERED_STRATEGIES[..i]
+                    .iter()
+                    .any(|s| s.id() == strategy.id())
+            {
+                return Err(QueueError::Unavailable(strategy.id().into()));
+            }
+        }
         let observation = QueueObservation::new(&config.logging);
         #[cfg(feature = "sync-queue")]
         let sync = Some(
@@ -492,14 +505,14 @@ impl QueueRuntime {
         };
         #[cfg(not(feature = "sync-queue"))]
         let max_pending = DEFAULT_MAX_PENDING;
-        let initial_strategy = strategy_from_id(&config.initial_strategy);
+        let initial_strategy = strategy_from_id(&config.initial_strategy)?;
         let engine = Arc::new(SchedulerEngine::new_with_profile(
             max_pending,
             initial_strategy,
             engine_capacity,
             dispatch,
             Arc::new(Instant::now),
-            config.metrics_profile,
+            config.metrics_profile.is_detailed(),
         ));
         let _ = control.set(engine.worker_control());
         // A capacity opening (a release or a PATCH that raises concurrency)
@@ -591,6 +604,17 @@ impl QueueRuntime {
             per_function_cap,
         ) {
             Ok(ticket) => {
+                #[cfg(external_queue)]
+                {
+                    // The worker can claim immediately. This admission itself
+                    // contributes one sample even if it already dispatched.
+                    let function = &ticket.generation.function;
+                    crate::external_queue::observe(
+                        self.active_strategy_id(),
+                        function,
+                        self.engine.reserved_count_for(function).max(1),
+                    );
+                }
                 if let Some(observation) = &self.observation {
                     // The worker may already be submitting. Use the ticket's
                     // timestamp, so ordering does not depend on stdout order.
@@ -835,7 +859,7 @@ impl QueueRuntime {
 
     /// Strategies registered by the actual modules.
     pub(crate) fn registered_strategy_ids(&self) -> &'static [StrategyKind] {
-        &REGISTERED_STRATEGIES
+        REGISTERED_STRATEGIES
     }
 
     #[cfg(feature = "sync-queue")]
@@ -870,6 +894,9 @@ impl QueueRuntime {
 
     #[cfg(feature = "runtime-config")]
     pub(crate) fn switch_strategy(&self, target: StrategyKind) -> Result<(), String> {
+        if !REGISTERED_STRATEGIES.contains(&target) {
+            return Err(format!("unavailable scheduling strategy: {}", target.id()));
+        }
         self.engine
             .switch_to(target)
             .map(|_| ())
@@ -892,9 +919,9 @@ impl QueueRuntime {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/async_queue_root_review.rs"]
+#[path = "../../../../../platform/core/scheduler/tests/support/async_queue_root_review.rs"]
 mod async_queue_root_review;
 
 #[cfg(all(test, feature = "sync-queue"))]
-#[path = "../../../tests/support/sync_submit_root_review.rs"]
+#[path = "../../../../../platform/modules/sync-queue/tests/support/sync_submit_root_review.rs"]
 mod sync_submit_root_review;

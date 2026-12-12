@@ -16,7 +16,7 @@ use nanofaas_protocol::ExecutionMode;
 use std::collections::BTreeMap;
 
 /// Containerd ownership state stored in the catalog and excluded from public responses.
-pub(crate) const CONTAINERD_ATTEMPT_RECORD_KEY: &str = "containerdAttemptRecord";
+pub(crate) use nanofaas_core_api::CONTAINERD_ATTEMPT_RECORD_KEY;
 pub(crate) const CONTAINERD_BACKEND_ID: &str = "containerd";
 
 /// Provider outcome copied into the catalog by the mutation coordinator.
@@ -236,7 +236,7 @@ pub(crate) trait DispatchReplica {
     feature = "container-deployment-provider"
 ))]
 pub(crate) enum ProvisionFailure {
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     ImagePull,
     Provider(Option<Vec<String>>),
 }
@@ -258,9 +258,9 @@ pub(crate) struct DeploymentTarget<'a> {
     feature = "container-deployment-provider"
 ))]
 pub(crate) enum RegistrationFailure {
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     Unsupported(&'static str),
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(feature = "k8s-deployment-provider")]
     Image(ImageValidationError),
 }
 

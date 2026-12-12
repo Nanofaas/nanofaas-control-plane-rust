@@ -5,7 +5,7 @@ use super::*;
 mod retry_review;
 
 #[cfg(feature = "sync-queue")]
-#[path = "queued_attempt_model.rs"]
+#[path = "../../../../platform/core/scheduler/tests/support/queued_attempt_model.rs"]
 mod queued_attempt_model;
 
 #[cfg(feature = "autoscaler")]

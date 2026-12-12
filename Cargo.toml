@@ -1,9 +1,10 @@
 [workspace]
-members = ["crates/protocol", "crates/control-plane", "crates/scalecube-wire", "crates/cli", "xtask"]
-exclude = ["tools/containerd-transport-probe"]
+members = ["platform/core/execution-runtime", "platform/core/scheduler", "platform/core/core-api", "crates/protocol", "crates/control-plane", "crates/scalecube-wire", "crates/cli", "xtask", "platform/core/core-services"]
+exclude = ["platform/modules", "tools/containerd-transport-probe"]
 resolver = "2"
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"

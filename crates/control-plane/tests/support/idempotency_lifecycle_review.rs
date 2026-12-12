@@ -163,7 +163,7 @@ async fn cancelling_unpublished_and_waiting_callers_releases_only_their_ownershi
         experimental_in_memory: true,
         waiters_global: 1,
         waiters_per_function: 1,
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         admission_profile: crate::config::AdmissionProfile::Direct,
         ..Config::default()
     })
@@ -276,7 +276,7 @@ async fn pending_claim_uses_function_deadline_before_reserving_a_result_waiter()
         experimental_in_memory: true,
         waiters_global: 1,
         waiters_per_function: 1,
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         async_enabled: true,
         ..Config::default()
     })
@@ -295,7 +295,7 @@ async fn pending_claim_uses_function_deadline_before_reserving_a_result_waiter()
     let occupied = shared.reserve_waiter("pending").unwrap();
     for action in [
         "invoke",
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         "enqueue",
     ] {
         let started = Instant::now();
@@ -338,7 +338,7 @@ async fn pending_claim_uses_function_deadline_before_reserving_a_result_waiter()
     shared.begin_shutdown();
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 async fn run_same_key_async_admission_race(reject_first: bool) {
     use axum::{
         body::{Body, to_bytes},
@@ -503,13 +503,13 @@ async fn run_same_key_async_admission_race(reject_first: bool) {
     assert_eq!(drained.input_bytes_global, 0);
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn abandoned_async_binding_has_one_winner_and_one_publication() {
     run_same_key_async_admission_race(false).await;
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn waiting_async_contender_reclaims_key_after_first_queue_rejection() {
     run_same_key_async_admission_race(true).await;
@@ -526,7 +526,7 @@ async fn archival_replay_uses_the_error_state_even_without_error_details() {
 
     let state = crate::AppState::new(Config {
         experimental_in_memory: true,
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         admission_profile: crate::config::AdmissionProfile::Direct,
         ..Config::default()
     })

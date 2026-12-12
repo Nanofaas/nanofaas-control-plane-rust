@@ -1,0 +1,17 @@
+[package]
+name = "nanofaas-offload"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api","dep:url"]
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api", optional = true }
+url = { version = "2", optional = true }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }

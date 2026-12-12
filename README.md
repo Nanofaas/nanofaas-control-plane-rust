@@ -302,13 +302,15 @@ una directory di destinazione nuova o vuota.
 ```bash
 cargo run -p xtask --locked -- modules list
 cargo run -p xtask --locked -- modules validate --preset core
-cargo run -p xtask --locked -- build --preset core --profile release --output artifacts/core
+cargo run -p xtask --locked -- build --preset core --verify --profile release --output artifacts/core
 ```
 
 Il core non include moduli opzionali. Per selezionare un profilo, usare
 `--modules` con l'elenco esatto separato da virgole. `modules validate`
 distingue una selezione valida da una già costruibile.
-Vedere [composizione e prove degli artefatti](docs/testing/composition-progress.md).
+Con `--verify` vengono provati il core e i soli moduli selezionati.
+Vedere [struttura, sorgenti e test dei moduli](docs/architecture/selected-modules.md)
+e [composizione e prove degli artefatti](docs/testing/composition-progress.md).
 
 La [ricetta Rust del core](recipes/core.yaml) registra profilo e moduli in YAML.
 `recipe validate` mostra la selezione. `recipe assemble` produce il binario

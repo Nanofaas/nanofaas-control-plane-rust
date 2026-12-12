@@ -35,9 +35,9 @@ async fn expire_held_http_exchange(
     let fixture = Fixture::start(Mode::HoldNoResponse).await;
     let config = Config {
         experimental_in_memory: true,
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         admission_profile: crate::config::AdmissionProfile::Direct,
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         async_enabled: false,
         max_lifetime: Duration::from_secs(30),
         metrics_profile: crate::config::MetricsProfile::Advanced,

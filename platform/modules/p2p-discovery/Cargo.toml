@@ -1,0 +1,33 @@
+[package]
+name = "nanofaas-p2p-discovery"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["p2p-membership-preview"]
+cli = []
+p2p-discovery = []
+p2p-membership-preview = ["p2p-discovery"]
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api" }
+nanofaas-protocol = { path = "../../../crates/protocol" }
+nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+url = "2"
+rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde-saphyr = "=2.2.0"
+jiff = { version = "=0.2.46", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "test-util", "process"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(offload_one_shot)"] }

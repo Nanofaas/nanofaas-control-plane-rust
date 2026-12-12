@@ -1,0 +1,13 @@
+[package]
+name = "nanofaas-container-deployment-provider"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["dep:aws-lc-rs"]
+cli = []
+
+[dependencies]
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }

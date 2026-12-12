@@ -1,0 +1,13 @@
+[package]
+name = "nanofaas-async-queue"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api"]
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api", optional = true }

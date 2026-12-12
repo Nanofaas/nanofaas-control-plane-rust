@@ -1,0 +1,14 @@
+[package]
+name = "nanofaas-autoscaler"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api", "dep:nanofaas-protocol"]
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-protocol = { path = "../../../crates/protocol", optional = true }

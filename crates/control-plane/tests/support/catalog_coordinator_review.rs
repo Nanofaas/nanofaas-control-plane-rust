@@ -27,8 +27,9 @@ async fn sequential_mutations_do_not_retain_completed_tasks_without_test_cleanup
     let scratch = scratch.expect("unique owned test directory");
     let coordinator = CatalogCoordinator::new(
         Some(Catalog::new(scratch.0.join("functions.json"))),
+        #[cfg(feature = "k8s-deployment-provider")]
         None,
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         None,
         #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
         None,

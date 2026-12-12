@@ -87,7 +87,6 @@ pub fn router(state: AppState) -> Router {
         get(crate::build_metadata::describe),
     );
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend"
@@ -108,7 +107,7 @@ pub fn router(state: AppState) -> Router {
     } else {
         router
     };
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     let router = if let Some(oracle_routes) = state.forecast_oracle_routes() {
         router.merge(oracle_routes)
     } else {
@@ -360,7 +359,6 @@ struct ReplicaRequest {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
@@ -662,7 +660,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
 
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     if !headers
         .keys()
         .any(|name| name.as_str().starts_with("x-nanofaas-offload-"))
@@ -808,7 +806,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     drop(ingress);
                     drop(body);
 
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                    #[cfg(queue_runtime)]
                     if routes_fresh_through_queued_admission(config.admission_profile)
                         && !dispatch_input.bypasses_local_capacity()
                     {
@@ -942,7 +940,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
 
     // Java `refuseEarlyIfQueueFull`: advisory, unkeyed, FUNCTION_QUEUE only,
     // before input estimation and quota reservation.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     let offload_managed = {
         #[cfg(any(
             offload_one_shot,
@@ -961,7 +959,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             false
         }
     };
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     if !offload_managed
         && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
         && state.queue().is_queue_full(&name)
@@ -1024,7 +1022,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
 
     let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     if routes_fresh_through_queued_admission(config.admission_profile)
         && !dispatch_input.bypasses_local_capacity()
     {
@@ -1439,12 +1437,12 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         } => return function_removal_pending(&name, &remaining_resources),
         DispatchLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
     };
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     if !headers.contains_key("x-nanofaas-offload-hop") {
         state.record_forecast_arrival(&name, generation);
     }
 
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     {
         let _ = (metadata, dispatch, generation, headers);
         drop(ingress);
@@ -1452,7 +1450,7 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
         // answers 501 with an empty body.
         StatusCode::NOT_IMPLEMENTED.into_response()
     }
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         enqueue_async(
             state, name, headers, ingress, dispatch, generation, metadata,
@@ -1464,7 +1462,7 @@ async fn enqueue(state: AppState, name: String, request: Request) -> Response {
 /// Java `invokeAsync`: `supportsAsync` is checked first (501), then the
 /// advisory queue-full refusal, then the key lookup/replay and fresh admission.
 /// No response waiter is reserved and no `X-Execution-Id` header is emitted.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 async fn enqueue_async(
     state: AppState,
     name: String,
@@ -1630,7 +1628,7 @@ async fn enqueue_async(
 /// The async `InvocationResponse` envelope. A fresh or live admission reports
 /// `queued`; an archived replay reports the terminal state. A timed-out replay
 /// drops the error/headers exactly as Java's `timeoutResponse` does.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn enqueue_response(execution_id: &str, answer: Option<&TerminalAnswer>) -> Response {
     let payload = match answer {
         None => InvocationResponseRef {
@@ -1669,13 +1667,13 @@ fn enqueue_response(execution_id: &str, answer: Option<&TerminalAnswer>) -> Resp
 /// Whether a fresh HTTP admission uses the queued admission path. With the
 /// sync module compiled, both FUNCTION_QUEUE and SYNC_QUEUE do; without it,
 /// only FUNCTION_QUEUE has an engine front and SYNC_QUEUE stays direct.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn routes_fresh_through_queued_admission(profile: crate::config::AdmissionProfile) -> bool {
     #[cfg(feature = "sync-queue")]
     {
         profile != crate::config::AdmissionProfile::Direct
     }
-    #[cfg(all(not(feature = "sync-queue"), feature = "async-queue"))]
+    #[cfg(not(feature = "sync-queue"))]
     {
         profile == crate::config::AdmissionProfile::FunctionQueue
     }
@@ -1690,7 +1688,7 @@ fn routes_fresh_through_queued_admission(profile: crate::config::AdmissionProfil
 /// shared by all queued paths. Only the initial placement differs: a direct
 /// lease for disabled fresh sync, the sync gateway under `SYNC_QUEUE`, or the
 /// per-function engine under `FUNCTION_QUEUE`.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[allow(clippy::too_many_arguments)]
 async fn admit_queued(
     state: &AppState,
@@ -2001,7 +1999,7 @@ async fn admit_queued(
 /// Spawns and starts the execution's one queued coordinator, attaches it to
 /// the live record and publishes the key claim. Any failure rolls the record,
 /// its engine tickets and ownership back.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[allow(clippy::too_many_arguments)]
 async fn finish_queued_coordinator(
     state: &AppState,
@@ -2913,7 +2911,7 @@ fn mutation_error_response(error: MutationError) -> Response {
             name,
             remaining_resources,
         }) => function_removal_pending(&name, &remaining_resources),
-        #[cfg(any(offload_one_shot, all(test, unix)))]
+        #[cfg(offload_one_shot)]
         MutationError::ReplicaControlOwned { function } => api_error(
             StatusCode::CONFLICT,
             "REPLICA_CONTROL_OWNED",
@@ -3079,6 +3077,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "k8s-deployment-provider")]
     #[tokio::test]
     async fn provider_mutation_errors_keep_their_public_status_and_code() {
         let image = "example.invalid/echo:v1";
@@ -3145,6 +3144,7 @@ mod tests {
         assert!(message.contains("reconcile failed"), "{message}");
     }
 
+    #[cfg(feature = "forecasting")]
     #[tokio::test(start_paused = true)]
     async fn forecasting_observes_only_external_valid_ingress_for_the_active_generation() {
         use crate::execution_runtime_api::FunctionGeneration;
@@ -3237,7 +3237,7 @@ mod tests {
         NOW.store(2 * WINDOW, Ordering::Relaxed);
         assert_eq!(snapshot(&generation).rate, Some(0.2));
 
-        let enqueue_status = if cfg!(feature = "async-queue") {
+        let enqueue_status = if cfg!(any(feature = "async-queue", external_queue)) {
             StatusCode::ACCEPTED
         } else {
             StatusCode::NOT_IMPLEMENTED
@@ -3276,9 +3276,10 @@ mod tests {
         state.join_shutdown().await.unwrap();
     }
 
+    #[cfg(feature = "forecasting")]
     #[tokio::test]
     async fn forecasting_counts_one_arrival_for_a_retried_http_invocation() {
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         use crate::config::AdmissionProfile;
         use crate::config::Config;
         use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSettings};
@@ -3322,9 +3323,9 @@ mod tests {
         let state = AppState::new(Config {
             experimental_in_memory: true,
             // Queue builds must publish retries through the engine.
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             admission_profile: AdmissionProfile::FunctionQueue,
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             async_enabled: true,
             retry_initial_backoff: Duration::from_millis(5),
             retry_max_backoff: Duration::from_millis(5),
@@ -3667,7 +3668,7 @@ mod tests {
         assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     #[test]
     fn replay_accounting_helper_counts_repeated_observations_once() {
         let shared = crate::invocation::InvocationShared::new(crate::Config {
@@ -3720,6 +3721,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(all(test, queue_runtime))]
 #[path = "../../../tests/support/queued_initial_generation_root_review.rs"]
 mod queued_initial_generation_root_review;

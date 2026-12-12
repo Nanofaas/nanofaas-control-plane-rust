@@ -96,7 +96,13 @@ def run(args: argparse.Namespace) -> None:
     root = Path(__file__).resolve().parents[1]
     source = root / "crates/control-plane/src"
     fragments = {}
-    for path in [source / "openapi/core.json", *source.glob("modules/*/openapi/*.json")]:
+    selected = set().union(*oracle.MODULES.values())
+    paths = [source / "openapi/core.json"]
+    if any(name.endswith("-deployment-provider") for name in selected):
+        paths.append(source / "modules/deployment_provider/openapi/managed-deployment-provider.json")
+    for module in sorted(selected):
+        paths.extend(sorted((root / "platform/modules" / module / "openapi").glob("*.json")))
+    for path in paths:
         if path.stem in fragments:
             raise AssertionError(f"Duplicate OpenAPI fragment: {path}")
         fragments[path.stem] = json.loads(path.read_text())
@@ -110,6 +116,10 @@ def run(args: argparse.Namespace) -> None:
         folder = Path(temp_name)
         oracle.fixtures(folder)
         launchers = {recipe: launcher(args.bin_root.resolve(), recipe) for recipe in oracle.MODULES}
+        for recipe, binary in launchers.items():
+            manifest = json.loads((binary.parent / "artifact-manifest.json").read_text())
+            if set(manifest["modules"]) != oracle.MODULES[recipe]:
+                raise AssertionError(f"{recipe}: CLI modules differ from the pinned Java selection")
         server = oracle.ProbeServer()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

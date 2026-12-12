@@ -1,0 +1,13 @@
+[package]
+name = "nanofaas-forecasting"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = []
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api" }

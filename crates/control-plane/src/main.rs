@@ -1,5 +1,7 @@
 use nanofaas_control_plane::{AppState, bind_listeners, serve_with_shutdown, startup_input};
 
+#[cfg(composed_modules)]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.startup.rs"));
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -31,6 +33,8 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    #[cfg(composed_modules)]
+    register_extensions()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

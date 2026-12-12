@@ -1,6 +1,9 @@
+#[cfg(composed_modules)]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.cli-checks.rs"));
+
 mod admin;
 #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-#[path = "../../control-plane/src/modules/async_queue/cli/command.rs"]
+#[path = "../../../platform/modules/async-queue/cli/command.rs"]
 mod async_queue;
 mod client;
 mod config;
@@ -10,8 +13,19 @@ mod function_management;
 mod function_test;
 mod input;
 #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-#[path = "../../control-plane/src/modules/runtime_config/cli/command.rs"]
+#[path = "../../../platform/modules/runtime-config/cli/command.rs"]
 mod runtime_config;
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "runtime-config"),
+    composed_modules
+))]
+use nanofaas_runtime_config::cli as runtime_config_shared_cli;
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "runtime-config"),
+    not(composed_modules)
+))]
+#[path = "../../../platform/modules/runtime-config/cli/mod.rs"]
+mod runtime_config_shared_cli;
 mod spec;
 
 use client::{ClientError, ControlPlaneClient};
@@ -263,6 +277,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<i32, CliError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(composed_modules)]
+    if let Some(code) = external_command(&args) {
+        return Ok(code);
+    }
     let Parsed { globals, command } = parse_args(&args)?;
 
     match command {
@@ -279,6 +297,8 @@ fn run() -> Result<i32, CliError> {
                 if ASYNC_QUEUE {
                     println!("  enqueue  Invoke a function asynchronously.");
                 }
+                #[cfg(composed_modules)]
+                external_help();
                 for (name, _, _) in admin::COMMANDS {
                     println!("  {name}");
                 }

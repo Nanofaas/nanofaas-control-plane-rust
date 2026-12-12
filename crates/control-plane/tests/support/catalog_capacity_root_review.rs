@@ -27,8 +27,9 @@ async fn capacity_notification_releases_the_catalog_transaction_lock() {
     let capacity = Arc::clone(invocation.capacity());
     let coordinator = CatalogCoordinator::new(
         Some(Catalog::new(scratch.0.join("functions.json"))),
+        #[cfg(feature = "k8s-deployment-provider")]
         None,
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         None,
         #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
         None,

@@ -497,6 +497,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "concurrency-control")]
     #[test]
     fn deployment_static_per_pod_uses_unresolved_targets() {
         use crate::concurrency_control::api::ControllerDecision;

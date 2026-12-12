@@ -1,0 +1,20 @@
+[package]
+name = "nanofaas-build-metadata"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+server = ["dep:axum"]
+cli = []
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }

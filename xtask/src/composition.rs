@@ -1,0 +1,369 @@
+//! Assemble only the selected path dependencies, without touching either
+//! checked-in Cargo manifest or lockfile. Optional path dependencies in the
+//! original workspace would still require Cargo to open every module manifest.
+use crate::selection::Selection;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use toml::Value;
+
+pub(crate) struct Composition {
+    root: PathBuf,
+    temporary: bool,
+    packages: Vec<String>,
+    extra: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+pub(crate) fn link(source: &Path, destination: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(source, destination)
+}
+#[cfg(windows)]
+pub(crate) fn link(source: &Path, destination: &Path) -> io::Result<()> {
+    if source.is_dir() {
+        std::os::windows::fs::symlink_dir(source, destination)
+    } else {
+        fs::copy(source, destination).map(|_| ())
+    }
+}
+
+impl Drop for Composition {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+impl Composition {
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    #[cfg(test)]
+    pub fn prepare(repo: &Path, ids: &[String]) -> Result<Self, String> {
+        Self::selected(repo, &Selection::official(ids.to_vec()))
+    }
+
+    pub fn selected(repo: &Path, selection: &Selection) -> Result<Self, String> {
+        selection.check_sources()?;
+        let ids = selection.official_ids();
+        let extra: Vec<_> = selection
+            .external
+            .iter()
+            .map(|(id, m)| (id.clone(), m.package.clone()))
+            .collect();
+        let repo = repo.canonicalize().map_err(|e| e.to_string())?;
+        let packages = ids;
+        for id in &packages {
+            if !repo
+                .join("platform/modules")
+                .join(id)
+                .join("Cargo.toml")
+                .is_file()
+            {
+                return Err(format!(
+                    "Missing selected module platform/modules/{id}/Cargo.toml"
+                ));
+            }
+        }
+        if packages.is_empty() && extra.is_empty() {
+            return Ok(Self {
+                root: repo,
+                temporary: false,
+                extra,
+                packages,
+            });
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let target = std::env::temp_dir();
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        let root = loop {
+            let path = target.join(format!(
+                "nanofaas-recipe-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let workspace = Self {
+            root,
+            temporary: true,
+            extra,
+            packages,
+        };
+        workspace
+            .populate(&repo, selection)
+            .map_err(|e| format!("creating Cargo composition: {e}"))?;
+        // Seed the resolution from the pinned workspace. Only local modules
+        // are added. All subsequent invocations enforce the resulting lock.
+        let result = Command::new("cargo")
+            .current_dir(&workspace.root)
+            .args([
+                "tree",
+                "--offline",
+                "--depth",
+                "0",
+                "-p",
+                "nanofaas-control-plane",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            return Err(format!(
+                "cannot resolve selected packages: {}",
+                String::from_utf8_lossy(&result.stderr)
+            ));
+        }
+        Ok(workspace)
+    }
+
+    fn populate(&self, repo: &Path, selection: &Selection) -> io::Result<()> {
+        let root = &self.root;
+        fs::create_dir_all(root.join("platform/modules"))?;
+        fs::create_dir_all(root.join("crates"))?;
+        for file in ["Cargo.toml", "Cargo.lock"] {
+            fs::copy(repo.join(file), root.join(file))?;
+        }
+        for item in [
+            "xtask",
+            "platform/core",
+            "crates/protocol",
+            "crates/scalecube-wire",
+            "tools",
+            "tests",
+            "scripts",
+            "recipes",
+            "docs",
+            "rust-toolchain.toml",
+        ] {
+            if repo.join(item).exists() {
+                link(&repo.join(item), &root.join(item))?;
+            }
+        }
+        for id in &self.packages {
+            let relative = Path::new("platform/modules").join(id);
+            link(&repo.join(&relative), &root.join(&relative))?;
+        }
+        crate::external::project(selection, repo, root)?;
+        for (host, side) in [("control-plane", "server"), ("cli", "cli")] {
+            let source = repo.join("crates").join(host);
+            let dir = root.join("crates").join(host);
+            fs::create_dir(&dir)?;
+            for item in ["src", "build.rs", "build_support", "assets", "tests"] {
+                if source.join(item).exists() {
+                    link(&source.join(item), &dir.join(item))?;
+                }
+            }
+            let mut manifest: Value =
+                toml::from_str(&fs::read_to_string(source.join("Cargo.toml"))?)
+                    .map_err(io::Error::other)?;
+            let mut cli_checks = String::new();
+            for id in &self.packages {
+                let name = format!("nanofaas-{id}");
+                if side == "cli" {
+                    let source = root
+                        .join("platform/modules")
+                        .join(id)
+                        .join("module.properties");
+                    let descriptor =
+                        crate::modules::parse_descriptor(id, &fs::read_to_string(source)?)
+                            .map_err(io::Error::other)?;
+                    if !descriptor.cli {
+                        let library = name.replace('-', "_");
+                        cli_checks.push_str(&format!("const _: () = assert!({library}::cli::COMMANDS.is_empty(), \"{id} registers commands despite cli=false\");\n"));
+                    }
+                }
+                let mut dep = toml::Table::new();
+                dep.insert(
+                    "path".into(),
+                    Value::String(format!("../../platform/modules/{id}")),
+                );
+                dep.insert(
+                    "version".into(),
+                    Value::String(format!("={}", env!("CARGO_PKG_VERSION"))),
+                );
+                dep.insert("default-features".into(), Value::Boolean(false));
+                dep.insert(
+                    "features".into(),
+                    Value::Array(vec![Value::String(side.into())]),
+                );
+                if id == "runtime-config" && side == "server" {
+                    for feature in ["sync-queue", "forecasting"] {
+                        manifest["features"][feature]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(Value::String(format!("nanofaas-runtime-config/{feature}")));
+                    }
+                }
+                if id == "sync-queue" && side == "server" {
+                    manifest["features"]["runtime-config"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(Value::String("nanofaas-sync-queue/runtime-config".into()));
+                }
+                if side == "server" {
+                    let source = root.join("platform/modules").join(id).join("Cargo.toml");
+                    let package: Value =
+                        toml::from_str(&fs::read_to_string(source)?).map_err(io::Error::other)?;
+                    if package
+                        .get("features")
+                        .and_then(|f| f.get("test-support"))
+                        .is_some()
+                    {
+                        let mut test_dep = dep.clone();
+                        test_dep.insert(
+                            "features".into(),
+                            Value::Array(vec![Value::String("test-support".into())]),
+                        );
+                        manifest["dev-dependencies"]
+                            .as_table_mut()
+                            .unwrap()
+                            .insert(name.clone(), Value::Table(test_dep));
+                    }
+                }
+                manifest["dependencies"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(name, Value::Table(dep));
+            }
+            crate::external::bind(selection, &dir, side, &mut manifest, &mut cli_checks)?;
+            fs::write(
+                dir.join("Cargo.toml"),
+                toml::to_string(&manifest).map_err(io::Error::other)?,
+            )?;
+            if side == "cli" {
+                fs::write(dir.join(".cli-checks.rs"), cli_checks)?;
+            }
+            fs::write(dir.join(".selected-modules"), self.packages.join("\n"))?;
+        }
+        Ok(())
+    }
+
+    pub fn verify_units(&self, units: &[crate::ArtifactUnit], side: &str) -> Result<(), String> {
+        let packages = self
+            .packages
+            .iter()
+            .map(|id| (id.clone(), format!("nanofaas-{id}")));
+        for (id, name) in packages.chain(self.extra.iter().cloned()) {
+            if !units.iter().any(|u| {
+                u.package == name
+                    && u.kinds.iter().any(|k| k == "lib")
+                    && u.features.iter().any(|f| f == side)
+                    && !u.features.iter().any(|f| f == "test-support")
+                    && !u
+                        .features
+                        .iter()
+                        .any(|f| f == if side == "server" { "cli" } else { "server" })
+            }) {
+                return Err(format!("{id}: missing or mixed {side} Cargo artifact"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn composed_queues_compile_in_both_hosts() {
+        let repo = crate::modules::repository_root().unwrap();
+        let ids = ["async-queue", "sync-queue", "runtime-config"].map(String::from);
+        let workspace = Composition::prepare(&repo, &ids).unwrap();
+        for (host, features) in [
+            (
+                "nanofaas-cli",
+                "recipe,async-queue,sync-queue,runtime-config",
+            ),
+            (
+                "nanofaas-control-plane",
+                "async-queue,sync-queue,runtime-config",
+            ),
+        ] {
+            let mut command = Command::new("cargo");
+            if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+                command.env("CARGO_TARGET_DIR", repo.join("target/isolation"));
+            }
+            let result = command
+                .current_dir(workspace.path())
+                .args([
+                    "check",
+                    "--offline",
+                    "--locked",
+                    "-p",
+                    host,
+                    "--no-default-features",
+                    "--features",
+                    features,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn selected_packages_are_real_separate_dependencies() {
+        let repo = crate::modules::repository_root().unwrap();
+        let original = crate::hash_file(&repo.join("Cargo.lock")).unwrap();
+        let workspace = Composition::prepare(&repo, &["async-queue".to_owned()]).unwrap();
+        assert!(
+            !workspace
+                .path()
+                .join("platform/modules/sync-queue")
+                .exists()
+        );
+        for (package, side, other) in [
+            ("nanofaas-cli", "cli", "server"),
+            ("nanofaas-control-plane", "server", "cli"),
+        ] {
+            let result = Command::new("cargo")
+                .current_dir(workspace.path())
+                .args([
+                    "tree",
+                    "--locked",
+                    "--offline",
+                    "--edges",
+                    "normal,build",
+                    "--format",
+                    "{p}:{f}",
+                    "-p",
+                    package,
+                    "--features",
+                    "async-queue",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let text = String::from_utf8_lossy(&result.stdout);
+            let unit = text
+                .lines()
+                .find(|line| line.contains("nanofaas-async-queue v"))
+                .unwrap();
+            assert!(
+                unit.contains(&format!(":{side}")) && !unit.contains(&format!(":{other}")),
+                "{unit}"
+            );
+            assert!(!text.contains("nanofaas-sync-queue v"));
+        }
+        assert_eq!(
+            original,
+            crate::hash_file(&repo.join("Cargo.lock")).unwrap()
+        );
+    }
+}

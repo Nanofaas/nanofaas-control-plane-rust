@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Check selected standalone module crate boundaries without resolving Cargo."""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST_PARTS = {"control-plane", "cli", "xtask", "scheduler"}
+# Generated host compositions supply this probe crate to the provider adapter.
+HOST_ADAPTER_IMPORTS = {"nanofaas_containerd_transport_probe"}
+DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
+
+
+def rust_name(name: str) -> str:
+    return name.replace("-", "_")
+
+
+def manifest_paths(manifest: dict):
+    """Yield every dependency declaration, including target and renamed tables."""
+    def visit(value, table_name=""):
+        if not isinstance(value, dict):
+            return
+        for key, child in value.items():
+            if key in DEPENDENCY_TABLES:
+                if isinstance(child, dict):
+                    for dependency_name, declaration in child.items():
+                        if isinstance(declaration, dict) and isinstance(declaration.get("path"), str):
+                            yield dependency_name, declaration["path"], f"{table_name}{key}"
+            elif key == "target" and isinstance(child, dict):
+                for target, tables in child.items():
+                    yield from visit(tables, f"target.{target}.")
+    yield from visit(manifest)
+
+
+def selected_roots(root: Path, selected: list[str], external: dict[str, Path]):
+    """Resolve only explicit selections; never inspect unrelated module folders."""
+    result = {}
+    for identity in selected:
+        if identity in external:
+            result[identity] = external[identity].resolve()
+        elif "@" not in identity:
+            result[identity] = (root / "platform/modules" / identity).resolve()
+    return result
+
+
+def read_manifest(path: Path):
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"cannot read Cargo manifest {path}: {error}") from error
+
+
+def source_files(package: Path):
+    for folder in ("src", "api", "cli"):
+        base = package / folder
+        if base.exists():
+            yield from (path for path in base.rglob("*.rs") if path.is_file())
+    lib = package / "lib.rs"
+    if lib.is_file():
+        yield lib
+
+
+def check(root: Path, selected: list[str], external: dict[str, Path] | None = None) -> list[str]:
+    errors = []
+    external = external or {}
+    roots = selected_roots(root, selected, external)
+    selected_set = set(selected)
+    if len(selected_set) != len(selected):
+        errors.append("duplicate selected module id")
+    unknown = sorted(identity for identity, path in roots.items() if not (path / "Cargo.toml").is_file())
+    unknown.extend(sorted(selected_set - roots.keys()))
+    if unknown:
+        errors.append(f"selected modules have no standalone Cargo crate: {', '.join(unknown)}")
+    for module_id in sorted(selected_set & roots.keys()):
+        package = roots[module_id]
+        manifest_path = package / "Cargo.toml"
+        manifest = read_manifest(manifest_path)
+        own_crate = rust_name(manifest.get("lib", {}).get("name", manifest["package"]["name"]))
+        allowed_imports = {
+            own_crate,
+            "nanofaas_core_api",
+            "nanofaas_protocol",
+            "nanofaas_execution_runtime",
+            *HOST_ADAPTER_IMPORTS,
+        }
+
+        # Inspect the complete path-dependency closure. This catches optional,
+        # build and dev edges without asking Cargo to unify features.
+        queue = [manifest_path]
+        visited = set()
+        while queue:
+            current_manifest = queue.pop()
+            current_manifest = current_manifest.resolve()
+            if current_manifest in visited:
+                continue
+            visited.add(current_manifest)
+            current_root = current_manifest.parent
+            current = read_manifest(current_manifest)
+            package_name = current.get("lib", {}).get("name", current.get("package", {}).get("name", ""))
+            if package_name:
+                allowed_imports.add(rust_name(package_name))
+            for dep_name, relative, kind in manifest_paths(current):
+                allowed_imports.add(rust_name(dep_name))
+                destination = (current_root / relative).resolve()
+                if not destination.is_relative_to(root.resolve()):
+                    errors.append(f"{module_id}: {kind} dependency {dep_name} escapes repository")
+                    continue
+                if any(part in HOST_PARTS for part in destination.parts):
+                    errors.append(f"{module_id}: {kind} dependency {dep_name} points into host crate {destination}")
+                    continue
+                dep_manifest = destination / "Cargo.toml"
+                if not dep_manifest.is_file():
+                    errors.append(f"{module_id}: {kind} path dependency {dep_name} has no Cargo.toml")
+                    continue
+                if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
+                    errors.append(f"{module_id}: path dependency {dep_name} reaches another module implementation")
+                queue.append(dep_manifest)
+
+        descriptor = package / "module.properties"
+        cli_enabled = None
+        if descriptor.is_file():
+            for line in descriptor.read_text(encoding="utf-8").splitlines():
+                if line.startswith("cli="):
+                    cli_enabled = line.partition("=")[2].strip().lower() == "true"
+        for file in source_files(package):
+            try:
+                source = file.read_text(encoding="utf-8")
+            except OSError as error:
+                errors.append(f"{module_id}: cannot read {file}: {error}")
+                continue
+            relative = file.relative_to(package).as_posix()
+            # Files owned by the selected module only are scanned. Host-side
+            # #[path] adapters live outside this tree and are intentionally excluded.
+            imported_module_crates = {
+                name for name in re.findall(r"\b(nanofaas_[a-zA-Z0-9_]+)\s*::", source)
+                if name not in allowed_imports and name != own_crate
+            }
+            for other_crate in sorted(imported_module_crates):
+                errors.append(f"{module_id}: {relative} imports another module implementation ({other_crate})")
+            if relative.startswith("api/") and re.search(
+                r"\b(?:crate|self|super)::\s*(?:\{\s*)?(?:server|cli)\b", source
+            ):
+                errors.append(f"{module_id}: API layer imports server or CLI")
+            if relative.startswith("cli/") and re.search(
+                r"\b(?:crate|self|super)::\s*(?:\{\s*)?server\b", source
+            ):
+                errors.append(f"{module_id}: CLI layer imports server")
+
+        if cli_enabled is False:
+            cli_source = package / "cli/mod.rs"
+            if not cli_source.is_file():
+                errors.append(f"{module_id}: cli=false requires cli/mod.rs with empty COMMANDS")
+            else:
+                source = cli_source.read_text(encoding="utf-8")
+                empty_commands = re.search(
+                    r"pub\s+const\s+COMMANDS\s*:\s*&\s*\[\s*&\s*str\s*\]\s*=\s*&\s*\[\s*\]\s*;",
+                    source,
+                )
+                if not empty_commands:
+                    errors.append(f"{module_id}: cli=false must expose an empty cli::COMMANDS")
+    return errors
+
+
+def self_test() -> bool:
+    """Small negative fixtures exercise each independent policy check."""
+    import tempfile
+
+    def fixture(module_source="", api_source="//! API\n", cli_source="pub const COMMANDS: &[&str] = &[];\n",
+                manifest_extra="", descriptor="cli=false\n"):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        package = root / "platform/modules/sample"
+        (package / "src").mkdir(parents=True)
+        (package / "api").mkdir()
+        (package / "cli").mkdir()
+        (package / "Cargo.toml").write_text(
+            '[package]\nname="nanofaas-sample"\nversion="0.1.0"\nedition="2024"\n'
+            + manifest_extra,
+            encoding="utf-8",
+        )
+        (package / "module.properties").write_text(descriptor, encoding="utf-8")
+        (package / "src/lib.rs").write_text(module_source, encoding="utf-8")
+        (package / "api/mod.rs").write_text(api_source, encoding="utf-8")
+        (package / "cli/mod.rs").write_text(cli_source, encoding="utf-8")
+        return tmp, root
+
+    cases = [
+        ("host path dependency", dict(manifest_extra='[dependencies]\nhost={path="../../../crates/control-plane"}\n')),
+        ("cross-module import", dict(module_source='use nanofaas_other::server::Thing;\n')),
+        ("API to server", dict(api_source='use crate::server::Thing;\n')),
+        ("CLI to server", dict(cli_source='use crate::server::Thing;\npub const COMMANDS: &[&str] = &[];\n')),
+        ("nonempty no-op CLI", dict(cli_source='pub const COMMANDS: &[&str] = &["run"];\n')),
+        ("optional path dependency", dict(manifest_extra='[dependencies]\nother={path="../../other", optional=true}\n')),
+        ("dev path dependency", dict(manifest_extra='[dev-dependencies]\nother={path="../../other"}\n')),
+    ]
+    # Add a second module target to the optional/dev dependency cases.
+    passed = True
+    for label, kwargs in cases:
+        temp, root = fixture(**kwargs)
+        try:
+            if label in {"cross-module import", "optional path dependency", "dev path dependency"}:
+                other = root / "platform/modules/other"
+                other.mkdir(parents=True)
+                (other / "Cargo.toml").write_text('[package]\nname="other"\nversion="0.1.0"\n', encoding="utf-8")
+            errors = check(root, ["sample"])
+            if not errors:
+                print(f"self-test failed: {label} violation was accepted", file=sys.stderr)
+                passed = False
+            else:
+                print(f"self-test passed: {label}")
+        finally:
+            temp.cleanup()
+    temp, root = fixture(module_source="use nanofaas_containerd_transport_probe::Client;\n")
+    try:
+        if check(root, ["sample"]):
+            print("self-test failed: generated host adapter import was rejected", file=sys.stderr)
+            passed = False
+        else:
+            print("self-test passed: generated host adapter import is allowed")
+    finally:
+        temp.cleanup()
+    return passed
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--selected", nargs="*", default=[], metavar="ID")
+    parser.add_argument("--external", action="append", default=[], metavar="ID=PATH",
+                        help="source directory for a selected external module identity; repeatable")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return 0 if self_test() else 1
+    try:
+        external = {}
+        for value in args.external:
+            identity, separator, path = value.partition("=")
+            if not separator or not identity or not path or identity in external:
+                print("--external expects unique ID=PATH entries", file=sys.stderr)
+                return 2
+            external[identity] = Path(path)
+        errors = check(ROOT, args.selected, external)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    print(f"selected crate boundaries passed ({len(args.selected)} modules)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

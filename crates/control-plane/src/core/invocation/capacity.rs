@@ -191,10 +191,7 @@ pub(crate) enum QueueMetric {
     Admitted(InvocationKind),
     /// Only queue publication/sync-gateway paths construct this; the core has
     /// no queue and must not infer a refusal from a direct capacity/quota 429.
-    #[cfg_attr(
-        not(any(feature = "async-queue", feature = "sync-queue")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(queue_runtime), allow(dead_code))]
     Refused(InvocationKind),
     Replayed(InvocationKind),
 }
@@ -663,7 +660,7 @@ impl CapacityRegistry {
 
     /// Listeners that refer back to this registry or their owner must capture a
     /// Weak reference, so the stored listener cannot keep its own owner alive.
-    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(any(test, queue_runtime))]
     pub(crate) fn add_capacity_listener<F>(&self, listener: F)
     where
         F: Fn(&str) + Send + Sync + 'static,
@@ -878,7 +875,7 @@ impl CapacityRegistry {
     /// Exact locked read used by the engine gate: is this generation the function's
     /// current active one? Allocation-free; it takes the entry mutex and is not
     /// lock-free.
-    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(any(test, queue_runtime))]
     pub(crate) fn is_active(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         entries
@@ -1284,7 +1281,7 @@ impl CapacityRegistry {
     /// Exact locked readiness read used as the engine's in-gate runnable observation.
     /// Allocation-free; it observes, it does not reserve. Authoritative acquisition is
     /// still the lifecycle's `try_acquire` outside the gate.
-    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(any(test, queue_runtime))]
     pub(crate) fn can_dispatch(&self, generation: &FunctionGeneration) -> bool {
         let entries = self.inner.entries();
         // Only the current generation can be ACTIVE; retired generations retained for
@@ -1319,7 +1316,7 @@ impl CapacityRegistry {
 
     /// Active generation by name. Production queue admission resolves this at
     /// initial ticket publication; it never creates a standalone entry.
-    #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(any(test, queue_runtime))]
     pub(crate) fn active_generation(&self, function: &str) -> Option<FunctionGeneration> {
         let entries = self.inner.entries();
         let current = entries.get(function)?.current.as_ref()?;
@@ -2169,7 +2166,7 @@ fn mint_generation(function: &str) -> Result<FunctionGeneration, CapacityError> 
 mod root_review;
 
 #[cfg(all(test, feature = "async-queue"))]
-#[path = "../../../tests/support/queue_metrics_review.rs"]
+#[path = "../../../../../platform/modules/async-queue/tests/support/queue_metrics_review.rs"]
 mod queue_metrics_review;
 
 #[cfg(test)]
@@ -3006,5 +3003,5 @@ mod controller_state_tests {
 }
 
 #[cfg(all(test, feature = "concurrency-control"))]
-#[path = "../../../tests/support/governor_capacity_root_review.rs"]
+#[path = "../../../../../platform/modules/concurrency-control/tests/support/governor_capacity_root_review.rs"]
 mod governor_capacity_root_review;

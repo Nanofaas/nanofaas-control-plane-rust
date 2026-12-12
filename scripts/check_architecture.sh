@@ -9,4 +9,4 @@ mkdir -p "$output"
 python3 scripts/check_architecture_dependencies.py --self-test
 python3 scripts/check_architecture_dependencies.py --output "$output/dependencies.json"
 cargo test --manifest-path tools/architecture/Cargo.toml --locked --offline
-cargo run --manifest-path tools/architecture/Cargo.toml --locked --offline -- . --json > "$output/source.json"
+python3 scripts/check_module_sources.py > "$output/source.json"

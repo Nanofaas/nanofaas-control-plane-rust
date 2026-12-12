@@ -23,10 +23,29 @@ mod modules;
 mod openapi_composition;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(queue_runtime)");
+    println!("cargo:rustc-check-cfg=cfg(external_queue)");
+    let external = env::var_os("CARGO_FEATURE_EXTERNAL_QUEUE_RUNTIME").is_some();
+    if external {
+        println!("cargo:rustc-cfg=external_queue");
+    }
+    if external
+        || env::var_os("CARGO_FEATURE_ASYNC_QUEUE").is_some()
+        || env::var_os("CARGO_FEATURE_SYNC_QUEUE").is_some()
+    {
+        println!("cargo:rustc-cfg=queue_runtime");
+    }
+    // Direct feature builds include the WASM adapter by path. Its standalone
+    // test feature is never enabled in the host production manifest.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"test-support\"))");
+    println!("cargo:rustc-check-cfg=cfg(composed_modules)");
+    println!("cargo:rerun-if-changed=.selected-modules");
+    if std::path::Path::new(".selected-modules").is_file() {
+        println!("cargo:rustc-cfg=composed_modules");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support/openapi_composition.rs");
     println!("cargo:rerun-if-changed=../../xtask/src/modules.rs");
-    // Cargo tracks the module descriptors through include_str! in modules.rs.
     for variable in [
         "NANOFAAS_BUILD_REVISION",
         "NANOFAAS_BUILD_DIRTY",
@@ -77,6 +96,10 @@ fn guard_direct_cargo_features() {
     for id in &known {
         let variable = format!("CARGO_FEATURE_{}", id.to_uppercase().replace('-', "_"));
         if env::var_os(&variable).is_some() {
+            let descriptor = modules::module_root(id)
+                .expect("known feature")
+                .join("module.properties");
+            println!("cargo:rerun-if-changed={}", descriptor.display());
             selected.push(id.clone());
         }
     }
@@ -125,23 +148,26 @@ fn compose_openapi(one_shot: bool) {
     let mut fragments = Vec::new();
     if env::var_os("CARGO_FEATURE_BUILD_METADATA").is_some() {
         let fragment_path =
-            manifest_dir.join("src/modules/build_metadata/openapi/build-metadata.json");
+            manifest_dir.join("../../platform/modules/build-metadata/openapi/build-metadata.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("build-metadata".to_string(), read_json(&fragment_path)));
     }
     if env::var_os("CARGO_FEATURE_ASYNC_QUEUE").is_some() {
-        let fragment_path = manifest_dir.join("src/modules/async_queue/openapi/async-queue.json");
+        let fragment_path =
+            manifest_dir.join("../../platform/modules/async-queue/openapi/async-queue.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("async-queue".to_string(), read_json(&fragment_path)));
     }
     if env::var_os("CARGO_FEATURE_SYNC_QUEUE").is_some() {
-        let fragment_path = manifest_dir.join("src/modules/sync_queue/openapi/sync-queue.json");
+        let fragment_path =
+            manifest_dir.join("../../platform/modules/sync-queue/openapi/sync-queue.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("sync-queue".to_string(), read_json(&fragment_path)));
     }
 
     if env::var_os("CARGO_FEATURE_FORECASTING").is_some() {
-        let fragment_path = manifest_dir.join("src/modules/forecasting/openapi/forecasting.json");
+        let fragment_path =
+            manifest_dir.join("../../platform/modules/forecasting/openapi/forecasting.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         let mut fragment = read_json(&fragment_path);
         if env::var_os("CARGO_FEATURE_FORECASTING_WASM").is_some() {
@@ -165,7 +191,7 @@ fn compose_openapi(one_shot: bool) {
 
     if env::var_os("CARGO_FEATURE_RUNTIME_CONFIG").is_some() {
         let fragment_path =
-            manifest_dir.join("src/modules/runtime_config/openapi/runtime-config.json");
+            manifest_dir.join("../../platform/modules/runtime-config/openapi/runtime-config.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("runtime-config".to_string(), read_json(&fragment_path)));
     }
@@ -174,7 +200,7 @@ fn compose_openapi(one_shot: bool) {
     // the public module selects the pinned fragment.
     if env::var_os("CARGO_FEATURE_P2P_DISCOVERY").is_some() {
         let fragment_path =
-            manifest_dir.join("src/modules/p2p_discovery/openapi/p2p-discovery.json");
+            manifest_dir.join("../../platform/modules/p2p-discovery/openapi/p2p-discovery.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push(("p2p-discovery".to_string(), read_json(&fragment_path)));
     }
@@ -189,8 +215,9 @@ fn compose_openapi(one_shot: bool) {
         None
     };
     if let Some(fragment) = offload_fragment {
-        let fragment_path =
-            manifest_dir.join(format!("src/modules/offload/openapi/{fragment}.json"));
+        let fragment_path = manifest_dir.join(format!(
+            "../../platform/modules/offload/openapi/{fragment}.json"
+        ));
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push((fragment.to_owned(), read_json(&fragment_path)));
     }

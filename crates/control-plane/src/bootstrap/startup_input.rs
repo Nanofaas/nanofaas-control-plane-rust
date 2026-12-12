@@ -14,9 +14,9 @@
 //! limits stay strict and are validated by [`Config::validate`].
 
 use crate::boot_duration::{ParsedDuration, parse as parse_boot_duration};
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use crate::config::AdmissionProfile;
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use crate::config::default_initial_strategy;
 use crate::config::{
     Config, DEFAULT_HTTP_POOL_CONNECT_TIMEOUT_MS, DEFAULT_HTTP_POOL_EVICTION_INTERVAL_MS,
@@ -286,7 +286,7 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
 /// Queue-module selection inputs. They are recognized when either queue
 /// feature is compiled; otherwise the same properties fail closed through
 /// [`UNSUPPORTED_INPUTS`].
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 const QUEUE_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.admission.profile", "NANOFAAS_ADMISSION_PROFILE"),
     (
@@ -296,7 +296,7 @@ const QUEUE_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.scheduler.strategy", "NANOFAAS_SCHEDULER_STRATEGY"),
 ];
 
-#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(not(queue_runtime))]
 const QUEUE_INPUTS: &[(&str, &str)] = &[];
 
 /// The eight `sync-queue.*` settings are recognized only with the sync module.
@@ -961,11 +961,11 @@ struct ParseState {
     http_pool_inactivity_ms: i32,
     #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
     one_shot_requested: bool,
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     admission_profile: Option<AdmissionProfile>,
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     async_enabled: Option<bool>,
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     initial_strategy: Option<String>,
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     containerd_selected: bool,
@@ -995,11 +995,11 @@ impl ParseState {
             http_pool_inactivity_ms: 0,
             #[cfg(all(feature = "ordinary-offload-preview", not(offload_one_shot)))]
             one_shot_requested: false,
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             admission_profile: None,
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             async_enabled: None,
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             initial_strategy: None,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd_selected: false,
@@ -1612,15 +1612,15 @@ fn apply_canonical_value(
                 parse_controller_override(source, value)?
                     .unwrap_or_else(default_concurrency_control_total_budget);
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         "nanofaas.admission.profile" => {
             state.admission_profile = parse_admission_profile(source, value)?;
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         "nanofaas.invocation.async-enabled" => {
             state.async_enabled = parse_async_enabled(value);
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         "nanofaas.scheduler.strategy" => {
             state.initial_strategy = parse_initial_strategy(value);
         }
@@ -1779,7 +1779,7 @@ fn parse_sync_duration(source: &str, property: &str, value: &str) -> Result<i128
     }
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn parse_admission_profile(source: &str, value: &str) -> Result<Option<AdmissionProfile>, String> {
     // Java `SchedulerConfiguration.admissionProfile`: a blank value inherits the
     // strategy-derived default; otherwise trim (chars <= U+0020), uppercase with
@@ -1799,7 +1799,7 @@ fn parse_admission_profile(source: &str, value: &str) -> Result<Option<Admission
     }
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn parse_async_enabled(value: &str) -> Option<bool> {
     // Java `Boolean.parseBoolean(explicit.trim())`: case-insensitive "true" is
     // the only true value; every other nonblank value is false, not an error.
@@ -1813,7 +1813,7 @@ fn parse_async_enabled(value: &str) -> Option<bool> {
     )
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn parse_initial_strategy(value: &str) -> Option<String> {
     // Java returns the explicit nonblank strategy untrimmed; StrategyRegistry
     // validates availability separately.
@@ -1859,7 +1859,7 @@ fn apply_environment(state: &mut ParseState, environment: &Environment) -> Resul
     // spelling; the hyphenated `..._ASYNC_ENABLED` is accepted as an alias, with
     // the canonical spelling winning when both are present. A command-line
     // value, including a blank one, keeps its precedence.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     if !state.explicit.contains("nanofaas.invocation.async-enabled")
         && environment
             .get("NANOFAAS_INVOCATION_ASYNCENABLED")
@@ -1999,7 +1999,7 @@ fn finalize(state: &mut ParseState) -> Result<(), String> {
             "nanofaas.offload.one-shot.enabled: one-shot requires the runtime to be built".into(),
         );
     }
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         state.config.admission_profile = state.admission_profile.unwrap_or_default();
         state.config.async_enabled = state
@@ -2187,8 +2187,7 @@ fn reject_unsupported_environment(environment: &Environment) -> Result<(), Strin
 fn is_supported_env(key: &str) -> bool {
     supported_inputs().any(|(_, env)| env == key)
         || REMOVED_CALLBACK_INPUTS.iter().any(|(_, env)| *env == key)
-        || (cfg!(any(feature = "async-queue", feature = "sync-queue"))
-            && key == ASYNC_ENABLED_ENV_ALIAS)
+        || (cfg!(queue_runtime) && key == ASYNC_ENABLED_ENV_ALIAS)
 }
 
 fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
@@ -3532,7 +3531,7 @@ mod tests {
             assert_eq!(selected.initial_strategy, "shared-queue");
         }
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
-        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+        #[cfg(not(queue_runtime))]
         {
             assert!(
                 scheduler.contains("nanofaas.scheduler.strategy"),
@@ -3540,7 +3539,7 @@ mod tests {
             );
             assert!(scheduler.contains("scheduler modules"), "{scheduler}");
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         {
             assert!(
                 scheduler.contains("initial scheduler strategy"),

@@ -1,0 +1,35 @@
+[package]
+name = "nanofaas-forecasting-wasm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[lib]
+name = "nanofaas_forecasting_wasm"
+path = "src/lib.rs"
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api", "dep:wasmi"]
+cli = []
+test-support = ["server"]
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api", optional = true }
+wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
+
+[dev-dependencies]
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
+required-features = ["server"]
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli"]

@@ -1,6 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use xtask::{Profile, describe_selection, resolve_selection, run_build, run_cli_build};
+use xtask::{Profile, describe_selection, resolve_selection, run_selected_build, run_selected_cli};
+use xtask::{modules::repository_root, selection::Selection};
 
 mod recipe;
 
@@ -87,7 +88,7 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
                 "recipe: {}\nprofile: {}\n{}",
                 recipe.name,
                 recipe.profile.as_str(),
-                describe_selection(&recipe.modules)
+                describe_selection(&recipe.modules.ids)
             );
         }
         RecipeCommand::Assemble => {
@@ -101,18 +102,19 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             } else {
                 output.clone()
             };
-            let result = run_build(&recipe.modules, recipe.profile, &server_output, &repo)?;
+            let result =
+                run_selected_build(&recipe.modules, recipe.profile, &server_output, &repo)?;
             println!("artifact manifest: {}", result.manifest_path.display());
             if recipe.cli {
                 let cli =
-                    run_cli_build(&recipe.modules, recipe.profile, &output.join("cli"), &repo)?;
+                    run_selected_cli(&recipe.modules, recipe.profile, &output.join("cli"), &repo)?;
                 println!("CLI artifact manifest: {}", cli.display());
             }
         }
         RecipeCommand::Cli => {
             let recipe = recipe::Recipe::load(&recipe_path.ok_or("--recipe <file> is required")?)?;
             let output = output.ok_or("--output <directory> is required")?;
-            let manifest = run_cli_build(
+            let manifest = run_selected_cli(
                 &recipe.modules,
                 recipe.profile,
                 &output,
@@ -147,22 +149,29 @@ fn modules_command(args: &[String]) -> Result<(), String> {
         return Err(format!("unknown modules subcommand {subcommand}"));
     }
     let options = parse_selector_options(&args[1..])?;
-    let requested = resolve_selection(options.preset.as_deref(), options.modules.as_deref())?;
-    println!("{}", describe_selection(&requested));
+    let requested = options.resolve()?;
+    println!("{}", describe_selection(&requested.ids));
     Ok(())
 }
 
 fn build_command(args: &[String]) -> Result<(), String> {
     let mut selector = SelectorOptions::default();
     let mut profile = Profile::Release;
+    let mut verify = false;
     let mut output: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
         let argument = args[index].clone();
         if let Some(value) = take_option_value(args, &mut index, "--preset")? {
             set_selector(&mut selector, SelectorKind::Preset, value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--module-sources-file")? {
+            if selector.sources.replace(value.into()).is_some() {
+                return Err("--module-sources-file specified more than once".into());
+            }
         } else if let Some(value) = take_option_value(args, &mut index, "--modules")? {
             set_selector(&mut selector, SelectorKind::Modules, value)?;
+        } else if argument == "--verify" && !verify {
+            verify = true;
         } else if let Some(value) = take_option_value(args, &mut index, "--profile")? {
             profile = Profile::parse(&value)?;
         } else if let Some(value) = take_option_value(args, &mut index, "--output")? {
@@ -176,10 +185,13 @@ fn build_command(args: &[String]) -> Result<(), String> {
         }
         index += 1;
     }
-    let requested = resolve_selection(selector.preset.as_deref(), selector.modules.as_deref())?;
+    let requested = selector.resolve()?;
     let output = output.ok_or_else(|| "--output <directory> is required".to_string())?;
     let repo = repository_root()?;
-    let outcome = run_build(&requested, profile, &output, &repo)?;
+    if verify {
+        xtask::verify::run(&repo, &requested)?;
+    }
+    let outcome = run_selected_build(&requested, profile, &output, &repo)?;
     println!(
         "artifact manifest: {}\nmodules: {}\nbinary sha256: {}",
         outcome.manifest_path.display(),
@@ -203,6 +215,23 @@ enum SelectorKind {
 struct SelectorOptions {
     preset: Option<String>,
     modules: Option<String>,
+    sources: Option<PathBuf>,
+}
+
+impl SelectorOptions {
+    fn resolve(self) -> Result<Selection, String> {
+        if let Some(file) = self.sources {
+            if self.preset.is_some() || self.modules.is_some() {
+                return Err(
+                    "--module-sources-file cannot be combined with --preset or --modules".into(),
+                );
+            }
+            Selection::from_file(&file)
+        } else {
+            resolve_selection(self.preset.as_deref(), self.modules.as_deref())
+                .map(Selection::official)
+        }
+    }
 }
 
 fn parse_selector_options(args: &[String]) -> Result<SelectorOptions, String> {
@@ -212,6 +241,10 @@ fn parse_selector_options(args: &[String]) -> Result<SelectorOptions, String> {
         let argument = args[index].clone();
         if let Some(value) = take_option_value(args, &mut index, "--preset")? {
             set_selector(&mut selector, SelectorKind::Preset, value)?;
+        } else if let Some(value) = take_option_value(args, &mut index, "--module-sources-file")? {
+            if selector.sources.replace(value.into()).is_some() {
+                return Err("--module-sources-file specified more than once".into());
+            }
         } else if let Some(value) = take_option_value(args, &mut index, "--modules")? {
             set_selector(&mut selector, SelectorKind::Modules, value)?;
         } else if argument.starts_with('-') {
@@ -268,16 +301,11 @@ fn take_option_value(
     Ok(None)
 }
 
-fn repository_root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "cannot locate the workspace root".to_string())
-}
-
 fn print_usage() {
     println!("Usage:");
     println!("  xtask modules list");
+    println!("  xtask modules validate --module-sources-file <json>");
+    println!("  xtask build --module-sources-file <json> [--verify] --output <directory>");
     println!("  xtask modules validate --preset core|java-default");
     println!("  xtask modules validate --modules <comma,list>");
     println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");

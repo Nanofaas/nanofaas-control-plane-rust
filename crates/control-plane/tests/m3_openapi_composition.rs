@@ -39,11 +39,12 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
     }
 }
 
+#[cfg(feature = "async-queue")]
 #[test]
 fn pinned_async_fragment_removes_501_and_adds_the_202_enqueue_response() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let async_fragment = read_json(&manifest_path(
-        "src/modules/async_queue/openapi/async-queue.json",
+        "../../platform/modules/async-queue/openapi/async-queue.json",
     ));
     let composed = compose(&core, &[("async-queue".to_string(), async_fragment)])
         .expect("the pinned async overlay composes over the core document");
@@ -68,11 +69,12 @@ fn pinned_async_fragment_removes_501_and_adds_the_202_enqueue_response() {
     );
 }
 
+#[cfg(feature = "sync-queue")]
 #[test]
 fn pinned_sync_fragment_adds_the_door_specific_429_headers() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let sync_fragment = read_json(&manifest_path(
-        "src/modules/sync_queue/openapi/sync-queue.json",
+        "../../platform/modules/sync-queue/openapi/sync-queue.json",
     ));
     let composed = compose(&core, &[("sync-queue".to_string(), sync_fragment)])
         .expect("the pinned sync overlay composes over the core document");
@@ -92,17 +94,22 @@ fn pinned_sync_fragment_adds_the_door_specific_429_headers() {
     );
 }
 
+#[cfg(all(
+    feature = "async-queue",
+    feature = "sync-queue",
+    feature = "build-metadata"
+))]
 #[test]
 fn sync_and_async_and_metadata_compose_in_lexicographic_module_order() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let async_fragment = read_json(&manifest_path(
-        "src/modules/async_queue/openapi/async-queue.json",
+        "../../platform/modules/async-queue/openapi/async-queue.json",
     ));
     let sync_fragment = read_json(&manifest_path(
-        "src/modules/sync_queue/openapi/sync-queue.json",
+        "../../platform/modules/sync-queue/openapi/sync-queue.json",
     ));
     let metadata = read_json(&manifest_path(
-        "src/modules/build_metadata/openapi/build-metadata.json",
+        "../../platform/modules/build-metadata/openapi/build-metadata.json",
     ));
     let composed = compose(
         &core,
@@ -125,14 +132,15 @@ fn sync_and_async_and_metadata_compose_in_lexicographic_module_order() {
     assert!(composed["paths"]["/modules/build-metadata"]["get"].is_object());
 }
 
+#[cfg(all(feature = "async-queue", feature = "build-metadata"))]
 #[test]
 fn async_and_build_metadata_compose_together_in_module_order() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let async_fragment = read_json(&manifest_path(
-        "src/modules/async_queue/openapi/async-queue.json",
+        "../../platform/modules/async-queue/openapi/async-queue.json",
     ));
     let metadata = read_json(&manifest_path(
-        "src/modules/build_metadata/openapi/build-metadata.json",
+        "../../platform/modules/build-metadata/openapi/build-metadata.json",
     ));
     let composed = compose(
         &core,
@@ -510,14 +518,15 @@ fn overlays_can_patch_multiple_operations_in_one_fragment() {
     );
 }
 
+#[cfg(all(feature = "forecasting", feature = "runtime-config"))]
 #[test]
 fn forecast_trace_fragment_composes_with_and_without_runtime_config() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let forecast = read_json(&manifest_path(
-        "src/modules/forecasting/openapi/forecasting.json",
+        "../../platform/modules/forecasting/openapi/forecasting.json",
     ));
     let runtime_config = read_json(&manifest_path(
-        "src/modules/runtime_config/openapi/runtime-config.json",
+        "../../platform/modules/runtime-config/openapi/runtime-config.json",
     ));
     for include_runtime_config in [false, true] {
         let mut fragments = vec![("forecasting".into(), forecast.clone())];
@@ -550,11 +559,12 @@ fn forecast_trace_fragment_composes_with_and_without_runtime_config() {
     assert!(core["paths"].get("/v1/admin/forecasting/trace").is_none());
 }
 
+#[cfg(feature = "p2p-discovery")]
 #[test]
 fn p2p_fragment_composes_the_pinned_admin_operations() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let p2p = read_json(&manifest_path(
-        "src/modules/p2p_discovery/openapi/p2p-discovery.json",
+        "../../platform/modules/p2p-discovery/openapi/p2p-discovery.json",
     ));
     let document =
         compose(&core, &[("p2p-discovery".into(), p2p.clone())]).expect("P2P fragment composes");
@@ -594,8 +604,25 @@ fn p2p_fragment_composes_the_pinned_admin_operations() {
 fn embedded_p2p_operations_are_selected_only_by_the_public_feature() {
     let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
         .expect("valid embedded OpenAPI");
+    if !cfg!(feature = "p2p-discovery") {
+        assert!(
+            !document["paths"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with("/v1/admin/p2p/"))
+        );
+        assert!(
+            !document["components"]["schemas"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with("P2p"))
+        );
+        return;
+    }
     let p2p = read_json(&manifest_path(
-        "src/modules/p2p_discovery/openapi/p2p-discovery.json",
+        "../../platform/modules/p2p-discovery/openapi/p2p-discovery.json",
     ));
     let enabled = cfg!(feature = "p2p-discovery");
     for (path, operations) in p2p["paths"].as_object().unwrap() {
@@ -611,15 +638,21 @@ fn embedded_p2p_operations_are_selected_only_by_the_public_feature() {
 fn embedded_one_shot_operations_follow_the_runtime_profile() {
     let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
         .expect("valid embedded OpenAPI");
-    let fragment = read_json(&manifest_path(
-        "src/modules/offload/openapi/offload-one-shot.json",
-    ));
     let one_shot = cfg!(offload_one_shot);
-    for (path, operations) in fragment["paths"].as_object().unwrap() {
-        assert_eq!(
-            document["paths"].get(path),
-            one_shot.then_some(operations),
-            "{path}"
+    if one_shot {
+        let fragment = read_json(&manifest_path(
+            "../../platform/modules/offload/openapi/offload-one-shot.json",
+        ));
+        for (path, operations) in fragment["paths"].as_object().unwrap() {
+            assert_eq!(document["paths"].get(path), Some(operations), "{path}");
+        }
+    } else {
+        assert!(
+            !document["paths"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with("/v1/admin/offload/one-shot/"))
         );
     }
 
@@ -644,11 +677,12 @@ fn embedded_one_shot_operations_follow_the_runtime_profile() {
     }
 }
 
+#[cfg(feature = "offload")]
 #[test]
 fn pinned_offload_fragment_preserves_both_one_shot_admin_protocols() {
     let core = read_json(&manifest_path("src/openapi/core.json"));
     let offload = read_json(&manifest_path(
-        "src/modules/offload/openapi/offload-one-shot.json",
+        "../../platform/modules/offload/openapi/offload-one-shot.json",
     ));
     let document = compose(&core, &[("offload".into(), offload.clone())])
         .expect("the pinned offload fragment composes over the core document");

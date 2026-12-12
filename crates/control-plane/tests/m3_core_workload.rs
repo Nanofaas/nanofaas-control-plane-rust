@@ -3,7 +3,7 @@
 //! engine and sync-module families stay queue-feature-scoped, matching the
 //! original strategy-conditional workload binder wiring.
 
-#![cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#![cfg(not(queue_runtime))]
 
 mod common;
 

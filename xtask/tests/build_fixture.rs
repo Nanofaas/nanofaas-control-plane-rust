@@ -142,6 +142,44 @@ fn core_build_writes_a_manifest_for_the_actual_binary() {
 fn exact_feature_build_records_the_compiled_module() {
     let fixture = Fixture::new("metadata", "fn main() {}\n");
     let output = fixture.root.join("artifact-metadata");
+    let selection = ["build-metadata".to_string()];
+    let err = run_build(&selection, Profile::Dev, &output, &fixture.root).unwrap_err();
+    assert!(err.contains("Missing selected module"), "{err}");
+    assert!(!output.join("artifact-manifest.json").exists());
+
+    // A feature alone cannot attest that a module was linked. Compose a real package.
+    let server = fixture.root.join("crates/control-plane");
+    let cli = fixture.root.join("crates/cli");
+    let module = fixture.root.join("platform/modules/build-metadata");
+    for dir in [&server, &cli, &module] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+    }
+    let package = fs::read_to_string(fixture.root.join("Cargo.toml")).unwrap();
+    fs::write(
+        server.join("Cargo.toml"),
+        format!("{package}\n[dependencies]\n"),
+    )
+    .unwrap();
+    fs::write(
+        server.join("src/main.rs"),
+        "fn main() { nanofaas_build_metadata::run() }",
+    )
+    .unwrap();
+    fs::write(
+        cli.join("Cargo.toml"),
+        "[package]\nname='nanofaas-cli'\nversion='0.1.0'\nedition='2024'\n[dependencies]\n",
+    )
+    .unwrap();
+    fs::write(cli.join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(module.join("Cargo.toml"), "[package]\nname='nanofaas-build-metadata'\nversion='0.1.0'\nedition='2024'\n[features]\nserver=[]\ncli=[]\n").unwrap();
+    fs::write(module.join("src/lib.rs"), "pub fn run() {}").unwrap();
+    fs::write(module.join("module.properties"), "schemaVersion=1\nid=build-metadata\ndefaultEnabled=true\nrequires.strong=\nrequires.oneOf=\nrequires.weak=\nconflicts=\ncli=true\n").unwrap();
+    fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nresolver='3'\nmembers=['crates/*']\nexclude=['platform/modules/build-metadata']\n").unwrap();
+    run_git(&fixture.root, &["add", "."]);
+    run_git(
+        &fixture.root,
+        &["commit", "--quiet", "-m", "compose metadata"],
+    );
     let outcome = run_build(
         &["build-metadata".to_string()],
         Profile::Dev,

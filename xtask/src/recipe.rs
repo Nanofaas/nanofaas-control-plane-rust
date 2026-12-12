@@ -4,7 +4,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_yaml::Mapping;
-use xtask::{Profile, modules};
+use xtask::{
+    Profile,
+    selection::{Entry, Selection},
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,7 +27,7 @@ enum RecipeKind {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ControlPlane {
-    modules: Vec<String>,
+    modules: Vec<Entry>,
     profile: String,
     #[serde(default, skip_serializing_if = "is_false")]
     cli: bool,
@@ -36,7 +39,7 @@ fn is_false(value: &bool) -> bool {
 
 pub(crate) struct Recipe {
     pub(crate) name: String,
-    pub(crate) modules: Vec<String>,
+    pub(crate) modules: Selection,
     pub(crate) profile: Profile,
     pub(crate) cli: bool,
 }
@@ -60,7 +63,8 @@ impl Recipe {
             ));
         }
         validate_name(&name)?;
-        let modules = validate_modules(&control_plane.modules)?;
+        let modules = Selection::resolve(&control_plane.modules, path)
+            .map_err(|e| format!("controlPlane.modules: {e}"))?;
         let profile = Profile::parse(&control_plane.profile)
             .map_err(|error| format!("controlPlane.profile: {error}"))?;
         Ok(Self {
@@ -83,11 +87,6 @@ fn validate_name(name: &str) -> Result<(), String> {
     } else {
         Err("name must contain lowercase ASCII letters or digits separated by hyphens".into())
     }
-}
-
-fn validate_modules(requested: &[String]) -> Result<Vec<String>, String> {
-    let ids: Vec<_> = requested.iter().map(String::as_str).collect();
-    modules::validate(&ids).map_err(|error| format!("controlPlane.modules: {error}"))
 }
 
 pub(crate) fn convert(source: &Path, profile: &str, output: &Path) -> Result<(), String> {
@@ -121,8 +120,25 @@ fn project_java(source: &Path, profile: Profile) -> Result<(RecipeFile, Vec<Stri
     let name: String = take_field(&mut document, "", "name")?;
     validate_name(&name).map_err(|error| format!("name: {error}"))?;
     let mut control_plane: Mapping = take_field(&mut document, "", "controlPlane")?;
-    let requested: Vec<String> = take_field(&mut control_plane, "controlPlane.", "modules")?;
-    let modules = validate_modules(&requested)?;
+    let mut modules: Vec<Entry> = take_field(&mut control_plane, "controlPlane.", "modules")?;
+    let selected =
+        Selection::resolve(&modules, source).map_err(|e| format!("controlPlane.modules: {e}"))?;
+    if selected.external.is_empty() {
+        modules = selected.ids.into_iter().map(Entry::Official).collect();
+    } else {
+        for entry in &mut modules {
+            if let Entry::External(ext) = entry
+                && let Some(path) = &mut ext.path
+            {
+                *path = source
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(&*path)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
     if !control_plane
         .get("build")
         .is_some_and(serde_yaml::Value::is_mapping)
