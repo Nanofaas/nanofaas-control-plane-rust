@@ -67,6 +67,13 @@ call graph, or evaluate runtime reachability.
 
 ## Source ownership
 
+The [current package layout](selected-modules.md) places module code in
+`platform/modules/<id>` and shared packages in `platform/core`.
+`scripts/check_selected_crates.py` checks the selected manifests and imports.
+The repository audit adds all present packages to a disposable workspace.
+The rules below use historical logical owner names. The checker maps moved
+files to those owners where supported. Unresolved edges remain unverified.
+
 Version 24 separates `modules/<owner>/cli/` from server code within the same
 owner. Resolved server-to-extension and extension-to-server imports are forbidden,
 including declarations from the server root. The CLI declares its own sources
@@ -75,7 +82,7 @@ target compiles a file. The architecture self-test checks descriptors, Java
 hashes, Cargo features and extension directories. Recipe tests exercise the
 compiled CLI. See the [extension inventory](../testing/cli-recipes.md).
 
-Version 23 checks the following locations under `crates/control-plane/src/`.
+Version 23 originally checked the following locations under `crates/control-plane/src/`.
 An unregistered production source is fatal, including a new file beside
 `lib.rs`. Test targets still contribute extraction diagnostics.
 
@@ -172,7 +179,7 @@ fatal extraction or rule-selection conditions, or a failed project load.
 Il test `openapi_route_declarations` usa il parser sintattico Rust già disponibile
 negli strumenti di architettura. Scorre i file Rust direttamente in
 `crates/control-plane/src` e confronta le chiamate `.route(path, methods)`
-riconoscibili con l'unione dei frammenti versionati in `src/openapi` e `src/modules/*/openapi`.
+riconoscibili con l'unione dei frammenti versionati in `src/openapi` e `platform/modules/*/openapi`.
 Accetta path letterali e costanti stringa dello stesso file, legge le catene
 esplicite dei verbi e confronta la struttura degli URL ignorando solo il nome
 dei parametri. Le esclusioni riguardano il prefisso interno, il documento

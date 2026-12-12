@@ -2,7 +2,11 @@
   "core_package": "nanofaas-control-plane",
   "workspace_edges": {
     "nanofaas-protocol": [],
-    "nanofaas-control-plane": ["nanofaas-protocol", "nanofaas-scalecube-wire"],
+    "nanofaas-core-api": [],
+    "nanofaas-core-services": [],
+    "nanofaas-execution-runtime": ["nanofaas-core-api", "nanofaas-protocol"],
+    "nanofaas-scheduler": ["nanofaas-core-api", "nanofaas-execution-runtime"],
+    "nanofaas-control-plane": ["nanofaas-core-services", "nanofaas-execution-runtime", "nanofaas-scheduler", "nanofaas-core-api", "nanofaas-protocol", "nanofaas-scalecube-wire"],
     "nanofaas-scalecube-wire": [],
     "nanofaas-cli": ["nanofaas-protocol"],
     "xtask": []

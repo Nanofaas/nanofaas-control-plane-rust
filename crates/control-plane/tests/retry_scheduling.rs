@@ -1319,9 +1319,9 @@ async fn removing_and_reregistering_a_function_cannot_revive_its_waiting_retry()
         .unwrap()
         .to_string();
     wait_snapshot(&server, WAIT, |snapshot| {
-        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+        #[cfg(not(queue_runtime))]
         let waiting = snapshot.retry_waiting == 1;
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         let waiting = server.state.queue_snapshot().delayed == 1;
         waiting && snapshot.concurrency_by_generation.is_empty()
     })
@@ -1335,9 +1335,9 @@ async fn removing_and_reregistering_a_function_cannot_revive_its_waiting_retry()
     let deleted = request(addr, "DELETE", "/v1/functions/fn", &[], &[]).await;
     assert_eq!(deleted.status, 204, "{}", deleted.text());
     let old_answer = timeout(WAIT, caller).await.unwrap().unwrap();
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     let (status, error, retry_after) = (503, "EXTERNAL_ERROR", Some("3"));
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     let (status, error, retry_after) = (200, "FUNCTION_REMOVED", None);
     assert_eq!(old_answer.status, status, "{}", old_answer.text());
     assert_eq!(old_answer.json()["error"]["code"], error);
@@ -1347,7 +1347,7 @@ async fn removing_and_reregistering_a_function_cannot_revive_its_waiting_retry()
     assert_eq!(old_status.json()["error"]["code"], error);
     wait_owners_zero(&server).await;
     assert_eq!(server.state.invocation_snapshot().retry_waiting, 0);
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     assert_eq!(server.state.queue_snapshot(), Default::default());
 
     register_ok(&server, "fn", &replacement.url(), Some(0), 1, 20_000).await;

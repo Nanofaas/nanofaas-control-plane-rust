@@ -153,7 +153,7 @@ impl Default for FunctionDefaults {
 /// Java `SchedulerConfiguration.AdmissionProfile`. Capability, profile and
 /// strategy are independent axes; an explicit `SYNC_QUEUE` profile is accepted
 /// even when this build has no sync gateway.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum AdmissionProfile {
     FunctionQueue,
@@ -163,14 +163,17 @@ pub enum AdmissionProfile {
 
 /// Java derives the default profile from the registered strategy ids, preferring
 /// per-function. Both-module builds register both; sync-only registers shared.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 impl Default for AdmissionProfile {
     fn default() -> Self {
-        #[cfg(feature = "async-queue")]
+        #[cfg(any(feature = "async-queue", external_queue))]
         {
             Self::FunctionQueue
         }
-        #[cfg(all(not(feature = "async-queue"), feature = "sync-queue"))]
+        #[cfg(all(
+            not(any(feature = "async-queue", external_queue)),
+            feature = "sync-queue"
+        ))]
         {
             Self::SyncQueue
         }
@@ -178,23 +181,21 @@ impl Default for AdmissionProfile {
 }
 
 /// The strategy ids this artifact actually registers.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 pub(crate) fn registered_strategy_ids() -> &'static [&'static str] {
-    #[cfg(all(feature = "async-queue", feature = "sync-queue"))]
-    {
-        &["per-function", "shared-queue"]
-    }
-    #[cfg(all(feature = "async-queue", not(feature = "sync-queue")))]
-    {
-        &["per-function"]
-    }
-    #[cfg(all(feature = "sync-queue", not(feature = "async-queue")))]
-    {
-        &["shared-queue"]
-    }
+    #[cfg(external_queue)]
+    const IDS: &[&str] = crate::external_queue::IDS;
+    #[cfg(not(external_queue))]
+    const IDS: &[&str] = &[
+        #[cfg(feature = "async-queue")]
+        crate::async_strategy::STRATEGY.id(),
+        #[cfg(feature = "sync-queue")]
+        crate::sync_strategy::STRATEGY.id(),
+    ];
+    IDS
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 pub(crate) fn default_initial_strategy() -> String {
     registered_strategy_ids()[0].to_string()
 }
@@ -742,15 +743,15 @@ pub struct Config {
     pub function_defaults: FunctionDefaults,
     /// Java `nanofaas.admission.profile`. Derived from the registered strategy
     /// set when omitted.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub admission_profile: AdmissionProfile,
     /// Java `nanofaas.invocation.async-enabled`. Blank inherits the profile
     /// default (`profile == FUNCTION_QUEUE`).
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub async_enabled: bool,
     /// Java `nanofaas.scheduler.strategy`, preserved untrimmed. Validated
     /// against the strategies this artifact registers.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub initial_strategy: String,
     /// The eight `sync-queue.*` settings from the sync module.
     #[cfg(feature = "sync-queue")]
@@ -947,11 +948,11 @@ impl Default for Config {
             #[cfg(feature = "concurrency-control")]
             concurrency_control_total_budget: default_concurrency_control_total_budget(),
             function_defaults: FunctionDefaults::default(),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             admission_profile: AdmissionProfile::default(),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             async_enabled: AdmissionProfile::default() == AdmissionProfile::FunctionQueue,
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             initial_strategy: default_initial_strategy(),
             #[cfg(feature = "sync-queue")]
             sync_queue: SyncQueueConfig::default(),
@@ -1019,7 +1020,7 @@ pub enum ConfigError {
     #[cfg(feature = "forecasting")]
     InvalidForecasting(&'static str),
     InvalidRetryOrdering,
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     InvalidInitialStrategy,
     #[cfg(feature = "sync-queue")]
     InvalidSyncQueueProperty {
@@ -1071,7 +1072,7 @@ impl fmt::Display for ConfigError {
                 formatter,
                 "invalid retry configuration: retry_max_backoff must be greater than or equal to retry_initial_backoff"
             ),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             Self::InvalidInitialStrategy => write!(
                 formatter,
                 "invalid initial scheduler strategy: this build registers only {}",
@@ -1346,7 +1347,7 @@ impl Config {
                 return Err(ConfigError::InvalidLimit(name));
             }
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         if !registered_strategy_ids().contains(&self.initial_strategy.as_str()) {
             // Java's StrategyRegistry validates the explicit, untrimmed id
             // against the registered strategies; an unavailable id fails

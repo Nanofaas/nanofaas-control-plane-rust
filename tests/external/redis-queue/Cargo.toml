@@ -1,0 +1,28 @@
+[package]
+name = "nanofaas-redis-queue"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[package.metadata.nanofaas]
+role = "queue"
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api"]
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../../platform/core/core-api", optional = true }
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
+required-features = ["server"]
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli"]

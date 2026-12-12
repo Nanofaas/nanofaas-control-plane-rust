@@ -3965,6 +3965,7 @@ async fn binary_managed_lifecycle_keeps_the_api_responsive_during_provider_io() 
 
     let (api, management) = free_addr_pair();
     let mut args = persistent_args(api, management, &catalog.path);
+    #[cfg(feature = "autoscaler")]
     args.push("--nanofaas.scaling.poll-interval-ms=60000".into());
     let process = ServerProcess::spawn(
         &args,

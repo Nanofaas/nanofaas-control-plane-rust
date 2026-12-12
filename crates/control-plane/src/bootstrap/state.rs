@@ -14,7 +14,6 @@ use crate::containerd_lifecycle::{
 use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
 use crate::delivery_body_cache::{DeliveryBodyCache, DeliveryBodyKey};
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -23,20 +22,20 @@ use crate::deployment_result::ReplicaObserver;
 use crate::deployment_result::{
     CONTAINERD_BACKEND_ID, JournaledLifecycle, RecoveredJournal, RecoveryAction,
 };
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+#[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
 use crate::execution_runtime_api::FunctionGeneration;
-#[cfg(test)]
+#[cfg(all(test, feature = "forecasting"))]
 use crate::forecast_observations::{ForecastModel, ForecastObservations, ForecastSample};
-#[cfg(test)]
+#[cfg(all(test, feature = "forecasting"))]
 use crate::forecast_oracle::OracleForecastStore;
-#[cfg(any(test, feature = "forecasting"))]
+#[cfg(feature = "forecasting")]
 use crate::forecasting::Forecasting;
 use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
 use crate::registry::{
@@ -57,12 +56,11 @@ use tokio::task::JoinHandle;
 #[cfg(all(
     feature = "autoscaler",
     any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "../modules/autoscaler/autoscaler.rs"]
+#[path = "../../../../platform/modules/autoscaler/src/worker.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
@@ -84,7 +82,7 @@ pub enum AppStateError {
         all(feature = "containerd-backend", target_os = "linux")
     ))]
     Provider(String),
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     Queue(String),
 }
 
@@ -105,7 +103,7 @@ impl fmt::Display for AppStateError {
                 all(feature = "containerd-backend", target_os = "linux")
             ))]
             Self::Provider(message) => write!(formatter, "{message}"),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             Self::Queue(message) => write!(formatter, "{message}"),
         }
     }
@@ -140,7 +138,7 @@ struct AppStateInner {
     catalog: Option<Arc<CatalogCoordinator>>,
     /// The async-queue module's single engine and worker. Admission and
     /// shutdown own its lifetime; the invocation store keeps only a weak edge.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     queue: Arc<QueueRuntime>,
     /// Weak shared envelopes for invocation POST responses. Bounded metadata,
     /// no strong body retention.
@@ -151,7 +149,7 @@ struct AppStateInner {
     rate_limiter: RateLimiter,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     forecast: Option<Arc<Forecasting>>,
     #[cfg(offload_profiles)]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
@@ -211,7 +209,7 @@ impl AppState {
             .await
             .map_err(|error| AppStateError::Provider(error.to_string()))?,
         ));
-        #[cfg(test)]
+        #[cfg(all(test, feature = "k8s-deployment-provider"))]
         let provider: Option<Arc<KubernetesProvider>> = None;
         #[cfg(all(feature = "container-deployment-provider", not(test)))]
         let container_provider = {
@@ -223,14 +221,14 @@ impl AppState {
             .map_err(|error| AppStateError::Provider(error.to_string()))?;
             Some(Arc::new(lifecycle))
         };
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        #[cfg(test)]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
+        #[cfg(all(test, unix, feature = "container-deployment-provider"))]
         let container_provider: Option<Arc<DockerLifecycle>> = None;
         Self::build(
             config,
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             provider,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             container_provider,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             None,
@@ -238,7 +236,7 @@ impl AppState {
         .await
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "k8s-deployment-provider"))]
     pub(crate) async fn new_with_managed_provider(
         config: Config,
         provider: Arc<KubernetesProvider>,
@@ -246,7 +244,7 @@ impl AppState {
         Self::build(
             config,
             Some(provider),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             None,
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
             None,
@@ -254,7 +252,7 @@ impl AppState {
         .await
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "forecasting"))]
     pub(crate) fn with_forecasting(
         mut self,
         observations: ForecastObservations,
@@ -275,15 +273,14 @@ impl AppState {
         self
     }
 
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "container-deployment-provider"))]
     pub(crate) async fn new_with_container_provider(
         config: Config,
         provider: Arc<DockerLifecycle>,
     ) -> Result<Self, AppStateError> {
         Self::build(
             config,
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             None,
             Some(provider),
             #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
@@ -302,9 +299,9 @@ impl AppState {
     ) -> Result<Self, AppStateError> {
         Self::build(
             config,
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             None,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             None,
             Some(containerd),
         )
@@ -313,11 +310,10 @@ impl AppState {
 
     async fn build(
         config: Config,
-        #[cfg(any(test, feature = "k8s-deployment-provider"))] provider: Option<
-            Arc<KubernetesProvider>,
+        #[cfg(feature = "k8s-deployment-provider")] provider: Option<Arc<KubernetesProvider>>,
+        #[cfg(all(unix, feature = "container-deployment-provider"))] container_provider: Option<
+            Arc<DockerLifecycle>,
         >,
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
-        container_provider: Option<Arc<DockerLifecycle>>,
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
@@ -332,8 +328,6 @@ impl AppState {
             .transpose()
             .map_err(AppStateError::Forecasting)?
             .map(Arc::new);
-        #[cfg(all(test, not(feature = "forecasting")))]
-        let forecast = None;
 
         let catalog_limits = CatalogLimits {
             max_functions: config.max_functions,
@@ -361,12 +355,11 @@ impl AppState {
             }
         };
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
         let mut restore_pending = Vec::new();
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         if let (Some(provider), Some(storage)) = (&provider, &catalog) {
             let names = registry.recovery_names_for(provider.backend_id());
             if !names.is_empty() {
@@ -407,7 +400,7 @@ impl AppState {
                     .map_err(|error| AppStateError::Catalog(error.to_string()))?;
             }
         }
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         if let (Some(provider), Some(storage)) = (&container_provider, &catalog) {
             let names = registry.recovery_names_for(provider.backend_id());
             if !names.is_empty() {
@@ -489,7 +482,7 @@ impl AppState {
             Arc::clone(&capacity),
         )
         .map_err(|_| AppStateError::ClientBuild)?;
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         let invocation = {
             let mut invocation = invocation;
             Arc::get_mut(&mut invocation)
@@ -497,7 +490,7 @@ impl AppState {
                 .managed_provider = provider.clone();
             invocation
         };
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         let invocation = {
             let mut invocation = invocation;
             Arc::get_mut(&mut invocation)
@@ -518,22 +511,22 @@ impl AppState {
                 .pool()
                 .set_reference(&function.name, function.endpoint_url.as_deref());
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         let queue = QueueRuntime::start(&invocation, Arc::clone(&capacity), &config)
             .map_err(|error| AppStateError::Queue(error.to_string()))?;
         let needs_coordinator = catalog.is_some();
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         let needs_coordinator = needs_coordinator || provider.is_some();
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         let needs_coordinator = needs_coordinator || container_provider.is_some();
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let needs_coordinator = needs_coordinator || containerd.is_some();
         let catalog = needs_coordinator.then(|| {
             CatalogCoordinator::new(
                 catalog,
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(feature = "k8s-deployment-provider")]
                 provider,
-                #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+                #[cfg(all(unix, feature = "container-deployment-provider"))]
                 container_provider,
                 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
                 containerd,
@@ -548,16 +541,12 @@ impl AppState {
         });
         #[cfg(any(
             feature = "k8s-deployment-provider",
-            all(
-                feature = "autoscaler",
-                any(test, feature = "container-deployment-provider")
-            )
+            all(feature = "autoscaler", feature = "container-deployment-provider")
         ))]
         if let Some(catalog) = &catalog {
             let _ = invocation.wake_up_catalog.set(Arc::downgrade(catalog));
         }
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
@@ -578,7 +567,7 @@ impl AppState {
         let runtime_config = config.runtime_config_enabled.then(|| {
             crate::runtime_config::RuntimeConfig::start(
                 Arc::clone(&invocation),
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 Arc::clone(&queue),
                 #[cfg(feature = "forecasting")]
                 forecast.clone(),
@@ -597,13 +586,13 @@ impl AppState {
                 #[cfg(feature = "concurrency-control")]
                 shutdown_started: AtomicBool::new(false),
                 catalog,
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 queue,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
                 #[cfg(feature = "runtime-config")]
                 runtime_config,
-                #[cfg(any(test, feature = "forecasting"))]
+                #[cfg(feature = "forecasting")]
                 forecast,
                 #[cfg(offload_profiles)]
                 offload_profiles: Arc::default(),
@@ -780,7 +769,7 @@ impl AppState {
         registrations
     }
 
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     pub(crate) fn forecast_oracle_routes(&self) -> Option<axum::Router<Self>> {
         self.inner
             .forecast
@@ -796,7 +785,7 @@ impl AppState {
             .map(|forecast| forecast.oracle())
     }
 
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     fn refresh_forecast_observations(&self) {
         if let Some(forecast) = &self.inner.forecast {
             let now = forecast.now();
@@ -805,14 +794,14 @@ impl AppState {
         }
     }
 
-    #[cfg(any(test, feature = "forecasting"))]
+    #[cfg(feature = "forecasting")]
     pub(crate) fn record_forecast_arrival(&self, name: &str, generation: u64) {
         if let Some(forecast) = &self.inner.forecast {
             forecast.record(name, generation);
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "forecasting"))]
     pub(crate) fn forecast_sample(
         &self,
         generation: &FunctionGeneration,
@@ -824,14 +813,14 @@ impl AppState {
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         let kubernetes = self.inner.invocation.managed_provider.is_some();
-        #[cfg(not(any(test, feature = "k8s-deployment-provider")))]
+        #[cfg(not(feature = "k8s-deployment-provider"))]
         let kubernetes = false;
 
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         let docker = self.inner.invocation.managed_container.is_some();
-        #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
+        #[cfg(not(all(unix, feature = "container-deployment-provider")))]
         let docker = false;
 
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -1080,7 +1069,7 @@ impl AppState {
             }
             Ok(record.generation)
         })?;
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
             let status = provider
                 .observe_replicas(name)
@@ -1093,7 +1082,7 @@ impl AppState {
                 Ok((status.desired_replicas, status.ready_replicas))
             });
         }
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         if self.inner.invocation.managed_container.is_some() {
             let target = FunctionGeneration {
                 function: name.into(),
@@ -1115,7 +1104,7 @@ impl AppState {
         Err(MutationError::Provider)
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn one_shot_desired_replicas(
         &self,
         target: &FunctionGeneration,
@@ -1136,7 +1125,7 @@ impl AppState {
         })
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn prepare_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1152,7 +1141,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn publish_one_shot_replicas(
         &self,
         change: crate::catalog_coordinator::PreparedOneShot,
@@ -1165,7 +1154,7 @@ impl AppState {
             .await
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn release_one_shot_replicas(
         &self,
         target: FunctionGeneration,
@@ -1181,7 +1170,7 @@ impl AppState {
 
     /// An epoch must not use a count obtained before the function or its
     /// desired count changed. The provider fences its own runtime identities.
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     pub(crate) async fn observe_docker_replicas(
         &self,
         target: &FunctionGeneration,
@@ -1223,7 +1212,6 @@ impl AppState {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend"
@@ -1248,14 +1236,11 @@ impl AppState {
         })
     }
 
-    #[cfg(any(
-        test,
-        all(
-            feature = "autoscaler",
-            any(
-                feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
-            )
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
         )
     ))]
     pub(crate) async fn autoscale(
@@ -1299,14 +1284,14 @@ impl AppState {
     )> {
         use crate::deployment_result::ImageInventorySource;
 
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         if let Some(provider) = &self.inner.invocation.managed_provider {
             return Some((
                 provider.inventory_backend(),
                 provider.node_image_inventory(timeout, limit).await,
             ));
         }
-        #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container {
             return Some((
                 provider.inventory_backend(),
@@ -1324,13 +1309,13 @@ impl AppState {
         &self.inner.invocation
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn queue(&self) -> &Arc<QueueRuntime> {
         &self.inner.queue
     }
 
     /// Public queue observation for the async-queue module.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub fn queue_snapshot(&self) -> QueueSnapshot {
         self.inner.queue.public_snapshot()
     }
@@ -1392,7 +1377,7 @@ impl AppState {
             return;
         }
         let weak = Arc::downgrade(&self.inner.invocation);
-        #[cfg(any(test, feature = "forecasting"))]
+        #[cfg(feature = "forecasting")]
         let forecast_state = self.inner.forecast.as_ref().map(|_| {
             self.refresh_forecast_observations();
             Arc::downgrade(&self.inner)
@@ -1415,7 +1400,6 @@ impl AppState {
         #[cfg(all(
             feature = "autoscaler",
             any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             )
@@ -1427,7 +1411,6 @@ impl AppState {
         #[cfg(not(all(
             feature = "autoscaler",
             any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             )
@@ -1437,7 +1420,7 @@ impl AppState {
             let retention = async move {
                 let mut interval = tokio::time::interval(Duration::from_millis(500));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                #[cfg(any(test, feature = "forecasting"))]
+                #[cfg(feature = "forecasting")]
                 let mut next_forecast_refresh =
                     tokio::time::Instant::now() + Duration::from_secs(1);
                 loop {
@@ -1449,7 +1432,7 @@ impl AppState {
                         break;
                     }
                     invocation.sweep_now();
-                    #[cfg(any(test, feature = "forecasting"))]
+                    #[cfg(feature = "forecasting")]
                     {
                         let now = tokio::time::Instant::now();
                         if now >= next_forecast_refresh
@@ -1567,7 +1550,7 @@ impl AppState {
         // engine delivers its removal callouts. No queued admission can slip
         // into the disposed engine.
         self.inner.invocation.begin_shutdown();
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container {
             provider.begin_shutdown();
         }
@@ -1575,7 +1558,7 @@ impl AppState {
         if let Some(admission) = &self.inner.invocation.containerd_admission {
             admission.begin_shutdown();
         }
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         self.inner.queue.dispose();
     }
 
@@ -1659,7 +1642,7 @@ impl AppState {
         if failure.is_none() {
             failure = invocations.err();
         }
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         if let Some(provider) = &self.inner.invocation.managed_container
             && let Err(error) = provider.join_shutdown().await
             && failure.is_none()
@@ -1675,7 +1658,7 @@ impl AppState {
         }
         // The engine was disposed by `begin_shutdown`; close awaits the owned
         // worker task. A cancelled close keeps the worker in its mutex.
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         if let Err(error) = self.inner.queue.close().await
             && failure.is_none()
         {
@@ -1743,11 +1726,11 @@ impl AppState {
 }
 
 #[cfg(all(test, feature = "concurrency-control"))]
-#[path = "../../tests/support/concurrency_shared_budget.rs"]
+#[path = "../../../../platform/modules/concurrency-control/tests/support/concurrency_shared_budget.rs"]
 mod concurrency_shared_budget_tests;
 
 #[cfg(all(test, feature = "concurrency-control", feature = "async-queue"))]
-#[path = "../../tests/support/concurrency_sojourn.rs"]
+#[path = "../../../../platform/modules/concurrency-control/tests/support/concurrency_sojourn.rs"]
 mod concurrency_sojourn_tests;
 
 #[cfg(test)]
@@ -2899,7 +2882,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "k8s-deployment-provider"))]
 #[path = "../../tests/support/managed_router_fallback.rs"]
 mod managed_router_fallback;
 
@@ -2908,14 +2891,10 @@ mod managed_router_fallback;
 mod http_pool_lifecycle_review;
 
 #[cfg(all(test, feature = "async-queue"))]
-#[path = "../../tests/support/async_state_root_review.rs"]
+#[path = "../../../../platform/modules/async-queue/tests/support/async_state_root_review.rs"]
 mod async_state_root_review;
 
-#[cfg(all(
-    test,
-    feature = "concurrency-control",
-    any(feature = "async-queue", feature = "sync-queue")
-))]
+#[cfg(all(test, feature = "concurrency-control", queue_runtime))]
 mod governor_shutdown_review {
     use super::*;
     use std::future::{Future, poll_fn};

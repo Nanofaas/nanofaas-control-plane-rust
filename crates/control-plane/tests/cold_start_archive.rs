@@ -67,7 +67,7 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
     // The no-feature direct scheduler parks the retry in the live record;
     // with the feature the engine owns it, so the prepared retry is published
     // as a delayed engine ticket instead.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     tokio::time::timeout(Duration::from_secs(2), async {
         while server.state.queue_snapshot().delayed == 0 {
             tokio::task::yield_now().await;
@@ -75,7 +75,7 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
     })
     .await
     .expect("the retry must be published before deletion retires it");
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     tokio::time::timeout(Duration::from_secs(2), async {
         while server.state.invocation_snapshot().retry_waiting == 0 {
             tokio::task::yield_now().await;
@@ -94,12 +94,12 @@ async fn retired_retry_discards_the_failed_attempt_cold_start_metadata() {
     // The engine settles a removed queued ticket with FUNCTION_REMOVED, whose
     // absent statusCode leaves the sync envelope at HTTP 200; both archive no
     // cold metadata.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         assert_eq!(answer.status, 200, "{}", answer.text());
         assert_eq!(answer.json()["error"]["code"], "FUNCTION_REMOVED");
     }
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     assert_eq!(answer.status, 503, "{}", answer.text());
     let id = answer.json()["executionId"]
         .as_str()

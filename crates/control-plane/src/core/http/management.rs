@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use nanofaas_protocol::ConcurrencyControlMode;
 use nanofaas_protocol::HealthResponse;
 use std::collections::BTreeMap;
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -124,7 +124,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
         )
     ))]
     scaling_metrics(&state, &mut output);
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         let queue = state.queue().snapshot();
         gauge(
@@ -163,7 +163,7 @@ async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
     }
     // Generic path counters exist in every composition. Core has no workload
     // binder, engine or sync module, so no gauge/engine/sync family is emitted.
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     path_counter_metrics(&state, &mut output);
     #[cfg(feature = "runtime-config")]
     runtime_config_metrics(
@@ -437,7 +437,7 @@ fn timer_metrics(state: &AppState, output: &mut String) {
         }
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         let switch = state.queue().switch_timer_snapshot();
         emit_timer_family(
@@ -577,7 +577,7 @@ type CapacitySnapshotMap = BTreeMap<String, crate::core_api::QueueFunctionSnapsh
 
 /// The generic path counters exist in every build. Core emits zero async cells
 /// even though its async route is unavailable; no workload gauge is implied.
-#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(not(queue_runtime))]
 fn path_counter_metrics(state: &AppState, output: &mut String) {
     let capacity = state.workload_metrics().queue_metric_snapshot();
     path_counter_metrics_from(&capacity, output);
@@ -626,7 +626,7 @@ fn path_counter_metrics_from(capacity: &CapacitySnapshotMap, output: &mut String
 /// Workload gauges come from the production `WorkloadMetricsBinder`, which the
 /// original only constructs inside the strategy-conditional scheduler
 /// configuration. They stay queue-feature-scoped; core has no binder.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, output: &mut String) {
     let reserved = state.queue().reserved_counts();
     let mut gauge_names = BTreeSet::new();
@@ -828,7 +828,7 @@ fn controller_mode_label(mode: ConcurrencyControlMode) -> &'static str {
 
 /// Engine-owned families. These stay behind the real queue module features;
 /// the core has no scheduler runtime to report.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn engine_metrics(state: &AppState, output: &mut String) {
     labeled_header(
         output,
@@ -855,7 +855,7 @@ fn engine_metrics(state: &AppState, output: &mut String) {
 
 /// Lazy switch-outcome series: Java creates an outcome's counter on its first
 /// switch, so a zero cell has no exported series.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn switch_metrics(output: &mut String, counts: [u64; 3]) {
     if !counts.iter().any(|&count| count > 0) {
         return;
@@ -1075,7 +1075,7 @@ async fn liveness() -> Json<HealthResponse> {
     })
 }
 
-#[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(all(test, queue_runtime))]
 mod tests {
     use super::*;
 

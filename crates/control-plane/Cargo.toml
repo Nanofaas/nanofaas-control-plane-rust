@@ -1,6 +1,6 @@
 [package]
 name = "nanofaas-control-plane"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,9 +19,9 @@ default = []
 # Implemented optional modules. Other module ids are validated by the
 # composition tooling but intentionally have no Cargo feature yet.
 build-metadata = []
-async-queue = []
+async-queue = ["dep:nanofaas-scheduler"]
 autoscaler = []
-sync-queue = []
+sync-queue = ["dep:nanofaas-scheduler"]
 concurrency-control = ["forecasting"]
 runtime-config = []
 forecasting = ["dep:jiff"]
@@ -76,6 +76,10 @@ containerd-backend = [
 serde_json.workspace = true
 
 [dependencies]
+nanofaas-execution-runtime = { path = "../../platform/core/execution-runtime" }
+nanofaas-core-services = { path = "../../platform/core/core-services" }
+nanofaas-scheduler = { path = "../../platform/core/scheduler", optional = true }
+nanofaas-core-api = { path = "../../platform/core/core-api" }
 nanofaas-protocol = { path = "../protocol" }
 nanofaas-scalecube-wire = { path = "../scalecube-wire", optional = true }
 axum.workspace = true

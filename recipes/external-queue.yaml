@@ -1,0 +1,14 @@
+kind: nanofaas-rust
+schemaVersion: 1
+name: external-queue-demo
+controlPlane:
+  modules:
+    - id: redis-queue
+      path: ../tests/external/redis-queue
+      package: nanofaas-redis-queue
+      version: "0.1.0"
+    - id: autoscaler
+      path: ../tests/external/autoscaler
+      package: nanofaas-external-autoscaler
+      version: "0.1.0"
+  profile: dev

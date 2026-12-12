@@ -1,0 +1,33 @@
+[package]
+name = "nanofaas-runtime-config"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+server = []
+cli = ["dep:serde_yaml"]
+sync-queue = []
+forecasting = []
+
+[dependencies]
+nanofaas-execution-runtime = { path = "../../core/execution-runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_yaml = { version = "0.9", optional = true }
+
+[dev-dependencies]
+serde_yaml = "0.9"
+
+[[test]]
+name = "server"
+path = "tests/server.rs"
+required-features = ["server"]
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli"]

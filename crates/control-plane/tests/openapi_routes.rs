@@ -281,12 +281,44 @@ async fn served_document_is_the_versioned_m1_subset() {
         );
         expected
     };
+    #[cfg(feature = "forecasting")]
+    let expected = {
+        let mut expected = expected;
+        expected.insert("get /v1/admin/forecasting/trace".to_owned());
+        expected.insert("put /v1/admin/forecasting/trace".to_owned());
+        expected
+    };
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-deployment-provider"
+    ))]
+    let expected = {
+        let mut expected = expected;
+        expected.insert("get /v1/functions/{name}/replicas".to_owned());
+        expected.insert("put /v1/functions/{name}/replicas".to_owned());
+        expected
+    };
+    #[cfg(offload_one_shot)]
+    let expected = {
+        let mut expected = expected;
+        let fragment: Value = serde_json::from_str(include_str!(
+            "../../../platform/modules/offload/openapi/offload-one-shot.json"
+        ))
+        .unwrap();
+        expected.extend(documented_operations(&fragment));
+        expected
+    };
     assert_eq!(documented_operations(&document), expected);
 
     // Explicitly absent: unimplemented methods, module routes, the management
     // listener, internal callbacks and the static self-document endpoint.
     for path in [
-        #[cfg(not(feature = "k8s-deployment-provider"))]
+        #[cfg(not(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-deployment-provider"
+        )))]
         "/v1/functions/{name}/replicas",
         "/openapi.yaml",
         "/actuator/health",
@@ -469,7 +501,11 @@ async fn real_route_presence_and_absence_match_the_document() {
         )
         .await
         .status,
-        if cfg!(feature = "k8s-deployment-provider") {
+        if cfg!(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-deployment-provider"
+        )) {
             400
         } else {
             404

@@ -8,7 +8,7 @@
 
 mod common;
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use common::retry_default;
 use common::{FakeUpstream, FakeUpstreamConfig, HttpResponse, TestServer, direct_default, request};
 use nanofaas_control_plane::Config;
@@ -107,7 +107,7 @@ async fn invoke(server: &TestServer, name: &str, timeout_ms: Option<u64>) -> Htt
     .await
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 async fn enqueue(server: &TestServer, name: &str) -> HttpResponse {
     request(
         server.api_addr,
@@ -339,11 +339,11 @@ fn percent_encode_name(name: &str) -> String {
 }
 
 fn retry_capable_config() -> Config {
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         retry_default()
     }
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     {
         direct_default()
     }
@@ -711,7 +711,7 @@ async fn queue_expiry_is_passive_and_records_no_outcome() {
 /// A callback that wins while the attempt is still queued is an active warm
 /// conclusion; the suppressed dispatch never increments dispatch or cold/warm.
 /// Duplicate and stale callbacks add nothing.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn callback_before_dispatch_is_warm_and_late_answers_are_ignored() {
     let (release, gate) = watch::channel(false);
@@ -1171,7 +1171,7 @@ async fn re_registration_fences_a_late_offload(peer_status: u16, peer_body: &[u8
     retired
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn queue_enqueue_retry_and_rejection_are_distinct() {
     let upstream = FakeUpstream::start(FakeUpstreamConfig {

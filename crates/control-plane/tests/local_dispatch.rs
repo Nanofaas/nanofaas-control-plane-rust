@@ -145,6 +145,19 @@ async fn local_dispatch_logs_use_the_current_invocation_context() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("one JSON object per log line"))
         .collect();
+    // A queued invocation also reports its admission and dispatch. Preserve
+    // every other line so unexpected log events still fail this assertion.
+    let events: Vec<_> = events
+        .into_iter()
+        .filter(|event| {
+            if event["logger"] == "it.unimib.datai.nanofaas.execution.QueueObservation" {
+                assert!(cfg!(queue_runtime));
+                assert_eq!(event["message"], "queue observation");
+                return false;
+            }
+            true
+        })
+        .collect();
     assert_eq!(events.len(), 2, "{stdout}");
     for (event, expected_id) in events.iter().zip([first_id, second_id]) {
         assert_eq!(event["schemaVersion"], 1);

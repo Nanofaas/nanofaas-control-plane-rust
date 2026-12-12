@@ -4,39 +4,39 @@ use crate::deployment_result::{
     DeploymentTarget, LifecycleOperationFailed, ManagedLifecycle, ProvisionFailure,
     ProvisionResult, RegistrationFailure,
 };
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+#[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
-#[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+#[cfg(all(unix, feature = "container-deployment-provider"))]
 use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::FunctionSpec;
 
 pub(crate) enum ManagedBackend<'a> {
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(feature = "k8s-deployment-provider")]
     Kubernetes(&'a KubernetesProvider),
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     Docker(&'a DockerLifecycle),
 }
 
 impl ManagedLifecycle for ManagedBackend<'_> {
     fn backend_id(&self) -> &str {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider.backend_id(),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider.backend_id(),
         }
     }
 
     async fn validate_registration(&self, spec: &FunctionSpec) -> Result<(), RegistrationFailure> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .validate_registration_image(spec)
                 .await
                 .map_err(RegistrationFailure::Image),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(_)
                 if spec
                     .image_pull_secrets
@@ -47,7 +47,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                     "imagePullSecrets are not supported by the Docker provider",
                 ))
             }
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(_) => Ok(()),
         }
     }
@@ -58,7 +58,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         replicas: i32,
     ) -> Result<(), LifecycleOperationFailed> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .set_replicas(
                     spec.name.as_deref().expect("validated function name"),
@@ -66,7 +66,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 )
                 .await
                 .map_err(|_| LifecycleOperationFailed),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .set_replicas(spec, replicas)
                 .await
@@ -80,12 +80,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         _rollout: bool,
     ) -> Result<(), LifecycleOperationFailed> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .update_spec(target.spec)
                 .await
                 .map_err(|_| LifecycleOperationFailed),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .update_spec(target.spec, target.desired_replicas, _rollout)
                 .await
@@ -95,9 +95,9 @@ impl ManagedLifecycle for ManagedBackend<'_> {
 
     fn recovery_result(&self, spec: &FunctionSpec) -> ProvisionResult {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider.recovery_result(spec),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => {
                 let name = spec.name.as_deref().expect("resolved function name");
                 ProvisionResult {
@@ -119,12 +119,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         _desired_replicas: i32,
     ) -> Result<ProvisionResult, ProvisionFailure> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .provision(spec)
                 .await
                 .map_err(|error| ProvisionFailure::Provider(error.cleanup_resources())),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => {
                 provider
                     .provision(spec, _desired_replicas)
@@ -142,11 +142,11 @@ impl ManagedLifecycle for ManagedBackend<'_> {
 
     fn validate_deprovision_target(&self, target: DeploymentTarget<'_>) -> Result<(), String> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .validate_deprovision_target(target.spec, target.objects)
                 .map_err(|error| error.to_string()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .validate_deprovision_target(
                     target.spec,
@@ -160,7 +160,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
 
     async fn deprovision(&self, target: DeploymentTarget<'_>) -> Result<(), Option<Vec<String>>> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .deprovision(
                     target
@@ -171,7 +171,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                 )
                 .await
                 .map_err(|error| error.cleanup_resources()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .deprovision(
                     target.spec,
@@ -191,12 +191,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
 
     async fn reconcile(&self, target: DeploymentTarget<'_>) -> Result<ProvisionResult, String> {
         match self {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
                 .reconcile(target.spec, target.desired_replicas, target.objects)
                 .await
                 .map_err(|error| error.to_string()),
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => {
                 let prefix = provider
                     .persisted_prefix(target.objects)

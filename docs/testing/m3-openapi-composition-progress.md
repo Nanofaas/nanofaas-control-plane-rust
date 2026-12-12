@@ -110,7 +110,7 @@ source and evidence hashes are recorded in
 
 ## P2P administration fragment
 
-The [P2P fragment](../../crates/control-plane/src/modules/p2p_discovery/openapi/p2p-discovery.json)
+The [P2P fragment](../../crates/control-plane/../../platform/modules/p2p-discovery/openapi/p2p-discovery.json)
 uses the seven paths and nine operations from the Java P2P module at
 `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. The patch schema marks
 unknown keys as invalid to reflect the existing settings validator.

@@ -704,7 +704,7 @@ guest Java già compilato. Il runtime possiede una sola istanza per
 control plane con forecasting abilitato. In caso di errore del guest
 la previsione è MISSING. Il calcolo dell’intervallo e lo storico restano
 condivisi con i modelli nativi.
-[Provenienza e verifiche WASM](../crates/control-plane/assets/forecasting-wasm/README.md)
+[Provenienza e verifiche WASM](../platform/modules/forecasting-wasm/assets/README.md)
 [Contratto della traccia](../crates/control-plane/src/modules/forecasting/openapi/forecasting.json)
 La [ricetta release WASM](../recipes/forecasting-wasm.yaml) compone anche
 `runtime-config`. La [prova locale del binario](testing/forecasting-wasm-release.md)

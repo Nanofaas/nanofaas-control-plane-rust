@@ -419,7 +419,7 @@ async fn administrative_expiry_rejects_late_attachment_before_the_task_can_start
     shared.begin_shutdown();
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn administrative_expiry_keeps_prepared_ticket_input_until_drop() {
     let shared = InvocationShared::new(Config {
@@ -967,7 +967,7 @@ fn retry_refusal_preserves_error_status_headers_and_leaves_the_original_unchange
     shared.begin_shutdown();
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn queued_retry_publishes_configured_backoff_once_or_preserves_the_original_error() {
     use crate::config::AdmissionProfile;
@@ -1106,7 +1106,7 @@ async fn queued_retry_publishes_configured_backoff_once_or_preserves_the_origina
     }
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn retry_publication_rejects_stale_attempts_and_reclaims_tickets_after_terminal_selection() {
     use crate::{config::AdmissionProfile, queue::QueueRuntime};
@@ -1732,7 +1732,7 @@ async fn sync_retry_at_or_after_its_gateway_deadline_preserves_the_original_erro
     }
 }
 
-#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(not(queue_runtime))]
 #[test]
 fn direct_terminal_selection_blocks_retry_publication_for_the_same_attempt() {
     let shared = InvocationShared::new(Config {

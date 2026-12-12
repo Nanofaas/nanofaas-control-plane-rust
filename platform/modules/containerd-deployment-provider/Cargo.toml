@@ -1,0 +1,15 @@
+[package]
+name = "nanofaas-containerd-deployment-provider"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+server = ["dep:nanofaas-core-api", "dep:serde", "dep:serde_json"]
+cli = []
+
+[dependencies]
+nanofaas-core-api = { path = "../../core/core-api", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }

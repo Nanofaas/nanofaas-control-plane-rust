@@ -65,7 +65,7 @@ async fn start_offload_and_membership(
 }
 
 #[cfg(all(test, offload_one_shot))]
-#[path = "../../tests/support/offload_startup.rs"]
+#[path = "../../../../platform/modules/offload/tests/support/offload_startup.rs"]
 mod offload_startup_tests;
 
 pub async fn serve_with_shutdown(

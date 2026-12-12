@@ -24,7 +24,7 @@ pub fn container_version_probe_config() -> nanofaas_control_plane::config::Conta
 /// saturation, compact keyless archives or the core 501 must explicitly select
 /// DIRECT instead of weakening their assertions.
 pub fn direct_default() -> Config {
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         Config {
             admission_profile: nanofaas_control_plane::config::AdmissionProfile::Direct,
@@ -34,7 +34,7 @@ pub fn direct_default() -> Config {
             ..Config::default()
         }
     }
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     {
         Config::default()
     }
@@ -46,7 +46,7 @@ pub fn direct_default() -> Config {
 /// need a real second attempt therefore select FUNCTION_QUEUE under the
 /// feature; the no-feature core keeps its accepted direct retry scheduler.
 pub fn retry_default() -> Config {
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         // Engine-owned retry regressions use the FUNCTION_QUEUE front so the
         // retry publishes into the engine directly, without the sync gateway's
@@ -58,7 +58,7 @@ pub fn retry_default() -> Config {
             ..Config::default()
         }
     }
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     {
         Config::default()
     }

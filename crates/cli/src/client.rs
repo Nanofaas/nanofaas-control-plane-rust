@@ -13,20 +13,22 @@ const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
-#[path = "../../control-plane/src/modules/build_metadata/cli/client.rs"]
+#[path = "../../../platform/modules/build-metadata/cli/client.rs"]
 mod build_metadata;
 
 #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-#[path = "../../control-plane/src/modules/runtime_config/cli/client.rs"]
+#[path = "../../../platform/modules/runtime-config/cli/client.rs"]
 mod runtime_config;
 
 #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-#[path = "../../control-plane/src/modules/async_queue/cli/client.rs"]
+#[path = "../../../platform/modules/async-queue/cli/client.rs"]
 mod async_queue;
 
-#[cfg(feature = "sync-queue")]
-#[path = "../../control-plane/src/modules/sync_queue/cli/diagnostics.rs"]
+#[cfg(all(not(composed_modules), feature = "sync-queue"))]
+#[path = "../../../platform/modules/sync-queue/cli/mod.rs"]
 mod sync_queue;
+#[cfg(all(composed_modules, feature = "sync-queue"))]
+use nanofaas_sync_queue::cli as sync_queue;
 
 pub struct ControlPlaneClient {
     base: Url,

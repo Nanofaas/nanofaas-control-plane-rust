@@ -385,7 +385,7 @@ async fn caller_timeout_keeps_retry_input_and_queued_attempt_callback_cancels_wa
 /// `RetryScheduler`, and a DIRECT profile refuses retry publication before a
 /// direct job can be parked (Java's `EngineInvocationEnqueuer`), so the
 /// queued-retry bound is the engine's, covered by the async tests.
-#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(not(queue_runtime))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn default_direct_retry_budget_is_bounded_and_terminal_callback_reclaims_a_slot() {
     // InvocationEnqueuerAutoConfiguration fixes the direct scheduler at8+256.
@@ -587,7 +587,7 @@ async fn callbacks_advancing_queued_attempts_leave_no_retry_reservation_after_se
 /// the async feature a DIRECT profile never parks a retry (Java's engine
 /// enqueuer refuses publication), so deletion retirement is a no-feature core
 /// concern; the feature covers deletion of queued tickets in the async tests.
-#[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(not(queue_runtime))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_function_retires_its_waiting_retry_without_waiting_for_the_due_time() {
     let upstream = FakeUpstream::start(FakeUpstreamConfig {

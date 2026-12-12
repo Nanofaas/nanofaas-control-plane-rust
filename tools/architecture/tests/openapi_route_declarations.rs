@@ -215,8 +215,10 @@ fn scan_sources(source: &Path, fragments: &[Value]) -> (usize, Vec<String>) {
 #[test]
 fn declared_axum_operations_have_openapi_entries() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/control-plane/src");
+    let platform = source.join("../../../platform/modules");
     let fragments: Vec<Value> = fs::read_dir(source.join("modules"))
         .unwrap()
+        .chain(fs::read_dir(&platform).unwrap())
         .map(|entry| entry.unwrap().path().join("openapi"))
         .filter(|path| path.is_dir())
         .chain([source.join("openapi")])
@@ -231,6 +233,25 @@ fn declared_axum_operations_have_openapi_entries() {
     assert!(!fragments.is_empty(), "no OpenAPI fragments found");
     let (checked, mut findings) = scan_sources(&source, &fragments);
     assert!(checked > 0, "no HTTP operations were discovered");
+    let mut module_operations = 0;
+    for entry in fs::read_dir(&platform).unwrap() {
+        let package = entry.unwrap().path();
+        let directory = package.join("src");
+        if !directory.is_dir() {
+            continue;
+        }
+        let (count, errors) = scan_sources(&directory, &fragments);
+        module_operations += count;
+        findings.extend(
+            errors
+                .into_iter()
+                .map(|message| format!("{}: {message}", package.display())),
+        );
+    }
+    assert!(
+        module_operations > 0,
+        "no standalone module routes were checked"
+    );
     findings.sort();
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }

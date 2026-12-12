@@ -20,7 +20,6 @@
 
 use crate::capacity::CapacityRegistry;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
@@ -31,7 +30,6 @@ use crate::config::FunctionDefaults;
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::deployment_result::ImageValidationError;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
@@ -40,30 +38,24 @@ use crate::deployment_result::ProvisionResult;
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
 use crate::registry::ScaleSource;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
 ))]
 use crate::registry::Unavailable;
 #[cfg(any(
     feature = "k8s-deployment-provider",
-    all(
-        feature = "autoscaler",
-        any(test, feature = "container-deployment-provider")
-    )
+    all(feature = "autoscaler", feature = "container-deployment-provider")
 ))]
 use crate::registry::WakeUpTransition;
 use crate::registry::{FunctionUpdateRequest, Registry, RegistryError, UpdateResult};
 use crate::resolve::ResolvedFunctionSpec;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
@@ -75,7 +67,6 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -90,7 +81,7 @@ use crate::containerd_lifecycle::{
 use crate::containerd_lifecycle::{PreparedAttempt, prepare};
 #[cfg(any(
     offload_one_shot,
-    all(test, unix),
+    all(test, offload_one_shot),
     all(feature = "containerd-backend", target_os = "linux")
 ))]
 use crate::deployment_result::ReplicaObserver;
@@ -100,19 +91,17 @@ use crate::deployment_result::{
     JournaledScale, JournaledScaleFailure, PreparedJournal,
 };
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
 use crate::deployment_result::{
     DeploymentTarget, ManagedLifecycle, ProvisionFailure, RegistrationFailure,
 };
-#[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+#[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
-#[cfg(any(test, feature = "k8s-deployment-provider"))]
+#[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -146,7 +135,7 @@ pub(crate) enum MutationError {
         feature = "containerd-backend",
     ))]
     Provider,
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     ReplicaControlOwned {
         function: String,
     },
@@ -155,8 +144,8 @@ pub(crate) enum MutationError {
         function: String,
     },
     #[cfg(any(
-        all(test, unix),
-        feature = "container-deployment-provider",
+        test,
+        all(unix, feature = "container-deployment-provider"),
         all(feature = "containerd-backend", target_os = "linux")
     ))]
     ImageRegistryUnavailable {
@@ -202,7 +191,6 @@ enum Mutation {
         request: FunctionUpdateRequest,
     },
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend",
@@ -211,22 +199,18 @@ enum Mutation {
         name: String,
         replicas: i32,
         source: ScaleSource,
-        #[cfg(any(
-            test,
-            all(
-                feature = "autoscaler",
-                any(
-                    feature = "k8s-deployment-provider",
-                    feature = "container-deployment-provider"
-                )
+        #[cfg(any(all(
+            feature = "autoscaler",
+            any(
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
             )
-        ))]
+        )))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
     #[cfg(all(
         feature = "autoscaler",
         any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
@@ -236,7 +220,6 @@ enum Mutation {
         deadline: Instant,
     },
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -244,16 +227,16 @@ enum Mutation {
         name: String,
         generation: u64,
     },
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     PrepareOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
         replicas: i32,
         window: OneShotWindow,
     },
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     PublishOneShot(Box<PreparedOneShot>),
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     ReleaseOneShot {
         target: FunctionGeneration,
         plan_epoch: i64,
@@ -276,15 +259,15 @@ pub(crate) enum MutationOutcome {
     Updated(UpdateResult),
     Removed(FunctionResponse),
     NotFound,
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     PreparedOneShot(PreparedOneShot),
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     PublishedOneShot,
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     ReleasedOneShot,
 }
 
-#[cfg(any(offload_one_shot, all(test, unix)))]
+#[cfg(offload_one_shot)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedOneShot {
     target: FunctionGeneration,
@@ -292,7 +275,7 @@ pub(crate) struct PreparedOneShot {
     pub(crate) status: crate::deployment_result::ReplicaStatus,
 }
 
-#[cfg(any(offload_one_shot, all(test, unix)))]
+#[cfg(offload_one_shot)]
 #[derive(Clone, Copy)]
 pub(crate) struct OneShotWindow {
     pub(crate) prepare_until: Instant,
@@ -300,7 +283,7 @@ pub(crate) struct OneShotWindow {
     pub(crate) hold_until: Instant,
 }
 
-#[cfg(any(offload_one_shot, all(test, unix)))]
+#[cfg(offload_one_shot)]
 impl From<Instant> for OneShotWindow {
     fn from(expires_at: Instant) -> Self {
         Self {
@@ -311,7 +294,7 @@ impl From<Instant> for OneShotWindow {
     }
 }
 
-#[cfg(any(offload_one_shot, all(test, unix)))]
+#[cfg(offload_one_shot)]
 struct OneShotTransition {
     target: FunctionGeneration,
     plan_epoch: i64,
@@ -322,7 +305,7 @@ struct OneShotTransition {
     window: Option<OneShotWindow>,
 }
 
-#[cfg(any(offload_one_shot, all(test, unix)))]
+#[cfg(offload_one_shot)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OneShotPhase {
     Applying,
@@ -337,10 +320,9 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -348,7 +330,6 @@ struct CoordinatorInner {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -364,9 +345,9 @@ pub(crate) struct CatalogCoordinator {
     /// `None` is the provider-enabled in-memory profile: the same owned
     /// mutation/serialization owner runs, but no durable save is attempted.
     catalog: Option<Catalog>,
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(feature = "k8s-deployment-provider")]
     managed_provider: Option<Arc<KubernetesProvider>>,
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     managed_container: Option<Arc<DockerLifecycle>>,
     /// Private feature/testing composition only: selects containerd for
     /// DEPLOYMENT registrations. No public configuration selects it.
@@ -400,14 +381,12 @@ impl CatalogCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         catalog: Option<Catalog>,
-        #[cfg(any(test, feature = "k8s-deployment-provider"))] managed_provider: Option<
+        #[cfg(feature = "k8s-deployment-provider")] managed_provider: Option<
             Arc<KubernetesProvider>,
         >,
-        #[cfg(any(
-            all(test, unix),
-            feature = "container-deployment-provider",
-        ))]
-        managed_container: Option<Arc<DockerLifecycle>>,
+        #[cfg(any(feature = "container-deployment-provider",))] managed_container: Option<
+            Arc<DockerLifecycle>,
+        >,
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
             Arc<ContainerdConfig>,
         >,
@@ -421,9 +400,9 @@ impl CatalogCoordinator {
     ) -> Arc<Self> {
         Arc::new(Self {
             catalog,
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             managed_provider,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider",))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             managed_container,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd,
@@ -455,7 +434,7 @@ impl CatalogCoordinator {
             | MutationOutcome::NotFound => {
                 unreachable!("a register mutation must return a function")
             }
-            #[cfg(any(offload_one_shot, all(test, unix)))]
+            #[cfg(offload_one_shot)]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -481,7 +460,7 @@ impl CatalogCoordinator {
             MutationOutcome::Function(_) | MutationOutcome::Removed(_) => {
                 unreachable!("an update mutation must return a PATCH result")
             }
-            #[cfg(any(offload_one_shot, all(test, unix)))]
+            #[cfg(offload_one_shot)]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -491,7 +470,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend",
@@ -505,32 +483,26 @@ impl CatalogCoordinator {
             name: name.into(),
             replicas,
             source: ScaleSource::Explicit,
-            #[cfg(any(
-                test,
-                all(
-                    feature = "autoscaler",
-                    any(
-                        feature = "k8s-deployment-provider",
-                        feature = "container-deployment-provider"
-                    )
+            #[cfg(any(all(
+                feature = "autoscaler",
+                any(
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
                 )
-            ))]
+            )))]
             observed: None,
         })
         .await?;
         Ok(())
     }
 
-    #[cfg(any(
-        test,
-        all(
-            feature = "autoscaler",
-            any(
-                feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
-            )
+    #[cfg(any(all(
+        feature = "autoscaler",
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
         )
-    ))]
+    )))]
     pub(crate) async fn autoscale(
         self: &Arc<Self>,
         observed: crate::registry::AutoscaleTarget,
@@ -563,10 +535,7 @@ impl CatalogCoordinator {
 
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(
-            feature = "autoscaler",
-            any(test, feature = "container-deployment-provider")
-        )
+        all(feature = "autoscaler", feature = "container-deployment-provider")
     ))]
     pub(crate) fn wake_up_target(
         &self,
@@ -598,7 +567,6 @@ impl CatalogCoordinator {
     #[cfg(all(
         feature = "autoscaler",
         any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
@@ -610,10 +578,7 @@ impl CatalogCoordinator {
 
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(
-            feature = "autoscaler",
-            any(test, feature = "container-deployment-provider")
-        )
+        all(feature = "autoscaler", feature = "container-deployment-provider")
     ))]
     pub(crate) fn confirm_wake_up(
         &self,
@@ -630,7 +595,6 @@ impl CatalogCoordinator {
     #[cfg(all(
         feature = "autoscaler",
         any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
@@ -642,7 +606,6 @@ impl CatalogCoordinator {
     #[cfg(all(
         feature = "autoscaler",
         any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
@@ -683,7 +646,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn prepare_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -705,7 +668,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn publish_one_shot(
         self: &Arc<Self>,
         change: PreparedOneShot,
@@ -719,7 +682,7 @@ impl CatalogCoordinator {
         }
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     pub(crate) async fn release_one_shot(
         self: &Arc<Self>,
         target: FunctionGeneration,
@@ -749,7 +712,7 @@ impl CatalogCoordinator {
             MutationOutcome::Function(_) | MutationOutcome::Updated(_) => {
                 unreachable!("a remove mutation cannot return a function")
             }
-            #[cfg(any(offload_one_shot, all(test, unix)))]
+            #[cfg(offload_one_shot)]
             MutationOutcome::PreparedOneShot(_)
             | MutationOutcome::PublishedOneShot
             | MutationOutcome::ReleasedOneShot => {
@@ -826,7 +789,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -866,7 +828,6 @@ impl CatalogCoordinator {
         let mut inner = self.lock_inner();
         inner.closed = true;
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
@@ -888,14 +849,12 @@ impl CatalogCoordinator {
             .expect("mutation semaphore is never closed");
         let tasks = std::mem::take(&mut self.lock_inner().tasks);
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
         let timer = self.lock_inner().restore_timer.take();
         let mut failure = None;
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
@@ -912,7 +871,7 @@ impl CatalogCoordinator {
                 failure = Some(format!("catalog mutation task failed: {error}"));
             }
         }
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         if let Some(provider) = &self.managed_provider {
             provider.shutdown().await;
         }
@@ -968,22 +927,21 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
     fn managed_backend(&self) -> Option<impl ManagedLifecycle + '_> {
-        #[cfg(any(test, feature = "k8s-deployment-provider"))]
+        #[cfg(feature = "k8s-deployment-provider")]
         if let Some(provider) = self.managed_provider.as_deref() {
             return Some(ManagedBackend::Kubernetes(provider));
         }
 
-        #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+        #[cfg(all(unix, feature = "container-deployment-provider"))]
         let docker = self
             .managed_container
             .as_deref()
             .map(ManagedBackend::Docker);
-        #[cfg(not(any(all(test, unix), feature = "container-deployment-provider")))]
+        #[cfg(not(all(unix, feature = "container-deployment-provider")))]
         let docker = None;
         docker
     }
@@ -993,7 +951,7 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        #[cfg(any(offload_one_shot, all(test, unix)))]
+        #[cfg(offload_one_shot)]
         {
             // Evict records for retired generations before admitting another transition.
             let registry = self.lock_registry();
@@ -1023,7 +981,7 @@ impl CatalogCoordinator {
                 });
             }
         }
-        #[cfg(any(offload_one_shot, all(test, unix)))]
+        #[cfg(offload_one_shot)]
         match &mutation {
             Mutation::PrepareOneShot {
                 target,
@@ -1042,7 +1000,6 @@ impl CatalogCoordinator {
             _ => {}
         }
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider",
             feature = "containerd-backend",
@@ -1051,29 +1008,23 @@ impl CatalogCoordinator {
             name,
             replicas,
             source,
-            #[cfg(any(
-                test,
-                all(
-                    feature = "autoscaler",
-                    any(
-                        feature = "k8s-deployment-provider",
-                        feature = "container-deployment-provider"
-                    )
+            #[cfg(any(all(
+                feature = "autoscaler",
+                any(
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
                 )
-            ))]
+            )))]
             observed,
         } = &mutation
         {
-            #[cfg(any(
-                test,
-                all(
-                    feature = "autoscaler",
-                    any(
-                        feature = "k8s-deployment-provider",
-                        feature = "container-deployment-provider"
-                    )
+            #[cfg(any(all(
+                feature = "autoscaler",
+                any(
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider"
                 )
-            ))]
+            )))]
             if let Some(observed) = observed
                 && !observed.matches(self.lock_registry().replica_target(name)?)
             {
@@ -1082,7 +1033,6 @@ impl CatalogCoordinator {
             #[cfg(all(
                 feature = "autoscaler",
                 any(
-                    test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 )
@@ -1117,13 +1067,11 @@ impl CatalogCoordinator {
                 .await;
             }
             #[cfg(any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             ))]
             return self.run_scale(name, *replicas, *source, None).await;
             #[cfg(not(any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             )))]
@@ -1134,7 +1082,6 @@ impl CatalogCoordinator {
         #[cfg(all(
             feature = "autoscaler",
             any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             )
@@ -1149,7 +1096,7 @@ impl CatalogCoordinator {
                     .clone();
                 return Ok(MutationOutcome::Function(response));
             }
-            #[cfg(any(offload_one_shot, all(test, unix)))]
+            #[cfg(offload_one_shot)]
             if self
                 .lock_inner()
                 .one_shot
@@ -1167,7 +1114,6 @@ impl CatalogCoordinator {
                 .await;
         }
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
@@ -1192,7 +1138,6 @@ impl CatalogCoordinator {
             }
         }
         #[cfg(any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
@@ -1221,14 +1166,13 @@ impl CatalogCoordinator {
         // name before the mutation is consumed so a dropped caller cannot skip
         // it after the durable and visible commit.
         let removal_name = match &mutation {
-            #[cfg(any(offload_one_shot, all(test, unix)))]
+            #[cfg(offload_one_shot)]
             Mutation::PrepareOneShot { .. }
             | Mutation::PublishOneShot(_)
             | Mutation::ReleaseOneShot { .. } => {
                 unreachable!("handled under the serial lock")
             }
             #[cfg(any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider",
                 feature = "containerd-backend",
@@ -1237,14 +1181,12 @@ impl CatalogCoordinator {
             #[cfg(all(
                 feature = "autoscaler",
                 any(
-                    test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 )
             ))]
             Mutation::WakeUp { .. } => unreachable!("handled under the serial lock"),
             #[cfg(any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             ))]
@@ -1261,7 +1203,7 @@ impl CatalogCoordinator {
             let registry = self.lock_registry();
             let mut candidate = registry.clone();
             let planned = match mutation {
-                #[cfg(any(offload_one_shot, all(test, unix)))]
+                #[cfg(offload_one_shot)]
                 Mutation::PrepareOneShot { .. }
                 | Mutation::PublishOneShot(_)
                 | Mutation::ReleaseOneShot { .. } => {
@@ -1287,7 +1229,6 @@ impl CatalogCoordinator {
                     }
                 }
                 #[cfg(any(
-                    test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider",
                     feature = "containerd-backend",
@@ -1296,14 +1237,12 @@ impl CatalogCoordinator {
                 #[cfg(all(
                     feature = "autoscaler",
                     any(
-                        test,
                         feature = "k8s-deployment-provider",
                         feature = "container-deployment-provider"
                     )
                 ))]
                 Mutation::WakeUp { .. } => unreachable!("handled under the serial lock"),
                 #[cfg(any(
-                    test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 ))]
@@ -1427,7 +1366,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -1492,7 +1430,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::Function(response))
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     async fn run_prepare_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1610,7 +1548,7 @@ impl CatalogCoordinator {
         }))
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     async fn apply_physical_scale(
         &self,
         provider: &DockerLifecycle,
@@ -1634,7 +1572,7 @@ impl CatalogCoordinator {
             .map_err(|_| MutationError::Provider)
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     fn run_publish_one_shot(
         &self,
         change: &PreparedOneShot,
@@ -1713,7 +1651,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::PublishedOneShot)
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     async fn run_release_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -1777,7 +1715,7 @@ impl CatalogCoordinator {
         Ok(MutationOutcome::ReleasedOneShot)
     }
 
-    #[cfg(any(offload_one_shot, all(test, unix)))]
+    #[cfg(offload_one_shot)]
     async fn drain_one_shot(
         &self,
         target: &FunctionGeneration,
@@ -2196,7 +2134,6 @@ impl CatalogCoordinator {
                 return Err(MutationError::Provider);
             }
             #[cfg(any(
-                test,
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             ))]
@@ -2307,7 +2244,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -2332,11 +2268,11 @@ impl CatalogCoordinator {
             .validate_registration(&function_spec)
             .await
             .map_err(|error| match error {
-                #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+                #[cfg(all(unix, feature = "container-deployment-provider"))]
                 RegistrationFailure::Unsupported(reason) => {
                     MutationError::Unsupported(reason.to_owned())
                 }
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
+                #[cfg(feature = "k8s-deployment-provider")]
                 RegistrationFailure::Image(error) => MutationError::ImageValidation {
                     image: spec.image.clone(),
                     error,
@@ -2347,7 +2283,7 @@ impl CatalogCoordinator {
             .await
         {
             Ok(result) => result,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             Err(ProvisionFailure::ImagePull) => {
                 return Err(MutationError::ImageRegistryUnavailable {
                     image: spec.image,
@@ -2389,7 +2325,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend",
@@ -2400,7 +2335,7 @@ impl CatalogCoordinator {
         response: &FunctionResponse,
         generation: u64,
     ) {
-        #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+        #[cfg(feature = "k8s-deployment-provider")]
         self.mark_initial_readiness(&mut candidate, response);
         let opened = {
             let mut registry = self.lock_registry();
@@ -2425,7 +2360,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -2454,7 +2388,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
     ))]
@@ -2482,7 +2415,6 @@ impl CatalogCoordinator {
     /// precommit write leaves that record usable; an uncertain commit takes
     /// precedence over the original provider failure.
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
     ))]
@@ -2494,7 +2426,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -2571,7 +2502,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
@@ -2648,7 +2578,6 @@ impl CatalogCoordinator {
     }
 
     #[cfg(any(
-        test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
     ))]
@@ -2663,7 +2592,7 @@ impl CatalogCoordinator {
             let response = registry
                 .get(name)
                 .expect("just restored available function");
-            #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+            #[cfg(feature = "k8s-deployment-provider")]
             self.mark_initial_readiness(&mut registry, &response);
             let generation = FunctionGeneration::new(name, id)
                 .expect("restored generation is positive and nonblank");
@@ -2685,7 +2614,7 @@ impl CatalogCoordinator {
         Ok(())
     }
 
-    #[cfg(any(feature = "k8s-deployment-provider", all(test, feature = "autoscaler")))]
+    #[cfg(feature = "k8s-deployment-provider")]
     fn mark_initial_readiness(&self, registry: &mut Registry, response: &FunctionResponse) {
         if self.managed_provider.as_ref().is_some_and(|provider| {
             response.deployment_backend.as_deref() == Some(provider.backend_id())
@@ -2802,7 +2731,6 @@ fn map_rejection(rejection: CatalogRejection) -> MutationError {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend",
@@ -2844,7 +2772,6 @@ fn map_containerd_prepare_error(error: LifecycleError) -> MutationError {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -2853,7 +2780,6 @@ fn desired_replicas(entry: &CatalogEntry) -> i32 {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
@@ -2868,7 +2794,6 @@ impl<'a> From<&'a CatalogEntry> for DeploymentTarget<'a> {
 }
 
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]

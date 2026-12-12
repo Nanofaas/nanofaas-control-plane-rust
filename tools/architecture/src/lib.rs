@@ -199,9 +199,47 @@ const MODULE_OWNERS: [&str; 12] = [
 ];
 
 fn control_plane_source(path: &str) -> Option<&str> {
-    path.strip_prefix("crates/control-plane/src/")
-        .or_else(|| path.strip_prefix("src/"))
-        .filter(|relative| relative.ends_with(".rs"))
+    let relative = path
+        .strip_prefix("crates/control-plane/src/")
+        .or_else(|| path.strip_prefix("src/"));
+    if let Some(relative) = relative {
+        return relative.ends_with(".rs").then_some(relative);
+    }
+    let module_file = path.strip_prefix("platform/modules/p2p-discovery/src/")?;
+    let name = module_file.rsplit('/').next()?;
+    Some(match name {
+        "api.rs" | "mod.rs" => "modules/p2p_discovery/api.rs",
+        "p2p_admin_settings.rs" => "modules/p2p_discovery/p2p_admin_settings.rs",
+        "p2p_application_envelope.rs" => "modules/p2p_discovery/p2p_application_envelope.rs",
+        "p2p_application_requests.rs" => "modules/p2p_discovery/p2p_application_requests.rs",
+        "p2p_bootstrap_policy.rs" => "modules/p2p_discovery/p2p_bootstrap_policy.rs",
+        "p2p_endpoint.rs" => "modules/p2p_discovery/p2p_endpoint.rs",
+        "p2p_failure_probe.rs" => "modules/p2p_discovery/p2p_failure_probe.rs",
+        "p2p_failure_relay.rs" => "modules/p2p_discovery/p2p_failure_relay.rs",
+        "p2p_file_format.rs" => "modules/p2p_discovery/p2p_file_format.rs",
+        "p2p_gossip_rounds.rs" => "modules/p2p_discovery/p2p_gossip_rounds.rs",
+        "p2p_latency.rs" => "modules/p2p_discovery/p2p_latency.rs",
+        "p2p_membership_admission.rs" => "modules/p2p_discovery/p2p_membership_admission.rs",
+        "p2p_membership_bootstrap.rs" => "modules/p2p_discovery/p2p_membership_bootstrap.rs",
+        "p2p_membership_runtime.rs" | "runtime.rs" => {
+            "modules/p2p_discovery/p2p_membership_runtime.rs"
+        }
+        "p2p_membership_service.rs" => "modules/p2p_discovery/p2p_membership_service.rs",
+        "p2p_messaging.rs" => "modules/p2p_discovery/p2p_messaging.rs",
+        "p2p_neighbors.rs" => "modules/p2p_discovery/p2p_neighbors.rs",
+        "p2p_node.rs" => "modules/p2p_discovery/p2p_node.rs",
+        "p2p_node_cache.rs" => "modules/p2p_discovery/p2p_node_cache.rs",
+        "p2p_node_collector.rs" => "modules/p2p_discovery/p2p_node_collector.rs",
+        "p2p_node_information.rs" => "modules/p2p_discovery/p2p_node_information.rs",
+        "p2p_peer_mode.rs" => "modules/p2p_discovery/p2p_peer_mode.rs",
+        "p2p_remote_information.rs" => "modules/p2p_discovery/p2p_remote_information.rs",
+        "p2p_settings.rs" => "modules/p2p_discovery/p2p_settings.rs",
+        "p2p_state_file.rs" => "modules/p2p_discovery/p2p_state_file.rs",
+        "p2p_transport.rs" => "modules/p2p_discovery/p2p_transport.rs",
+        "p2p_vivaldi.rs" => "modules/p2p_discovery/p2p_vivaldi.rs",
+        "facade.rs" => "modules/p2p_discovery/facade.rs",
+        _ => return None,
+    })
 }
 
 fn contract_owner(path: &str) -> Option<&str> {
@@ -262,6 +300,61 @@ fn is_kubernetes_impl(path: &str) -> bool {
 fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference: &str) -> bool {
     let source_owner = contract_owner(source);
     let target_owner = contract_owner(target);
+    if kind == ImportKind::PubUse
+        && source_owner == target_owner
+        && matches!(
+            (control_plane_source(source), control_plane_source(target)),
+            (
+                Some("modules/forecasting_wasm/forecasting_wasm.rs"),
+                Some("modules/forecasting_wasm/server.rs")
+            ) | (
+                Some("modules/build_metadata/mod.rs" | "modules/build_metadata/lib.rs"),
+                Some("modules/build_metadata/server.rs")
+            ) | (
+                Some("modules/concurrency_control/host.rs" | "modules/concurrency_control/lib.rs"),
+                Some("modules/concurrency_control/controller.rs")
+            ) | (
+                _,
+                Some(
+                    "modules/deployment_provider/k8s/provider_contract.rs"
+                        | "modules/deployment_provider/container/provider_contract.rs"
+                        | "modules/deployment_provider/containerd/provider_contract.rs"
+                )
+            )
+        )
+    {
+        return true;
+    }
+    // ArchUnit resolves these two local super::api constructors against
+    // core/http/api.rs; Cargo resolves them in the standalone package.
+    if control_plane_source(source) == Some("modules/concurrency_control/controller.rs")
+        && control_plane_source(target) == Some("core/http/api.rs")
+        && matches!(reference, "AdaptiveState::new" | "Demand::new")
+    {
+        return true;
+    }
+    // Forwarding is optional, while capacity always needs the admission trigger.
+    if matches!(
+        (
+            control_plane_source(source),
+            control_plane_source(target),
+            kind,
+            reference
+        ),
+        (
+            Some("modules/offload/api.rs"),
+            Some("core/invocation/admission.rs"),
+            ImportKind::Use,
+            "crate::admission::OffloadTrigger"
+        ) | (
+            Some("lib.rs"),
+            Some("modules/offload/api.rs"),
+            ImportKind::PubUse,
+            "crate::forwarding"
+        )
+    ) {
+        return true;
+    }
     // CLI extension files live with the owner but compile into nanofaas-cli.
     let is_cli = |path| {
         control_plane_source(path)
@@ -409,7 +502,10 @@ fn existing_module_reexport(source: &str, target: &str) -> bool {
 fn existing_module_wiring(source: &str, target: &str) -> bool {
     matches!(
         (control_plane_source(source), control_plane_source(target)),
-        (Some("bootstrap/state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
+        (Some("core/config/config.rs"), Some("modules/execution_runtime/external.rs"))
+        | (Some("modules/execution_runtime/scheduler_engine.rs" | "modules/execution_runtime/queue.rs" | "core/config/config.rs"),
+            Some("modules/async_queue/strategy.rs" | "modules/sync_queue/strategy.rs"))
+            | (Some("bootstrap/state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
             | (Some("core/http/api.rs" | "bootstrap/state.rs"), Some(
                 "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
             ))
@@ -684,8 +780,10 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
         return source != target
             && file_stem(target) != dependency
             && !(dependency == "deployment_result"
-                && is_component_api(target)
-                && contract_owner(target) == Some("deployment_provider"));
+                && ((is_component_api(target)
+                    && contract_owner(target) == Some("deployment_provider"))
+                    || control_plane_source(target)
+                        == Some("modules/deployment_provider/containerd/provider_contract.rs")));
     }
     if file_stem(source) == "containerd_lifecycle"
         && matches!(
@@ -870,6 +968,58 @@ fn summarize_diagnostics(
     }
 }
 
+/// Keep the same ownership rules for code compiled by the host and code in
+/// standalone crates. Report violations against the original physical paths.
+fn owner_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let Some((id, file)) = path
+        .strip_prefix("platform/modules/")
+        .and_then(|s| s.split_once('/'))
+    else {
+        return path.into();
+    };
+    let file = match file {
+        // Preserve the names of the reviewed host adapters in the rule set.
+        "src/host/runtime.rs" if id == "p2p-discovery" => "p2p_membership_runtime.rs",
+        "src/host/p2p_node_collector.rs" if id == "p2p-discovery" => "p2p_node_collector.rs",
+        "src/worker.rs" if id == "autoscaler" => "autoscaler.rs",
+        "src/governor.rs" if id == "concurrency-control" => "concurrency_governor.rs",
+        "src/direct.rs" if id == "build-metadata" => "mod.rs",
+        "src/direct.rs" if id == "forecasting-wasm" => "forecasting_wasm.rs",
+        "api/mod.rs" if id.ends_with("-deployment-provider") => "provider_contract.rs",
+        "api/mod.rs" => "api.rs",
+        _ => match file.strip_prefix("src/") {
+            Some(file) => file,
+            None => return path.into(),
+        },
+    };
+    let owner = match id.strip_suffix("-deployment-provider") {
+        Some(backend) => format!("deployment_provider/{backend}"),
+        None => id.replace('-', "_"),
+    };
+    format!("crates/control-plane/src/modules/{owner}/{file}").into()
+}
+
+/// Explicit binding points from the binary composition root into each
+/// provider or algorithm. This does not allow access from application code.
+fn composed_import(source: &str, target: &str, kind: ImportKind) -> bool {
+    kind == ImportKind::Use
+        && control_plane_source(source) == Some("lib.rs")
+        && matches!(
+            control_plane_source(target),
+            Some(
+                "modules/autoscaler/scaling_decision.rs"
+                    | "modules/autoscaler/scaling_observation.rs"
+                    | "modules/forecasting/forecast_model.rs"
+                    | "modules/forecasting/forecast_observations.rs"
+                    | "modules/forecasting/forecast_oracle.rs"
+                    | "modules/offload/host.rs"
+                    | "modules/deployment_provider/container/container_names.rs"
+                    | "modules/deployment_provider/containerd/containerd_recovery.rs"
+                    | "modules/deployment_provider/k8s/kubernetes_resources.rs"
+            )
+        )
+}
+
 /// Extracts the project at `root` and evaluates `rules`.
 ///
 /// Test, example and benchmark targets are included so extraction diagnostics
@@ -887,9 +1037,8 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
         fatal.push("no rules selected".to_owned());
     }
     for source in &sources {
-        if control_plane_source(source.identifier()).is_some()
-            && !is_production_module(source.identifier())
-        {
+        let path = owner_path(source.identifier());
+        if control_plane_source(&path).is_some() && !is_production_module(&path) {
             fatal.push(format!(
                 "unsupported nested source layout: {} (register the owning component before relocating)",
                 source.identifier()
@@ -900,7 +1049,7 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
     for &rule in rules {
         let matched_sources = sources
             .iter()
-            .filter(|source| source_matches(rule, source.identifier()))
+            .filter(|source| source_matches(rule, &owner_path(source.identifier())))
             .count();
         if matched_sources == 0 {
             fatal.push(format!("rule {} matched no source files", rule.as_str()));
@@ -911,29 +1060,33 @@ pub fn evaluate(root: &Path, rules: &[RuleId]) -> Result<Evaluation, ArchUnitErr
             let Some(target) = reference.internal_target() else {
                 continue;
             };
-            if !source_matches(rule, reference.source())
-                || !target_matches(rule, target)
-                || kind_allowed(rule, reference.source(), reference.kind())
+            let source_file = owner_path(reference.source());
+            let target_file = owner_path(target);
+            let (source, destination) = (source_file.as_ref(), target_file.as_ref());
+            if composed_import(source, destination, reference.kind())
+                || !source_matches(rule, source)
+                || !target_matches(rule, destination)
+                || kind_allowed(rule, source, reference.kind())
                 || (rule == RuleId::RuntimeToKubernetes
-                    && managed_provider_edge_allowed(reference.source(), target, reference.kind()))
+                    && managed_provider_edge_allowed(source, destination, reference.kind()))
                 || (rule == RuleId::LocalProviderBoundary
-                    && !local_provider_edge_forbidden(reference.source(), target, reference.kind()))
+                    && !local_provider_edge_forbidden(source, destination, reference.kind()))
                 || (rule == RuleId::ConcurrencyPolicyBoundary
-                    && (reference.source() == target
-                        || (file_stem(reference.source()) == "capacity"
+                    && (source == destination
+                        || (file_stem(source) == "capacity"
                             && !matches!(
-                                file_stem(target),
+                                file_stem(destination),
                                 "concurrency_control" | "concurrency_governor"
                             ))))
                 || (rule == RuleId::ModuleContractBoundary
                     && contract_edge_allowed(
-                        reference.source(),
-                        target,
+                        source,
+                        destination,
                         reference.kind(),
                         reference.referenced_path(),
                     ))
                 || (rule == RuleId::NumericLeafBoundary
-                    && numeric_leaf_edge_allowed(reference.source(), target))
+                    && numeric_leaf_edge_allowed(source, destination))
             {
                 continue;
             }

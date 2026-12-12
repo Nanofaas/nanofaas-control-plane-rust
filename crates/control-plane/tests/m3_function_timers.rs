@@ -9,7 +9,7 @@ mod common;
 #[path = "support/kubernetes_http_fixture.rs"]
 mod scripted_http;
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use common::retry_default;
 use common::{FakeUpstream, FakeUpstreamConfig, TestServer, direct_default, request};
 use nanofaas_control_plane::Config;
@@ -134,7 +134,7 @@ async fn invoke(server: &TestServer, name: &str, timeout_ms: Option<u64>) -> com
     .await
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 async fn enqueue(server: &TestServer, name: &str) -> common::HttpResponse {
     request(
         server.api_addr,
@@ -162,11 +162,11 @@ async fn wait_drained(server: &TestServer) {
 }
 
 fn retry_capable_config() -> Config {
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         retry_default()
     }
-    #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(not(queue_runtime))]
     {
         direct_default()
     }
@@ -231,7 +231,7 @@ async fn basic_profile_exports_latency_and_e2e_summaries_only() {
         !text.contains("function_latency_ms_seconds_bucket"),
         "BASIC keeps summaries, not histograms"
     );
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     {
         assert_eq!(
             value(&metrics, "scheduler_switch_duration_seconds_count", &[]),
@@ -270,7 +270,7 @@ async fn advanced_and_soak_export_histograms_completion_series_and_profile_gauge
             ..direct_default()
         })
         .await;
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         {
             let startup = metrics_text(&server).await;
             let metrics = samples(&startup);
@@ -707,7 +707,7 @@ async fn completion_timers_distinguish_path_and_outcome_and_stay_removed() {
     upstream.shutdown().await;
 }
 
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[tokio::test]
 async fn callback_before_dispatch_records_terminal_timer_without_attempt_timers() {
     let (release, gate) = tokio::sync::watch::channel(false);

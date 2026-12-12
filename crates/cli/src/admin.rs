@@ -9,18 +9,27 @@ use reqwest::Method;
 use serde_json::Value;
 
 #[cfg(feature = "forecasting")]
-#[path = "../../control-plane/src/modules/forecasting/cli/command.rs"]
+#[path = "../../../platform/modules/forecasting/cli/command.rs"]
 mod forecast;
 #[cfg(feature = "offload")]
-#[path = "../../control-plane/src/modules/offload/cli/command.rs"]
+#[path = "../../../platform/modules/offload/cli/command.rs"]
 pub(crate) mod offload;
-#[cfg(feature = "p2p-discovery")]
-#[path = "../../control-plane/src/modules/p2p_discovery/cli/command.rs"]
-mod p2p;
+#[cfg(all(feature = "p2p-discovery", composed_modules))]
+#[path = "../../../platform/modules/p2p-discovery/cli/host_command.rs"]
+mod p2p_composed;
+#[cfg(all(feature = "p2p-discovery", not(composed_modules)))]
+#[path = "../../../platform/modules/p2p-discovery/cli/command.rs"]
+mod p2p_direct;
 
 #[cfg(feature = "build-metadata")]
-#[path = "../../control-plane/src/modules/build_metadata/cli/command.rs"]
+#[cfg(composed_modules)]
+use nanofaas_build_metadata::cli as build_metadata_cli;
+#[cfg(feature = "build-metadata")]
+#[path = "../../../platform/modules/build-metadata/cli/command.rs"]
 mod build_metadata;
+#[cfg(all(feature = "build-metadata", not(composed_modules)))]
+#[path = "../../../platform/modules/build-metadata/cli/mod.rs"]
+mod build_metadata_cli;
 
 type Reply = Result<serde_json::Value, crate::ClientError>;
 type Finish = fn(Reply) -> Result<(serde_json::Value, i32), CliError>;
@@ -110,7 +119,10 @@ pub(super) const COMMANDS: &[Entry] = &[
     #[cfg(feature = "forecasting")]
     forecast::COMMAND,
     #[cfg(feature = "p2p-discovery")]
-    p2p::COMMAND,
+    #[cfg(composed_modules)]
+    p2p_composed::COMMAND,
+    #[cfg(all(feature = "p2p-discovery", not(composed_modules)))]
+    p2p_direct::COMMAND,
     #[cfg(feature = "offload")]
     offload::COMMAND,
 ];

@@ -37,14 +37,10 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-#[cfg(any(
-    feature = "async-queue",
-    feature = "sync-queue",
-    feature = "k8s-deployment-provider"
-))]
+#[cfg(any(queue_runtime, feature = "k8s-deployment-provider"))]
 use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 use tokio::sync::mpsc;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
@@ -172,7 +168,7 @@ impl TerminalAnswer {
     /// Canonical queue expiry: TIMEOUT with the source `QUEUE_TIMEOUT` error.
     /// The canonical GET retains both; a live sync waiter maps it to 429 and an
     /// archived keyed replay nulls the envelope fields.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn timeout(code: &str, message: String) -> Self {
         Self {
             state: TerminalState::Timeout,
@@ -748,16 +744,16 @@ struct LiveExecution {
     /// Weak reverse edge to the physical ownership guard. A queued retry ticket
     /// must keep the canonical input reservation alive until the engine drops
     /// it, without making the record an owner of its own coordinator.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     ownership: Option<Weak<ExecutionOwnership>>,
     /// Grant sender of the execution's one coordinator. A retry prepared by a
     /// callback is published to the engine and must be able to deliver its
     /// physical attempt back to that same coordinator.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     grant_tx: Option<mpsc::Sender<crate::queue::QueuedGrant>>,
     /// Per-function pending cap captured at admission, used when a retry is
     /// published outside the admission call site.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     queue_size: i32,
 }
 
@@ -961,7 +957,7 @@ pub(crate) enum AttemptStart {
 
 /// The state prepared under the record monitor that a queued retry needs when
 /// it is published outside it.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 struct PreparedQueuedRetry {
     attempt: i32,
     due: Instant,
@@ -976,7 +972,7 @@ struct PreparedQueuedRetry {
 
 /// The outcome of opening a queued attempt's physical reader under the record
 /// monitor, before its queued reader is released.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 pub(crate) enum PreparedQueuedAttempt {
     /// The ticket is stale, terminal or closed; its queued reader was released.
     Stale,
@@ -990,9 +986,9 @@ pub(crate) enum PreparedQueuedAttempt {
 
 pub struct InvocationShared {
     config: Config,
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(feature = "k8s-deployment-provider")]
     pub(crate) managed_provider: Option<Arc<crate::kubernetes_provider::KubernetesProvider>>,
-    #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
     pub(crate) managed_container: Option<Arc<crate::docker_lifecycle::DockerLifecycle>>,
     /// Derived ready membership for containerd, installed by the composition.
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -1000,10 +996,7 @@ pub struct InvocationShared {
     /// State installs a weak edge because the catalog owns invocation retirement.
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(
-            feature = "autoscaler",
-            any(test, feature = "container-deployment-provider")
-        )
+        all(feature = "autoscaler", feature = "container-deployment-provider")
     ))]
     pub(crate) wake_up_catalog: OnceLock<Weak<crate::catalog_coordinator::CatalogCoordinator>>,
     backoff: RetryBackoff,
@@ -1026,15 +1019,15 @@ pub struct InvocationShared {
     /// Weak reverse edge to the shared queue runtime. `AppState` owns the
     /// runtime; keeping this weak avoids Shared -> engine -> payload ->
     /// ownership -> Shared cycles.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     queue: OnceLock<Weak<crate::queue::QueueRuntime>>,
-    #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(all(test, queue_runtime))]
     before_retry_enqueue: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+    #[cfg(all(test, queue_runtime))]
     pub(crate) before_admission_enqueue: Mutex<Option<AdmissionEnqueueHook>>,
 }
 
-#[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+#[cfg(all(test, queue_runtime))]
 type AdmissionEnqueueHook = Box<dyn FnOnce(&str) + Send>;
 
 impl std::fmt::Debug for InvocationShared {
@@ -1196,18 +1189,15 @@ impl InvocationShared {
         let inner = InvocationInner::new(&config);
         Ok(Arc::new(Self {
             config,
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             managed_provider: None,
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             managed_container: None,
             #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
             containerd_admission: None,
             #[cfg(any(
                 feature = "k8s-deployment-provider",
-                all(
-                    feature = "autoscaler",
-                    any(test, feature = "container-deployment-provider")
-                )
+                all(feature = "autoscaler", feature = "container-deployment-provider")
             ))]
             wake_up_catalog: OnceLock::new(),
             backoff,
@@ -1220,17 +1210,17 @@ impl InvocationShared {
             closed: AtomicBool::new(false),
             input_references_gauge: Arc::new(AtomicUsize::new(0)),
             idempotency_wake: Arc::new(Notify::new()),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             queue: OnceLock::new(),
-            #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+            #[cfg(all(test, queue_runtime))]
             before_retry_enqueue: Mutex::new(None),
-            #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
+            #[cfg(all(test, queue_runtime))]
             before_admission_enqueue: Mutex::new(None),
         }))
     }
 
     /// Installs the weak queue-runtime edge once, during state construction.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn install_queue_runtime(&self, queue: Weak<crate::queue::QueueRuntime>) {
         let _ = self.queue.set(queue);
     }
@@ -1243,7 +1233,6 @@ impl InvocationShared {
     #[cfg(all(
         feature = "autoscaler",
         any(
-            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
@@ -1480,7 +1469,7 @@ impl InvocationShared {
                 self.config.max_input_references,
                 Arc::clone(&self.input_references_gauge),
             ),
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             queue_trace: None,
         })
     }
@@ -1582,11 +1571,11 @@ impl InvocationShared {
                 #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
                 last_execution_node: None,
                 retry_wake,
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 ownership: None,
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 grant_tx: None,
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 queue_size: 0,
             },
             idempotency_key,
@@ -1599,7 +1588,7 @@ impl InvocationShared {
     /// `InvocationEnqueueSupport.admitIfNew` publishes only after the engine
     /// accepted the ticket; the record and its pending claim are still one
     /// atomic insertion for duplicate lookups.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_live_queued(
         &self,
@@ -1658,7 +1647,7 @@ impl InvocationShared {
         )
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn redirect_rejected_queue_to_cloud(
         &self,
         execution_id: &str,
@@ -2049,7 +2038,7 @@ impl InvocationShared {
             }
         };
         let terminal = matches!(conclusion, AttemptConclusion::Terminal { .. });
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         if queued_terminal {
             // A terminal selection reclaims a pending retry ticket now, before
             // the still-held transport drains, so its per-function queue slot
@@ -2057,7 +2046,7 @@ impl InvocationShared {
             // adapter callouts run outside the invocation lock.
             self.remove_queued_execution_tickets(execution_id);
         }
-        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+        #[cfg(not(queue_runtime))]
         let _ = queued_terminal;
         // Observations run outside the invocation monitor. Retry is
         // generation-fenced atomically in the capacity entry; enqueue and
@@ -2101,7 +2090,7 @@ impl InvocationShared {
         );
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     fn remove_queued_execution_tickets(&self, execution_id: &str) {
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             queue.remove_execution(execution_id);
@@ -2126,7 +2115,7 @@ impl InvocationShared {
                 // `not_before` instant, exactly as Java's `publishRetry` does
                 // after the record monitor is released. A direct retry stays
                 // parked for its own coordinator's timer.
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 if queued {
                     // A retry publication refusal concludes with the preceding
                     // answer; those waiters must receive that answer, not the
@@ -2207,13 +2196,13 @@ impl InvocationShared {
             // gateway; only DIRECT has no retry scheduler.
             self.config.admission_profile == crate::config::AdmissionProfile::Direct
         }
-        #[cfg(all(not(feature = "sync-queue"), feature = "async-queue"))]
+        #[cfg(all(not(feature = "sync-queue"), queue_runtime))]
         {
             // The async-only artifact has no sync gateway, so SYNC_QUEUE
             // retries have nowhere to go.
             self.config.admission_profile != crate::config::AdmissionProfile::FunctionQueue
         }
-        #[cfg(not(any(feature = "async-queue", feature = "sync-queue")))]
+        #[cfg(not(queue_runtime))]
         {
             false
         }
@@ -2340,7 +2329,7 @@ impl InvocationShared {
     /// that already settled is moved straight to the terminal tombstone under
     /// the same lock, so no published key is ever observable alongside a
     /// vanished execution.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn publish_queued_claim(
         &self,
         execution_id: &str,
@@ -2374,7 +2363,7 @@ impl InvocationShared {
     /// Takes the retry prepared by `conclude_attempt` exactly once. A concurrent
     /// callback may already have published or replaced it; the caller then gets
     /// `None` and does nothing.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     fn take_prepared_retry(&self, execution_id: &str) -> Option<PreparedQueuedRetry> {
         let mut inner = self.lock_inner();
         let record = inner.live.get_mut(execution_id)?;
@@ -2402,7 +2391,7 @@ impl InvocationShared {
     /// Java's `AttemptCompletion.publishRetry` does after releasing the record
     /// monitor. A refusal releases the queued reader and concludes with the
     /// triggering answer, never an invented capacity error.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     fn publish_prepared_retry(&self, execution_id: &str) -> Option<(Arc<TerminalAnswer>, Waiters)> {
         let prepared = self.take_prepared_retry(execution_id)?;
         let Some(runtime) = self.queue.get().and_then(Weak::upgrade) else {
@@ -2499,7 +2488,7 @@ impl InvocationShared {
         }
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     fn retry_publication_is_current(&self, execution_id: &str, attempt: i32) -> bool {
         let inner = self.lock_inner();
         inner
@@ -2511,7 +2500,7 @@ impl InvocationShared {
     /// Concludes a queued retry whose publication was refused. The preceding
     /// attempt's error/status/headers are preserved without cold metadata,
     /// matching `concludeExhaustedRetry`.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     fn conclude_retry_refusal(
         &self,
         execution_id: &str,
@@ -2581,7 +2570,7 @@ impl InvocationShared {
         // A refused retry publication can leave an earlier retry ticket in the
         // engine. The terminal conclusion reclaims that per-function slot now,
         // before the still-held transport drains.
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         self.remove_queued_execution_tickets(execution_id);
         Some((terminal_answer, waiters))
     }
@@ -2591,7 +2580,7 @@ impl InvocationShared {
     /// returned to the adapter and travels with the grant; a refusal releases
     /// the queued reader and lets the adapter conclude warm
     /// `INPUT_CAPACITY_EXHAUSTED`.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn prepare_queued_attempt(
         &self,
         execution_id: &str,
@@ -2636,8 +2625,7 @@ impl InvocationShared {
     /// Revalidates an attempt after a scheduler grant or a provider wait.
     /// This does not acquire another reader or start another attempt.
     #[cfg(any(
-        feature = "async-queue",
-        feature = "sync-queue",
+        queue_runtime,
         all(test, unix),
         feature = "container-deployment-provider",
         all(feature = "containerd-backend", target_os = "linux")
@@ -2658,7 +2646,7 @@ impl InvocationShared {
     /// (queue expiry, removal or rejected submission). These lifecycle
     /// failures settle once and never enter the retry policy, matching
     /// `ExecutionStore.concludeQueued`.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn conclude_queued_terminal(
         &self,
         execution_id: &str,
@@ -2727,7 +2715,7 @@ impl InvocationShared {
     }
 
     /// True once the record selected a terminal outcome or vanished.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn execution_finished(&self, execution_id: &str) -> bool {
         let inner = self.lock_inner();
         inner
@@ -2835,7 +2823,7 @@ impl InvocationShared {
         // delayed deletion notification must not withdraw a replacement
         // generation's queued work; the adapter's `removed` callout runs outside
         // both the invocation lock and the engine gate.
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             queue.remove_inactive_for(function);
             // Estimator history belongs to the same retirement. This hook is
@@ -2903,11 +2891,11 @@ impl InvocationShared {
         let mut notifications = Vec::new();
         let mut terminal_observations = Vec::new();
         let mut settled_any = false;
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         let mut engine_removals = Vec::new();
         for id in expired_live {
             if let Some(mut record) = inner.live.remove(&id) {
-                #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                #[cfg(queue_runtime)]
                 engine_removals.push(id.clone());
                 // Administrative expiry is a logical settlement too: the
                 // execution admission is released now; the physical input and
@@ -2980,7 +2968,7 @@ impl InvocationShared {
             .collect();
         for id in finished {
             inner.live.remove(&id);
-            #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+            #[cfg(queue_runtime)]
             engine_removals.push(id);
         }
         compact_outcome_order(&mut inner);
@@ -2989,7 +2977,7 @@ impl InvocationShared {
         // `removed` callout; both happen outside the invocation lock. A record
         // removed here has already settled logically, so the callout only
         // releases a retained queued reference.
-        #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+        #[cfg(queue_runtime)]
         if let Some(queue) = self.queue.get().and_then(Weak::upgrade) {
             for id in engine_removals {
                 queue.remove_execution(&id);
@@ -3490,7 +3478,7 @@ impl DispatchInput {
     }
 
     /// Resolve an ordinary candidate only at the sync gateway's pressure decision.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn resolve_ordinary_pressure(
         &mut self,
         offload: Option<crate::offload_api::OffloadTrigger>,
@@ -3702,7 +3690,7 @@ pub struct ExecutionOwnership {
     input_bytes: usize,
     logical_released: Arc<AtomicBool>,
     references: Arc<InputReferences>,
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) queue_trace: Option<Arc<str>>,
 }
 
@@ -3720,7 +3708,7 @@ impl ExecutionOwnership {
     /// Takes the queue-entry reader of the first attempt before it is published.
     /// Java's `ExecutionRecord.prepareForQueue` performs this retain while the
     /// record monitor is held; the admission path takes it before publication.
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     pub(crate) fn retain_queued_input(&self) -> Result<InputReferenceGuard, InputReferenceError> {
         self.references.retain()
     }
@@ -3898,7 +3886,7 @@ pub(crate) async fn run_execution(
 /// reader already opened under the record monitor. The coordinator dispatches
 /// it on the shared transport path and settles through the same
 /// `conclude_attempt` transition as the direct coordinator.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_queued_execution(
     shared: Arc<InvocationShared>,
@@ -3986,7 +3974,7 @@ pub(crate) async fn run_queued_execution(
 
 /// Dispatches one engine-granted attempt. The physical reader was acquired
 /// before the grant and is never acquired a second time here.
-#[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[cfg(queue_runtime)]
 fn spawn_queued_attempt(
     in_flight: &mut JoinSet<AttemptOutcome>,
     shared: &Arc<InvocationShared>,
@@ -4058,7 +4046,7 @@ fn spawn_attempt(
     ownership: Arc<ExecutionOwnership>,
 ) {
     let trace_id = context.trace_id.as_deref().map(Arc::from);
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     let trace_id = trace_id.or_else(|| ownership.queue_trace.clone());
     let attempt_context = AttemptContext {
         execution_id: context.execution_id.clone(),
@@ -4400,7 +4388,7 @@ async fn dispatch(
         },
         ExecutionMode::External => dispatch_http(shared, context, None, || Ok(())).await,
         ExecutionMode::Deployment => {
-            #[cfg(any(test, feature = "k8s-deployment-provider"))]
+            #[cfg(feature = "k8s-deployment-provider")]
             if let Some(provider) = &shared.managed_provider {
                 let generation = _generation;
                 use crate::deployment_result::ReplicaAdmission;
@@ -4416,7 +4404,7 @@ async fn dispatch(
                 };
                 return dispatch_managed_http(shared, context, generation, replica, None).await;
             }
-            #[cfg(any(all(test, unix), feature = "container-deployment-provider"))]
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
             if let Some(provider) = &shared.managed_container {
                 use crate::deployment_result::DispatchReplica;
 
@@ -4611,10 +4599,7 @@ async fn reserve_managed<T>(
     };
     #[cfg(any(
         feature = "k8s-deployment-provider",
-        all(
-            feature = "autoscaler",
-            any(test, feature = "container-deployment-provider")
-        )
+        all(feature = "autoscaler", feature = "container-deployment-provider")
     ))]
     if let Some(catalog) = shared.wake_up_catalog.get().and_then(Weak::upgrade)
         && catalog
@@ -4634,7 +4619,7 @@ async fn reserve_managed<T>(
         let ready = tokio::time::timeout_at(deadline, async {
             // An observed Kubernetes target is enough to wait for this
             // dispatch, but does not replace the catalog's desired target.
-            #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+            #[cfg(all(feature = "autoscaler", feature = "k8s-deployment-provider"))]
             let observe_remote = if catalog.wake_up_target(generation) == Some((0, None))
                 && let Some(provider) = &shared.managed_provider
             {
@@ -4650,10 +4635,7 @@ async fn reserve_managed<T>(
             } else {
                 false
             };
-            #[cfg(all(
-                feature = "autoscaler",
-                not(any(test, feature = "k8s-deployment-provider"))
-            ))]
+            #[cfg(all(feature = "autoscaler", not(feature = "k8s-deployment-provider")))]
             let observe_remote = false;
 
             #[cfg(feature = "autoscaler")]
@@ -4679,7 +4661,7 @@ async fn reserve_managed<T>(
                 {
                     confirm_managed_wake_up(shared, &catalog, generation, wake).await?;
                 }
-                #[cfg(all(feature = "autoscaler", any(test, feature = "k8s-deployment-provider")))]
+                #[cfg(all(feature = "autoscaler", feature = "k8s-deployment-provider"))]
                 if observe_remote
                     && (desired, pending) == (0, None)
                     && let Some(provider) = &shared.managed_provider
@@ -4740,10 +4722,7 @@ fn managed_observation_max_age(shared: &InvocationShared) -> Duration {
 
 #[cfg(any(
     feature = "k8s-deployment-provider",
-    all(
-        feature = "autoscaler",
-        any(test, feature = "container-deployment-provider")
-    )
+    all(feature = "autoscaler", feature = "container-deployment-provider")
 ))]
 pub(crate) async fn confirm_managed_wake_up(
     shared: &InvocationShared,
@@ -4751,7 +4730,7 @@ pub(crate) async fn confirm_managed_wake_up(
     generation: &FunctionGeneration,
     wake: crate::registry::WakeUpTransition,
 ) -> Result<(), ManagedReplicaError> {
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
+    #[cfg(feature = "k8s-deployment-provider")]
     if let Some(provider) = &shared.managed_provider {
         // A registration's ID marks its initial readiness. A scale already
         // acknowledged by the provider uses a distinct transition ID.
@@ -5795,7 +5774,7 @@ pub(crate) async fn dispatch_managed_attempt_for_test(
     .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "k8s-deployment-provider"))]
 #[path = "../../../tests/support/dispatch_retry_hint_matrix.rs"]
 mod dispatch_retry_hint_matrix;
 
@@ -6454,11 +6433,11 @@ mod tests {
                     #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
                     last_execution_node: None,
                     retry_wake: Arc::new(Notify::new()),
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                    #[cfg(queue_runtime)]
                     ownership: None,
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                    #[cfg(queue_runtime)]
                     grant_tx: None,
-                    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+                    #[cfg(queue_runtime)]
                     queue_size: 0,
                 },
             );
@@ -7380,7 +7359,7 @@ mod tests {
         drop(ownership);
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     #[test]
     fn profile_refused_retry_counts_retry_and_queue_rejection_without_enqueue() {
         let capacity = Arc::new(CapacityRegistry::new());
@@ -7496,7 +7475,7 @@ mod tests {
         drop(ownership);
     }
 
-    #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+    #[cfg(queue_runtime)]
     #[test]
     fn d18_queued_retry_retain_failure_concludes_with_the_preceding_answer() {
         // The queued D18 state is forced: a queued record at the reader cap

@@ -7,11 +7,12 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 
 ## Control plane source layout
 
-The [source ownership map](source-rules.md#source-ownership) lists the directories
-under [the control plane](../../crates/control-plane/src/). This is one Cargo package.
-The library root declares logical Rust modules with `#[path]`, so changing a file's
-physical owner preserves its crate path, visibility and feature gates. The checker
-enforces selected source boundaries. The compiler enforces Rust visibility.
+See [selected module packages](selected-modules.md) for the current layout and
+[the ownership map](source-rules.md#source-ownership) for the source checks.
+Each selectable module has one Cargo package under `platform/modules`. Shared
+contracts and services live in `platform/core`. The control plane and CLI are
+composition hosts. Host-specific adapters use Rust path attributes to retain
+their access to private host types while living with the module that owns them.
 
 ## Responsibilities and dependency direction
 

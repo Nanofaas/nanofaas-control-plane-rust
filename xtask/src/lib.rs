@@ -5,7 +5,13 @@
 //! records the compiler-artifact facts and writes an artifact manifest. It
 //! never links into the control plane.
 
+mod composition;
+mod external;
 pub mod modules;
+pub mod origins;
+pub mod selection;
+use selection::Selection;
+pub mod verify;
 
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
@@ -114,7 +120,7 @@ pub fn buildability(requested: &[String]) -> (bool, Vec<String>) {
     let implemented = implemented_modules();
     let missing: Vec<String> = requested
         .iter()
-        .filter(|name| !implemented.contains(&name.as_str()))
+        .filter(|name| !name.contains('@') && !implemented.contains(&name.as_str()))
         .cloned()
         .collect();
     (missing.is_empty(), missing)
@@ -438,6 +444,9 @@ pub fn rustc_info() -> Result<RustcInfo, String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildManifest {
+    pub module_sources: Vec<Value>,
+    /// Hash of the resolved lockfile used by Cargo in the isolated workspace.
+    pub composition_lockfile_sha256: String,
     pub requested_modules: Vec<String>,
     pub effective_modules: Vec<String>,
     pub dependency_features: Vec<String>,
@@ -455,6 +464,8 @@ impl BuildManifest {
         json!({
             "schemaVersion": 1,
             "requestedModules": self.requested_modules,
+            "moduleSources": self.module_sources,
+            "compositionLockfileSha256": self.composition_lockfile_sha256,
             "effectiveModules": self.effective_modules,
             "dependencyFeatures": self.dependency_features,
             "dependencyFeaturesScope": "compiler artifacts, including host/build dependencies; not a linked-runtime inventory",
@@ -636,21 +647,43 @@ pub fn run_build(
     output: &Path,
     repo: &Path,
 ) -> Result<BuildOutcome, String> {
-    modules::ensure_buildable(requested, &implemented_modules())?;
+    run_selected_build(
+        &Selection::official(requested.to_vec()),
+        profile,
+        output,
+        repo,
+    )
+}
+
+pub fn run_selected_build(
+    selection: &Selection,
+    profile: Profile,
+    output: &Path,
+    repo: &Path,
+) -> Result<BuildOutcome, String> {
+    let requested = &selection.ids;
+    let official = selection.official_ids();
+    modules::ensure_buildable(&official, &implemented_modules())?;
     let Compiled {
         units,
         rustc,
         before,
+        composition_lockfile_sha256,
         _lock,
     } = compile(
         repo,
         output,
-        requested,
+        selection,
         profile,
         "nanofaas-control-plane",
-        requested.join(","),
+        selection.server_features(),
     )?;
-    let artifacts = analyze_artifacts(&units, requested)?;
+    let mut artifacts = analyze_artifacts(&units, &official)?;
+    artifacts
+        .effective_modules
+        .extend(selection.external.keys().cloned());
+    artifacts.effective_modules.sort();
+    modules::verify_effective(requested, &artifacts.effective_modules)?;
 
     if !artifacts.server_binary.is_file() {
         return Err(format!(
@@ -660,6 +693,8 @@ pub fn run_build(
     }
 
     let manifest = BuildManifest {
+        module_sources: selection.sources(&before.commit),
+        composition_lockfile_sha256,
         requested_modules: requested.to_vec(),
         effective_modules: artifacts.effective_modules,
         dependency_features: artifacts.dependency_features,
@@ -676,6 +711,7 @@ pub fn run_build(
 
 // Keep the build lock through publication, after Cargo releases its own lock.
 struct Compiled {
+    composition_lockfile_sha256: String,
     units: Vec<ArtifactUnit>,
     rustc: RustcInfo,
     before: SourceState,
@@ -685,11 +721,12 @@ struct Compiled {
 fn compile(
     repo: &Path,
     output: &Path,
-    requested: &[String],
+    selection: &Selection,
     profile: Profile,
     package: &str,
     features: String,
 ) -> Result<Compiled, String> {
+    let requested = &selection.ids;
     preflight_output(output)?;
 
     let before = read_source_state(repo)?;
@@ -719,9 +756,10 @@ fn compile(
             .map_err(|error| format!("cannot represent distribution target directory: {error}"))?,
     );
 
+    let workspace = composition::Composition::selected(repo, selection)?;
     let mut command = Command::new("cargo");
     command
-        .current_dir(repo)
+        .current_dir(workspace.path())
         .arg("build")
         .arg("-p")
         .arg(package)
@@ -755,8 +793,18 @@ fn compile(
     }
 
     let units = parse_artifact_json(&String::from_utf8_lossy(&cargo_output.stdout))?;
+    workspace.verify_units(
+        &units,
+        if package == "nanofaas-cli" {
+            "cli"
+        } else {
+            "server"
+        },
+    )?;
     verify_source_unchanged(&before, &read_source_state(repo)?)?;
+    selection.check_sources()?;
     Ok(Compiled {
+        composition_lockfile_sha256: hash_file(&workspace.path().join("Cargo.lock"))?,
         units,
         rustc,
         before,
@@ -773,11 +821,21 @@ pub fn run_cli_build(
     repo: &Path,
 ) -> Result<PathBuf, String> {
     let selected = modules::validate(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let features = modules::cli_features(&selected)?;
+    run_selected_cli(&Selection::official(selected), profile, output, repo)
+}
+
+pub fn run_selected_cli(
+    selection: &Selection,
+    profile: Profile,
+    output: &Path,
+    repo: &Path,
+) -> Result<PathBuf, String> {
+    let selected = &selection.ids;
+    let features = modules::cli_features(&selection.official_ids())?;
     let build = compile(
         repo,
         output,
-        &selected,
+        selection,
         profile,
         "nanofaas-cli",
         features.join(","),
@@ -810,6 +868,8 @@ pub fn run_cli_build(
     publish(output, "nanofaas", source, |path| {
         Ok(json!({
             "schemaVersion":1, "artifact":"cli", "modules": selected, "features":features,
+            "moduleSources":selection.sources(&build.before.commit),
+            "compositionLockfileSha256":build.composition_lockfile_sha256,
             "sourceCommit":build.before.commit, "lockfileSha256": build.before.lockfile_sha256,
             "profile":profile.as_str(), "target":build.rustc.host, "rustcVersion":build.rustc.version,
             "binarySha256": hash_file(path)?,
@@ -1174,11 +1234,14 @@ mod tests {
     #[test]
     fn manifest_identity_environment_agrees_with_manifest_fields() {
         let manifest = BuildManifest {
+            module_sources: Selection::official(vec!["build-metadata".into()])
+                .sources(&"a".repeat(40)),
             requested_modules: vec!["build-metadata".into()],
             effective_modules: vec!["build-metadata".into()],
             dependency_features: vec!["serde/std".into()],
             source_commit: "a".repeat(40),
             lockfile_sha256: "b".repeat(64),
+            composition_lockfile_sha256: "d".repeat(64),
             target: "x86_64-unknown-linux-gnu".into(),
             rustc_version: "1.100.1".into(),
             profile: "release".into(),
@@ -1199,17 +1262,25 @@ mod tests {
         );
         let json = manifest.to_json();
         assert_eq!(json["schemaVersion"], 1);
+        assert_eq!(json["compositionLockfileSha256"], "d".repeat(64));
+        assert_eq!(
+            json["moduleSources"][0]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(json["moduleSources"][0]["revision"], "a".repeat(40));
         assert_eq!(json["sourceCommit"], "a".repeat(40));
         assert_eq!(json["effectiveModules"], json!(["build-metadata"]));
     }
 
     fn artifact_manifest() -> BuildManifest {
         BuildManifest {
+            module_sources: vec![],
             requested_modules: vec![],
             effective_modules: vec![],
             dependency_features: vec![],
             source_commit: "a".repeat(40),
             lockfile_sha256: "b".repeat(64),
+            composition_lockfile_sha256: "d".repeat(64),
             target: "x86_64-unknown-linux-gnu".into(),
             rustc_version: "1.100.1".into(),
             profile: "release".into(),

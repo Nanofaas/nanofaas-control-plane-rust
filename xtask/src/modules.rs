@@ -1,27 +1,25 @@
 //! Exact module selection, independent of Cargo dependency features.
 use std::collections::{BTreeMap, BTreeSet};
 
-const DESCRIPTORS: &[&str] = &[
-    include_str!("../../crates/control-plane/src/modules/async_queue/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/autoscaler/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/build_metadata/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/concurrency_control/module.properties"),
-    include_str!(
-        "../../crates/control-plane/src/modules/deployment_provider/container/module.properties"
-    ),
-    include_str!(
-        "../../crates/control-plane/src/modules/deployment_provider/containerd/module.properties"
-    ),
-    include_str!("../../crates/control-plane/src/modules/forecasting/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/forecasting_wasm/module.properties"),
-    include_str!(
-        "../../crates/control-plane/src/modules/deployment_provider/k8s/module.properties"
-    ),
-    include_str!("../../crates/control-plane/src/modules/offload/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/p2p_discovery/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/runtime_config/module.properties"),
-    include_str!("../../crates/control-plane/src/modules/sync_queue/module.properties"),
-];
+use std::path::PathBuf;
+
+/// Resolve against the checkout being built. Cargo can reuse an xtask binary
+/// from another checkout when CARGO_TARGET_DIR is shared.
+pub fn repository_root() -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    cwd.ancestors()
+        .find(|dir| dir.join("xtask/Cargo.toml").is_file())
+        .map(|dir| dir.to_owned())
+        .ok_or_else(|| format!("Cannot locate workspace from {}", cwd.display()))
+}
+
+/// Both xtask and the control plane build script use this std-only reader.
+pub fn module_root(id: &str) -> Result<PathBuf, String> {
+    if !IMPLEMENTED_MODULES.contains(&id) {
+        return Err(format!("Unknown module: {id}"));
+    }
+    Ok(repository_root()?.join("platform/modules").join(id))
+}
 
 /// Implemented modules shared by the composition tool and build script.
 /// Callers apply their own platform constraints because a build script's
@@ -42,17 +40,32 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
     "sync-queue",
 ];
 
-struct Module {
-    cli: bool,
-    default_enabled: bool,
-    strong: Vec<String>,
+#[derive(Debug)]
+pub struct Module {
+    pub core: Option<String>,
+    pub cli: bool,
+    pub default_enabled: bool,
+    pub(crate) strong: Vec<String>,
     one_of: Vec<String>,
-    weak: Vec<String>,
+    pub weak: Vec<String>,
     conflicts: Vec<String>,
 }
 
-fn catalog() -> Result<BTreeMap<String, Module>, String> {
+fn catalog(requested: &[&str]) -> Result<BTreeMap<String, Module>, String> {
     let mut modules = BTreeMap::new();
+    for &id in requested {
+        let path = module_root(id)?.join("module.properties");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("Module {id} at {}: {error}", path.display()))?;
+        let module = parse_descriptor(id, &text)?;
+        if modules.insert(id.to_owned(), module).is_some() {
+            return Err("Duplicate requested module".into());
+        }
+    }
+    Ok(modules)
+}
+
+pub fn parse_descriptor(expected: &str, descriptor: &str) -> Result<Module, String> {
     let fields = [
         "schemaVersion",
         "id",
@@ -63,64 +76,52 @@ fn catalog() -> Result<BTreeMap<String, Module>, String> {
         "requires.weak",
         "conflicts",
     ];
-    for descriptor in DESCRIPTORS {
-        let mut properties = BTreeMap::new();
-        for line in descriptor
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    let mut properties = BTreeMap::new();
+    for line in descriptor
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let (key, value) = line.split_once('=').ok_or("Malformed module descriptor")?;
+        if (!fields.contains(&key) && key != "requires.core")
+            || properties.insert(key, value).is_some()
         {
-            let (key, value) = line.split_once('=').ok_or("Malformed module descriptor")?;
-            if !fields.contains(&key) || properties.insert(key, value).is_some() {
-                return Err(format!("Unknown or duplicate descriptor property: {key}"));
-            }
-        }
-        if properties.len() != fields.len() || properties.get("schemaVersion") != Some(&"1") {
-            return Err("Incomplete or unsupported module descriptor".into());
-        }
-        let csv = |key| {
-            properties[key]
-                .split(',')
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .collect()
-        };
-        let module = Module {
-            cli: properties["cli"].parse().map_err(|_| "Invalid cli flag")?,
-            default_enabled: properties["defaultEnabled"]
-                .parse()
-                .map_err(|_| "Invalid defaultEnabled")?,
-            strong: csv("requires.strong"),
-            one_of: csv("requires.oneOf"),
-            weak: csv("requires.weak"),
-            conflicts: csv("conflicts"),
-        };
-        let id = properties["id"];
-        if id.is_empty() || modules.insert(id.to_owned(), module).is_some() {
-            return Err(format!("Empty or duplicate module id: {id}"));
+            return Err(format!("Unknown or duplicate descriptor property: {key}"));
         }
     }
-    for (id, module) in &modules {
-        for dependency in module
-            .strong
-            .iter()
-            .chain(&module.one_of)
-            .chain(&module.weak)
-            .chain(&module.conflicts)
-        {
-            if !modules.contains_key(dependency) {
-                return Err(format!(
-                    "Descriptor {id} references unknown module {dependency}"
-                ));
-            }
-        }
+    let core = properties.remove("requires.core").map(str::to_owned);
+    let schema = if core.is_some() { "2" } else { "1" };
+    if properties.len() != fields.len() || properties.get("schemaVersion") != Some(&schema) {
+        return Err("Incomplete or unsupported module descriptor".into());
     }
-    Ok(modules)
+    let csv = |key| {
+        properties[key]
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let module = Module {
+        core,
+        cli: properties["cli"].parse().map_err(|_| "Invalid cli flag")?,
+        default_enabled: properties["defaultEnabled"]
+            .parse()
+            .map_err(|_| "Invalid defaultEnabled")?,
+        strong: csv("requires.strong"),
+        one_of: csv("requires.oneOf"),
+        weak: csv("requires.weak"),
+        conflicts: csv("conflicts"),
+    };
+    let id = properties["id"];
+    if id != expected {
+        return Err(format!("Expected module {expected}, found {id}"));
+    }
+    Ok(module)
 }
 
 /// Resolve CLI features from the same exact selection used for the server.
 pub fn cli_features(requested: &[String]) -> Result<Vec<String>, String> {
-    let modules = catalog()?;
+    let modules = catalog(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut features = vec!["recipe".to_owned()];
     for id in requested {
         let module = modules
@@ -136,14 +137,17 @@ pub fn cli_features(requested: &[String]) -> Result<Vec<String>, String> {
 /// All module ids present in the module descriptors. This is the set used
 /// to map Cargo features back to modules; it is not an implementation claim.
 pub fn known_ids() -> Result<Vec<String>, String> {
-    Ok(catalog()?.into_keys().collect())
+    Ok(IMPLEMENTED_MODULES
+        .iter()
+        .map(|id| id.to_string())
+        .collect())
 }
 
 pub fn validate(requested: &[&str]) -> Result<Vec<String>, String> {
-    validate_selection(&catalog()?, requested)
+    validate_selection(&catalog(requested)?, requested)
 }
 
-fn validate_selection(
+pub fn validate_selection(
     modules: &BTreeMap<String, Module>,
     requested: &[&str],
 ) -> Result<Vec<String>, String> {
@@ -155,26 +159,43 @@ fn validate_selection(
         let module = modules
             .get(*name)
             .ok_or_else(|| format!("Unknown module: {name}"))?;
+        let present = |dep: &str| -> Result<bool, String> {
+            // Legacy references in official descriptors always refer to official packages.
+            if !name.contains('@') || dep.contains('@') {
+                return Ok(selected.contains(dep));
+            }
+            let candidates: Vec<_> = selected
+                .iter()
+                .filter(|candidate| candidate.split('@').next() == Some(dep))
+                .collect();
+            match candidates.len() {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(format!("{name}: ambiguous reference {dep}: {candidates:?}")),
+            }
+        };
+        for weak in &module.weak {
+            present(weak)?;
+        }
         for dependency in &module.strong {
-            if !selected.contains(dependency.as_str()) {
+            if !present(dependency)? {
                 return Err(format!(
                     "{name} requires {dependency}; dependencies are not enabled automatically"
                 ));
             }
         }
-        if !module.one_of.is_empty()
-            && !module
-                .one_of
-                .iter()
-                .any(|name| selected.contains(name.as_str()))
-        {
+        let mut satisfied = module.one_of.is_empty();
+        for candidate in &module.one_of {
+            satisfied |= present(candidate)?;
+        }
+        if !satisfied {
             return Err(format!(
                 "{name} requires at least one of {}",
                 module.one_of.join(", ")
             ));
         }
         for conflict in &module.conflicts {
-            if selected.contains(conflict.as_str()) {
+            if present(conflict)? {
                 return Err(format!("{name} conflicts with {conflict}"));
             }
         }
@@ -183,20 +204,19 @@ fn validate_selection(
 }
 
 pub fn java_default() -> Result<Vec<String>, String> {
-    let modules = catalog()?;
-    let mut pending: Vec<_> = modules
-        .iter()
-        .filter(|(_, module)| module.default_enabled)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    // The Rust preset starts with Java's defaults and includes their Rust requirements.
-    let mut selected = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if selected.insert(name) {
-            pending.extend(modules[name].strong.iter().map(String::as_str));
-        }
-    }
-    validate_selection(&modules, &selected.into_iter().collect::<Vec<_>>())
+    // A preset is an explicit recipe. Looking up defaults in every descriptor
+    // would require the sources of modules excluded from the preset.
+    validate(&[
+        "async-queue",
+        "autoscaler",
+        "build-metadata",
+        "concurrency-control",
+        "forecasting",
+        "k8s-deployment-provider",
+        "offload",
+        "runtime-config",
+        "sync-queue",
+    ])
 }
 
 pub fn ensure_buildable(requested: &[String], implemented: &[&str]) -> Result<(), String> {
@@ -273,7 +293,7 @@ mod tests {
 
     #[test]
     fn descriptors_match_the_java_module_requirements() {
-        let catalog = catalog().unwrap();
+        let catalog = catalog(IMPLEMENTED_MODULES).unwrap();
         assert!(catalog["forecasting"].default_enabled);
         assert_eq!(catalog["offload"].weak, ["forecasting", "p2p-discovery"]);
         assert_eq!(catalog["sync-queue"].weak, ["runtime-config"]);

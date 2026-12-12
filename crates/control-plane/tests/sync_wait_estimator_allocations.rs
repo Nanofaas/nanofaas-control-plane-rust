@@ -1,8 +1,9 @@
+#![cfg(feature = "sync-queue")]
 //! Dedicated test executable so allocation instrumentation stays out of the
 //! control plane and other test binaries. Compile the private estimator as-is.
 
 #[allow(dead_code)]
-#[path = "../src/modules/sync_queue/sync_wait_estimator.rs"]
+#[path = "../../../platform/modules/sync-queue/src/sync_wait_estimator.rs"]
 mod sync_wait_estimator;
 
 use std::alloc::{GlobalAlloc, Layout, System};

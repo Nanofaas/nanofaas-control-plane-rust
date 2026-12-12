@@ -74,9 +74,7 @@ def declarations(data, policy):
 
 
 def module_directory(root, name):
-    if name.endswith("-deployment-provider"):
-        return root / "deployment_provider" / name.removesuffix("-deployment-provider")
-    return root / name.replace("-", "_")
+    return root.parents[3] / "platform/modules" / name
 
 
 def feature_matrix(policy, descriptors):
@@ -109,10 +107,11 @@ def host_target():
                 if line.startswith("host: "))
 
 
-def check(root, policy, target):
+def check(root, policy, target, selection=None):
     errors = declarations(metadata(root), policy)
     profiles = []
-    for features in feature_matrix(policy, root / "crates/control-plane/src/modules"):
+    matrix = feature_matrix(policy, root / "crates/control-plane/src/modules") if selection is None else [selection]
+    for features in matrix:
         packages = normal_packages(root, policy["core_package"], target, features)
         banned = forbidden(packages, policy, features)
         profiles.append({"features": list(features), "package_count": len(packages), "forbidden": banned})
@@ -135,7 +134,8 @@ class ViolationFixtures(unittest.TestCase):
         features -= {"default", "recipe"}
         upstream = json.loads((ROOT / "tests/composition/source.json").read_text())["sources"]
         owners = {}
-        for descriptor in root.rglob("module.properties"):
+        roots = [root, ROOT / "platform/modules"]
+        for descriptor in itertools.chain.from_iterable(r.rglob("module.properties") for r in roots):
             fields = dict(line.split("=", 1) for line in descriptor.read_text().splitlines()
                           if line and not line.startswith("#"))
             name = fields["id"]
@@ -149,12 +149,15 @@ class ViolationFixtures(unittest.TestCase):
             owners[name] = owner
             self.assertEqual(owner, module_directory(root, name))
             self.assertEqual(fields["cli"], str(name in features).lower())
-            self.assertEqual((owner / "cli").is_dir(), name in features)
+            self.assertEqual((owner / "cli").is_dir(), (owner / "Cargo.toml").exists() or name in features)
             if name in features:
                 self.assertTrue(any((owner / "cli").glob("*.rs")), name)
                 self.assertTrue(any((owner / "openapi").glob("*.json")), name)
         self.assertEqual(set(owners), set(json.loads(POLICY.read_text())["known_features"]))
-        self.assertEqual(features, {p.parent.name.replace("_", "-") for p in root.rglob("cli") if p.is_dir()})
+        for name, owner in owners.items():
+            if (owner / "Cargo.toml").is_file():
+                for section in ("api/mod.rs", "cli/mod.rs", "src/lib.rs"):
+                    self.assertTrue((owner / section).is_file(), f"{name}: {section}")
 
     def test_concurrency_control_includes_forecasting(self):
         policy = json.loads(POLICY.read_text())
@@ -372,11 +375,12 @@ def main():
     parser.add_argument("--target")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--selected", nargs="*", help="one validated recipe, empty for core")
     args = parser.parse_args()
     if args.self_test:
         result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(ViolationFixtures))
         return 0 if result.wasSuccessful() else 1
-    result = check(args.root.resolve(), json.loads(POLICY.read_text()), args.target or host_target())
+    result = check(args.root.resolve(), json.loads(POLICY.read_text()), args.target or host_target(), args.selected)
     text = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
