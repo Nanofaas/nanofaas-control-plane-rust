@@ -19,6 +19,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+// Preserve the historical Rust status outside recipe builds.
+const RUNTIME_EXIT: i32 = if cfg!(feature = "recipe") { 1 } else { 70 };
 const CLI_TIMEOUT: Duration = Duration::from_secs(15);
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -305,7 +307,7 @@ fn deploy_rejects_an_invalid_or_absent_manifest_before_build_or_http() {
         (absent, "Failed to read"),
     ] {
         let (run, args) = run_deploy(&home, &path, "docker", &server, "0", false);
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(diagnostic), "{}", run.stderr);
         assert!(args.is_empty(), "{} unexpectedly built", path.display());
     }
@@ -322,7 +324,7 @@ fn deploy_respects_build_failure_and_podman_push_policy() {
     let recipe = home.write("function.yaml", manifest);
     let server = FakeServer::start(vec![]);
     let (run, args) = run_deploy(&home, &recipe, "docker", &server, "17", false);
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("exit code 17"), "{}", run.stderr);
     let dockerfile = home.path().join("Dockerfile");
     assert_eq!(
@@ -339,11 +341,11 @@ fn deploy_respects_build_failure_and_podman_push_policy() {
         ]
     );
     let (run, args) = run_deploy(&home, &recipe, "podman", &server, "0", false);
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("--push is not supported with podman"));
     assert!(args.is_empty());
     let (run, args) = run_deploy(&home, &recipe, "containerd", &server, "0", false);
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr
             .contains("Unsupported container runtime: containerd")
@@ -393,7 +395,7 @@ fn deploy_applies_the_built_image_and_forwards_replace() {
             false,
             vec![conflict(), differing_image()],
             &["POST", "GET"],
-            70,
+            RUNTIME_EXIT,
         ),
         (
             true,
@@ -562,7 +564,7 @@ fn management_commands_report_the_upstream_status_and_error_body() {
         let mut args = vec!["--endpoint", &endpoint];
         args.extend_from_slice(command);
         let run = run_cli(&args, &[], None, home.path());
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stdout.is_empty(), "{command:?}");
         assert!(
             run.stderr.contains(&format!("Control-plane HTTP {status}")),
@@ -658,7 +660,7 @@ fn control_plane_info_rejects_malformed_openapi_before_fetching_metadata() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stdout.is_empty());
     assert!(run.stderr.contains("Failed to parse OpenAPI document"));
     let requests = server.requests();
@@ -720,15 +722,15 @@ fn function_update_checks_the_contract_and_sends_only_mutable_fields() {
         )
     };
     let missing = update(&temp.path().join("missing.yaml"));
-    assert_exit(&missing, 70);
+    assert_exit(&missing, RUNTIME_EXIT);
     assert!(
         missing
             .stderr
             .contains("Function updates are not supported")
     );
-    assert_exit(&update(&immutable), 70);
+    assert_exit(&update(&immutable), RUNTIME_EXIT);
     let no_change = update(&empty);
-    assert_exit(&no_change, 70);
+    assert_exit(&no_change, RUNTIME_EXIT);
     assert!(no_change.stderr.contains("Function update is empty"));
     let changed = update(&patch);
     assert_exit(&changed, 0);
@@ -775,14 +777,14 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
         run_cli(&args, &[], None, temp.path())
     };
     let negative = run("set", Some("-1"));
-    assert_exit(&negative, 70);
+    assert_exit(&negative, RUNTIME_EXIT);
     assert!(
         negative
             .stderr
             .contains("Replica count must not be negative")
     );
     let unsupported = run("get", None);
-    assert_exit(&unsupported, 70);
+    assert_exit(&unsupported, RUNTIME_EXIT);
     assert!(
         unsupported
             .stderr
@@ -859,7 +861,7 @@ fn enqueue_uses_the_advertised_contract_and_requires_accepted_status() {
         )
     };
     let disabled = run("@missing.json");
-    assert_exit(&disabled, 70);
+    assert_exit(&disabled, RUNTIME_EXIT);
     assert!(
         disabled
             .stderr
@@ -874,11 +876,11 @@ fn enqueue_uses_the_advertised_contract_and_requires_accepted_status() {
                "statusCode":null,"headers":null,"encoding":null})
     );
     let unexpected = run("null");
-    assert_exit(&unexpected, 70);
+    assert_exit(&unexpected, RUNTIME_EXIT);
     assert!(unexpected.stdout.is_empty());
     assert!(unexpected.stderr.contains("enqueue function"));
     let malformed = run("null");
-    assert_exit(&malformed, 70);
+    assert_exit(&malformed, RUNTIME_EXIT);
     assert!(malformed.stderr.contains("Failed to parse JSON"));
 
     let requests = server.requests();
@@ -973,7 +975,7 @@ fn enqueue_rejects_bad_input_without_posting_after_discovery() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(message), "{}", run.stderr);
         let requests = server.requests();
         assert_eq!(requests.len(), 1);
@@ -992,7 +994,7 @@ fn enqueue_with_no_route_only_fetches_openapi() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr
             .contains("Asynchronous invocation is not supported")
@@ -1055,7 +1057,7 @@ fn runtime_config_cli_discovers_capability_and_reads_only_missing_revision() {
     assert_exit(&updated, 0);
     assert_stdout_json(&updated, &json!({"revision":8}));
     let stale = run("patch", &explicit);
-    assert_eq!(stale.status.code(), Some(70));
+    assert_eq!(stale.status.code(), Some(RUNTIME_EXIT));
     assert!(
         stale.stderr.contains("current revision is 9"),
         "{}",
@@ -1160,7 +1162,7 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         None,
         home.path(),
     );
-    assert_exit(&disabled, 70);
+    assert_exit(&disabled, RUNTIME_EXIT);
     assert!(disabled.stdout.is_empty());
     assert!(
         disabled
@@ -1180,7 +1182,7 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         None,
         home.path(),
     );
-    assert_exit(&missing, 70);
+    assert_exit(&missing, RUNTIME_EXIT);
     assert!(missing.stderr.contains("namespace does not exist"));
     let invalid = run_cli(
         &[
@@ -1197,7 +1199,7 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         None,
         home.path(),
     );
-    assert_exit(&invalid, 70);
+    assert_exit(&invalid, RUNTIME_EXIT);
     assert!(
         invalid
             .stderr
@@ -1244,7 +1246,7 @@ fn runtime_config_patch_stops_when_a_prerequisite_is_missing() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stdout.is_empty());
         assert!(run.stderr.contains(diagnostic), "{}", run.stderr);
         assert!(
@@ -1315,7 +1317,7 @@ fn runtime_config_patch_rejects_invalid_revision_without_sending_a_mutation() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(message), "{}", run.stderr);
         let requests = server.requests();
         assert_eq!(requests[0].target, "/openapi.yaml");
@@ -1898,10 +1900,23 @@ fn root_help_lists_the_backend_neutral_commands() {
         .map(|line| line.split_whitespace().next().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(
-        names,
-        ["control-plane", "deploy", "enqueue", "exec", "fn", "invoke"]
-    );
+    let mut expected = vec!["control-plane", "deploy", "exec", "fn", "invoke"];
+    for (enabled, name) in [
+        (
+            cfg!(any(not(feature = "recipe"), feature = "async-queue")),
+            "enqueue",
+        ),
+        (cfg!(feature = "forecasting"), "forecast"),
+        (cfg!(feature = "p2p-discovery"), "p2p"),
+        (cfg!(feature = "offload"), "offload"),
+        (cfg!(feature = "build-metadata"), "build-metadata"),
+    ] {
+        if enabled {
+            expected.push(name);
+        }
+    }
+    expected.sort_unstable();
+    assert_eq!(names, expected);
 }
 
 #[test]
@@ -2090,7 +2105,7 @@ fn get_rejects_an_invalid_json_response() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stdout.is_empty());
     assert!(
         run.stderr.contains("Failed to parse JSON"),
@@ -2113,7 +2128,7 @@ fn get_reports_a_missing_function_as_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert_eq!(run.stdout, "");
     assert!(run.stderr.starts_with("Error: "), "stderr: {}", run.stderr);
     assert!(
@@ -2190,7 +2205,7 @@ fn function_delete_rejects_dot_only_names_before_sending_a_request() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains("cannot be '.' or '..'"));
     }
     assert_eq!(server.request_count(), 0);
@@ -2209,7 +2224,7 @@ fn delete_server_error_is_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("Control-plane HTTP 500"));
 }
 
@@ -2283,7 +2298,7 @@ fn apply_reports_registration_errors_without_retrying() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(message), "{}", run.stderr);
         let requests = server.requests();
         assert_eq!(requests.len(), 1);
@@ -2694,7 +2709,7 @@ fn apply_duplicate_with_a_different_image_is_refused_without_mutation() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.starts_with("Error: "), "stderr: {}", run.stderr);
     assert!(
         run.stderr.contains("Immutable function fields differ") && run.stderr.contains("--replace"),
@@ -2785,7 +2800,7 @@ resources:
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Immutable function fields differ"),
         "stderr: {}",
@@ -2928,7 +2943,7 @@ fn apply_replace_restores_managed_spec_and_replica_count_after_registration_fail
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(expected), "{}", run.stderr);
         assert!(run.stderr.contains("Image not found in registry"));
         let requests = server.requests();
@@ -2994,7 +3009,7 @@ fn apply_replace_does_not_restore_after_an_unreadable_success_response() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("could not be confirmed"));
     let methods = server
         .requests()
@@ -3182,7 +3197,7 @@ fn apply_rejects_malformed_yaml() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Failed to read YAML"),
         "stderr: {}",
@@ -3359,7 +3374,7 @@ fn malformed_config_is_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Failed to read config"),
         "stderr: {}",
@@ -3376,7 +3391,7 @@ fn invalid_endpoint_scheme_is_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("scheme"), "stderr: {}", run.stderr);
 }
 
@@ -3393,7 +3408,7 @@ fn unavailable_endpoint_is_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Failed to call control-plane"),
         "stderr: {}",
@@ -3554,7 +3569,7 @@ fn invoke_platform_errors_without_marker_are_runtime_errors() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stdout.is_empty());
         assert!(
             run.stderr.contains(&format!("Control-plane HTTP {status}")),
@@ -3699,7 +3714,7 @@ fn invoke_rejects_invalid_json_without_calling_the_server() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Invalid JSON input"),
         "stderr: {}",
@@ -3725,7 +3740,7 @@ fn invoke_reports_a_missing_input_file() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr
             .contains("Failed to read input: @does-not-exist.json"),
@@ -3907,7 +3922,7 @@ fn exec_watch_never_polls_again_after_its_deadline() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     let mut lines = run.stdout.lines();
     let status: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert_eq!(status["status"], "queued");
@@ -3937,7 +3952,7 @@ fn exec_watch_bounds_the_wait_for_a_response() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stdout.is_empty());
     assert!(run.stderr.contains("Timeout waiting for execution: e1"));
 }
@@ -3960,7 +3975,7 @@ fn exec_watch_rejects_negative_polling_interval_before_contacting_the_server() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("Invalid --interval duration: -PT1S"));
     assert_eq!(server.request_count(), 0);
 }
@@ -3987,7 +4002,7 @@ fn exec_watch_rejects_empty_time_components_in_either_case() {
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(
             run.stderr
                 .contains(&format!("Invalid --interval duration: {interval}"))
@@ -4009,7 +4024,7 @@ fn exec_get_reports_a_missing_execution_as_a_runtime_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(run.stderr.contains("Control-plane HTTP 404"));
 }
 
@@ -4029,7 +4044,7 @@ fn input_files_above_the_client_cap_are_rejected() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Input exceeds 16777216-byte limit"),
         "stderr: {}",
@@ -4056,7 +4071,7 @@ fn spec_files_above_the_client_cap_are_rejected() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Spec file exceeds 16777216-byte limit"),
         "stderr: {}",
@@ -4075,7 +4090,7 @@ fn config_files_above_the_client_cap_are_rejected() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr
             .contains("Config file exceeds 16777216-byte limit"),
@@ -4097,7 +4112,7 @@ fn oversized_response_bodies_are_rejected_with_a_clear_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr
             .contains("Response body exceeds 16777216-byte limit"),
@@ -4207,7 +4222,7 @@ fn real_registry_process_roundtrip() {
         None,
         home.path(),
     );
-    assert_exit(&missing, 70);
+    assert_exit(&missing, RUNTIME_EXIT);
     assert!(missing.stderr.contains("Function not found: echo"));
 }
 
@@ -4300,7 +4315,7 @@ fn apply_yaml_preserves_a_long_cpu_lexeme() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     let body = server.requests()[0].json();
     assert!(body["resources"]["requests"]["cpu"].is_number());
     assert_eq!(
@@ -4333,7 +4348,7 @@ fn apply_yaml_preserves_a_quoted_large_exponent_cpu_lexeme() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     let body = server.requests()[0].json();
     assert!(body["resources"]["requests"]["cpu"].is_number());
     assert_eq!(body["resources"]["requests"]["cpu"].to_string(), "1e+400");
@@ -4363,7 +4378,7 @@ fn apply_yaml_accepts_a_quoted_numeric_cpu_lexeme() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     let body = server.requests()[0].json();
     assert!(body["resources"]["requests"]["cpu"].is_number());
     assert_eq!(
@@ -4393,7 +4408,7 @@ fn apply_rejects_non_numeric_json_cpu_with_the_existing_read_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Failed to read YAML"),
         "stderr: {}",
@@ -4423,7 +4438,7 @@ fn apply_rejects_non_numeric_yaml_cpu_with_the_existing_read_error() {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     assert!(
         run.stderr.contains("Failed to read YAML"),
         "stderr: {}",
@@ -4453,7 +4468,7 @@ fn assert_apply_cpu_lexemes(extension: &str, text: &str) {
         None,
         home.path(),
     );
-    assert_exit(&run, 70);
+    assert_exit(&run, RUNTIME_EXIT);
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let body = requests[0].json();
@@ -4670,7 +4685,7 @@ exit 9
             None,
             home.path(),
         );
-        assert_exit(&run, 70);
+        assert_exit(&run, RUNTIME_EXIT);
         assert!(run.stderr.contains(message), "{}", run.stderr);
         assert_eq!(std::fs::read_to_string(log).unwrap(), actions);
     }

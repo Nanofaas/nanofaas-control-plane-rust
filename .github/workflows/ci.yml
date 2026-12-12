@@ -71,7 +71,7 @@ jobs:
       - name: Fetch locked build dependencies
         run: cargo fetch --locked
       - name: Test CLI with all features
-        run: cargo test --locked -p nanofaas-cli --all-features --bin nanofaas
+        run: cargo test --locked -p nanofaas-cli --all-features
       - name: Build Rust CLI recipes
         run: |
           cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-core.yaml --output target/cli-bin/cli-core
