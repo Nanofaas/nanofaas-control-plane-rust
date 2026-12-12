@@ -26,12 +26,19 @@ enum RecipeKind {
 struct ControlPlane {
     modules: Vec<String>,
     profile: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    cli: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 pub(crate) struct Recipe {
     pub(crate) name: String,
     pub(crate) modules: Vec<String>,
     pub(crate) profile: Profile,
+    pub(crate) cli: bool,
 }
 
 impl Recipe {
@@ -60,6 +67,7 @@ impl Recipe {
             name,
             modules,
             profile,
+            cli: control_plane.cli,
         })
     }
 }
@@ -140,6 +148,7 @@ fn project_java(source: &Path, profile: Profile) -> Result<(RecipeFile, Vec<Stri
         control_plane: ControlPlane {
             modules,
             profile: profile.as_str().to_owned(),
+            cli: false,
         },
     };
     Ok((recipe, omissions))

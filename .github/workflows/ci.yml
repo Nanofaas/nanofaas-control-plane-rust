@@ -49,6 +49,37 @@ jobs:
       - name: Check dependencies, module boundaries and intentional violations
         run: sh scripts/check_architecture.sh
 
+  cli-api:
+    name: Rust CLI API parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout pinned Java CLI oracle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Nanofaas/nanofaas
+          ref: 848c842156e41e2ac1263815e39059600245a526
+          path: target/java-reference
+          persist-credentials: false
+      - name: Install probe dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Fetch locked build dependencies
+        run: cargo fetch --locked
+      - name: Test CLI with all features
+        run: cargo test --locked -p nanofaas-cli --all-features
+      - name: Build Rust CLI recipes
+        run: |
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-core.yaml --output target/cli-bin/cli-core
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-admin.yaml --output target/cli-bin/cli-admin
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-bin/cli-offload
+      - name: Probe the shared OpenAPI CLI contract
+        run: python3 scripts/verify-cli-api.py --java-root target/java-reference --bin-root target/cli-bin
+
   providers:
     name: ${{ matrix.provider }} composition
     runs-on: ubuntu-24.04

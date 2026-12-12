@@ -19,6 +19,15 @@ Il [bundle locale Docker one-shot](docs/testing/composition-progress.md#bundle-l
 include il control plane, la funzione di prova originale, l’OpenAPI
 servito, i manifest e i checksum.
 
+## CLI selezionata dalla ricetta
+
+Da un checkout pulito, `cargo run --locked -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-offload`
+produce `target/cli-offload/nanofaas` e il manifest. La build autonoma non
+compila il server. Con `controlPlane.cli: true`, `recipe assemble` produce
+anche lo stesso eseguibile nella directory `cli/` accanto a `control-plane/`.
+La [guida della CLI](docs/testing/cli-recipes.md) descrive i comandi e il
+confronto delle 36 operazioni pubbliche con Java.
+
 ## Integrazione continua
 
 La [CI GitHub Actions](.github/workflows/ci.yml) parte sui push a `main`, sulle

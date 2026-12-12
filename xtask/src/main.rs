@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use xtask::{Profile, describe_selection, resolve_selection, run_build};
+use xtask::{Profile, describe_selection, resolve_selection, run_build, run_cli_build};
 
 mod recipe;
 
@@ -37,6 +37,7 @@ enum RecipeCommand {
     Validate,
     Assemble,
     Convert,
+    Cli,
 }
 
 fn recipe_command(args: &[String]) -> Result<(), String> {
@@ -44,7 +45,12 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
         Some((command, options)) if command == "validate" => (RecipeCommand::Validate, options),
         Some((command, options)) if command == "assemble" => (RecipeCommand::Assemble, options),
         Some((command, options)) if command == "convert" => (RecipeCommand::Convert, options),
-        _ => return Err("expected recipe validate, recipe assemble or recipe convert".into()),
+        Some((command, options)) if command == "cli" => (RecipeCommand::Cli, options),
+        _ => {
+            return Err(
+                "expected recipe validate, recipe assemble, recipe cli or recipe convert".into(),
+            );
+        }
     };
     let mut recipe_path = None;
     let mut output = None;
@@ -88,13 +94,31 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             let path = recipe_path.ok_or("--recipe <file> is required")?;
             let recipe = recipe::Recipe::load(&path)?;
             let output = output.ok_or("--output <directory> is required")?;
-            let result = run_build(
+            let repo = repository_root()?;
+            let server_output = if recipe.cli {
+                xtask::preflight_output(&output)?;
+                output.join("control-plane")
+            } else {
+                output.clone()
+            };
+            let result = run_build(&recipe.modules, recipe.profile, &server_output, &repo)?;
+            println!("artifact manifest: {}", result.manifest_path.display());
+            if recipe.cli {
+                let cli =
+                    run_cli_build(&recipe.modules, recipe.profile, &output.join("cli"), &repo)?;
+                println!("CLI artifact manifest: {}", cli.display());
+            }
+        }
+        RecipeCommand::Cli => {
+            let recipe = recipe::Recipe::load(&recipe_path.ok_or("--recipe <file> is required")?)?;
+            let output = output.ok_or("--output <directory> is required")?;
+            let manifest = run_cli_build(
                 &recipe.modules,
                 recipe.profile,
                 &output,
                 &repository_root()?,
             )?;
-            println!("artifact manifest: {}", result.manifest_path.display());
+            println!("CLI artifact manifest: {}", manifest.display());
         }
         RecipeCommand::Convert => {
             let path = recipe_path.ok_or("--recipe <file> is required")?;
@@ -260,6 +284,7 @@ fn print_usage() {
     println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
     println!("  xtask recipe validate --recipe <file>");
     println!("  xtask recipe assemble --recipe <file> --output <directory>");
+    println!("  xtask recipe cli --recipe <file> --output <directory>");
     println!(
         "  xtask recipe convert --recipe <java-file> --profile release|dev --output <new-file>"
     );

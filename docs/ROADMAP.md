@@ -6,6 +6,13 @@ Il [report sul completamento HTTP warm](testing/warm-http-completion.md)
 documenta il confronto con Java #371, l’upgrade con un runtime legacy
 e la prova del watchdog one-shot.
 
+## CLI per ricetta
+
+[Verifica del 12 dicembre](testing/cli-recipes.md) delle sette estensioni
+pubbliche, dei due modi di build e delle richieste HTTP rispetto a Java #377.
+Resta distinta la verifica del ciclo completo con repliche gestite attraverso
+i nuovi comandi.
+
 ## Supervisione architetturale dal 2026-12-04
 
 Ogni incremento segue il [contratto architetturale](architecture/README.md):

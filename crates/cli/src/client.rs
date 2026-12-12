@@ -11,6 +11,7 @@ use std::time::Duration;
 
 const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 const RUNTIME_CONFIG: &str = "v1/admin/runtime-config";
 
 pub struct ControlPlaneClient {
@@ -38,6 +39,12 @@ impl ClientError {
             Self::BodyTooLarge => format!("Response body exceeds {MAX_BODY_BYTES}-byte limit"),
         }
     }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct InvocationOptions {
+    pub metadata: std::collections::BTreeMap<String, String>,
+    pub show_routing: bool,
 }
 
 pub struct InvokeOutcome {
@@ -84,6 +91,7 @@ impl Capabilities {
 
 enum InvocationMode {
     Sync(Option<i64>),
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     Enqueue,
 }
 
@@ -183,6 +191,7 @@ impl ControlPlaneClient {
         Capabilities::from_openapi(&self.openapi().await?)
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
     pub(crate) async fn build_metadata(
         &self,
     ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
@@ -203,6 +212,7 @@ impl ControlPlaneClient {
         }
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
         self.require_capability(
             |caps| caps.async_invocation,
@@ -211,6 +221,7 @@ impl ControlPlaneClient {
         .await
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
         self.require_capability(
             |caps| caps.runtime_config,
@@ -303,6 +314,7 @@ impl ControlPlaneClient {
             .map_err(|_| ClientError::Parse("Failed to parse JSON"))
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     pub(crate) async fn runtime_config(
         &self,
         method: Method,
@@ -332,10 +344,30 @@ impl ControlPlaneClient {
             .map_err(|_| ClientError::Parse("Failed to parse runtime config JSON"))
     }
 
+    pub(crate) async fn admin(&self, request: crate::admin::Request) -> Result<Value, ClientError> {
+        let url = self.endpoint(&request.path)?;
+        let action = format!("{} {}", request.method, request.path);
+        let response = self
+            .send(
+                request.method,
+                url.clone(),
+                request.body,
+                &request.headers,
+                MANAGEMENT_TIMEOUT,
+            )
+            .await?;
+        if response.status != 200 {
+            return Err(http_error(response.status, &action, &url, &response.body));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
+    }
+
     pub async fn invoke_sync(
         &self,
         name: &str,
         input: serde_json::Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
         timeout_ms: Option<i64>,
@@ -344,6 +376,7 @@ impl ControlPlaneClient {
             .post_invocation(
                 name,
                 input,
+                options,
                 idempotency_key,
                 trace_id,
                 InvocationMode::Sync(timeout_ms),
@@ -382,10 +415,12 @@ impl ControlPlaneClient {
         })
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     pub(crate) async fn enqueue(
         &self,
         name: &str,
         input: Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
     ) -> Result<InvocationResponse, ClientError> {
@@ -393,6 +428,7 @@ impl ControlPlaneClient {
             .post_invocation(
                 name,
                 input,
+                options,
                 idempotency_key,
                 trace_id,
                 InvocationMode::Enqueue,
@@ -414,12 +450,14 @@ impl ControlPlaneClient {
         &self,
         name: &str,
         input: Value,
+        options: InvocationOptions,
         idempotency_key: Option<&str>,
         trace_id: Option<&str>,
         mode: InvocationMode,
     ) -> Result<(Url, Response), ClientError> {
         let (operation, request_timeout, timeout_ms) = match mode {
             InvocationMode::Sync(timeout) => ("invoke", INVOKE_TIMEOUT, timeout),
+            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
             InvocationMode::Enqueue => ("enqueue", MANAGEMENT_TIMEOUT, None),
         };
         let url = self.endpoint(&format!(
@@ -428,7 +466,7 @@ impl ControlPlaneClient {
         ))?;
         let request = InvocationRequest {
             input,
-            metadata: None,
+            metadata: (!options.metadata.is_empty()).then_some(options.metadata),
             headers: None,
         };
         let body = serde_json::to_vec(&request)
@@ -452,6 +490,28 @@ impl ControlPlaneClient {
                 request_timeout,
             )
             .await?;
+        let show = |name: &str| {
+            if let Some(value) = response.headers.get(name).and_then(|v| v.to_str().ok()) {
+                eprintln!("{name}: {value}");
+            }
+        };
+        #[cfg(feature = "offload")]
+        if options.show_routing {
+            for name in [
+                "X-NanoFaaS-Execution-Node",
+                "X-NanoFaaS-Offloaded",
+                "X-NanoFaaS-Terminal-Execution-Id",
+            ] {
+                show(name);
+            }
+        }
+        if response.status == 429 {
+            show("Retry-After");
+            #[cfg(feature = "sync-queue")]
+            if operation == "invoke" {
+                show("X-Queue-Reject-Reason");
+            }
+        }
         Ok((url, response))
     }
 
@@ -593,6 +653,7 @@ fn http_error(status: u16, action: &str, url: &Url, body: &[u8]) -> ClientError 
     ClientError::Http { status, message }
 }
 
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 fn runtime_config_error(url: &Url, response: Response) -> ClientError {
     let status = response.status;
     let message = match status {

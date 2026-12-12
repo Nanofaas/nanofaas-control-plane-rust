@@ -1,0 +1,7 @@
+kind: nanofaas-rust
+schemaVersion: 1
+name: cli-admin
+controlPlane:
+  modules: [async-queue, runtime-config, sync-queue]
+  profile: dev
+  cli: true

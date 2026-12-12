@@ -1,3 +1,4 @@
+mod admin;
 mod client;
 mod config;
 mod deploy;
@@ -5,6 +6,7 @@ mod execution;
 mod function_management;
 mod function_test;
 mod input;
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 mod runtime_config;
 mod spec;
 
@@ -20,10 +22,9 @@ Usage: nanofaas [--config <path>] [--endpoint <url>] <command> [<args>]
 Commands:
   fn       Manage registered functions.
   invoke   Invoke a function synchronously.
-  enqueue  Invoke a function asynchronously.
   exec     Inspect executions.
   deploy   Build a function image and apply its spec.
-  control-plane  Administer control-plane runtime configuration.
+  control-plane  Inspect and administer the control plane.
 
 Options:
   --config <path>    Config file (default: ~/.config/nanofaas/config.yaml).
@@ -112,6 +113,7 @@ Usage: nanofaas invoke <name> -d <data> [options]
 Options:
   -d, --data <data>          JSON payload, @file, or @- for stdin (required).
   --timeout-ms <millis>      X-Timeout-Ms header.
+  --metadata KEY=VALUE       Request metadata (repeatable).
   --trace-id <id>            X-Trace-Id header.
   --idempotency-key <key>    Idempotency-Key header.
   --endpoint <url>           Control-plane base URL.
@@ -130,6 +132,7 @@ Usage: nanofaas enqueue <name> -d <data> [options]
 
 Options:
   -d, --data <data>          JSON payload, @file, or @- for stdin (required).
+  --metadata KEY=VALUE       Request metadata (repeatable).
   --trace-id <id>            X-Trace-Id header.
   --idempotency-key <key>    Idempotency-Key header.
   --endpoint <url>           Control-plane base URL.
@@ -212,6 +215,8 @@ struct Parsed {
 
 #[derive(Debug)]
 enum Command {
+    Admin(admin::Request),
+    AdminHelp(&'static str),
     Help(&'static str),
     Version,
     FnApply {
@@ -243,12 +248,15 @@ enum Command {
         timeout_ms: Option<i64>,
         trace_id: Option<String>,
         idempotency_key: Option<String>,
+        options: client::InvocationOptions,
     },
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     Enqueue {
         name: String,
         data: String,
         trace_id: Option<String>,
         idempotency_key: Option<String>,
+        options: client::InvocationOptions,
     },
     ExecGet {
         execution_id: String,
@@ -256,6 +264,7 @@ enum Command {
     },
     ControlPlaneInfo,
     ControlPlaneContract,
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     RuntimeConfig(runtime_config::Command),
 }
 
@@ -268,7 +277,7 @@ fn main() -> ExitCode {
         }
         Err(CliError::Runtime(message)) => {
             eprintln!("Error: {message}");
-            ExitCode::from(70)
+            ExitCode::from(if cfg!(feature = "recipe") { 1 } else { 70 })
         }
     }
 }
@@ -278,8 +287,31 @@ fn run() -> Result<i32, CliError> {
     let Parsed { globals, command } = parse_args(&args)?;
 
     match command {
+        Command::Admin(request) => run_http(&globals, |client| admin::run(client, request)),
+        Command::AdminHelp(usage) => {
+            println!("Usage: nanofaas {usage}");
+            Ok(0)
+        }
         Command::Help(text) => {
-            print!("{text}");
+            if text == HELP_ROOT {
+                let (commands, options) = text.split_once("Options:").expect("root help options");
+                print!("{}", commands.trim_end());
+                println!();
+                if ASYNC_QUEUE {
+                    println!("  enqueue  Invoke a function asynchronously.");
+                }
+                for (name, _, _) in admin::COMMANDS {
+                    println!("  {name}");
+                }
+                println!();
+                print!("Options:{options}");
+            } else {
+                print!("{text}");
+                #[cfg(feature = "offload")]
+                if text == HELP_INVOKE {
+                    println!("  --show-routing             Print offload headers to stderr.");
+                }
+            }
             Ok(0)
         }
         Command::Version => {
@@ -350,6 +382,7 @@ fn run() -> Result<i32, CliError> {
             timeout_ms,
             trace_id,
             idempotency_key,
+            options,
         } => {
             let input = input::read_json_input(&data)?;
             run_http(&globals, |client| async move {
@@ -357,6 +390,7 @@ fn run() -> Result<i32, CliError> {
                     .invoke_sync(
                         &name,
                         input,
+                        options,
                         idempotency_key.as_deref(),
                         trace_id.as_deref(),
                         timeout_ms,
@@ -378,11 +412,13 @@ fn run() -> Result<i32, CliError> {
                 })
             })
         }
+        #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
         Command::Enqueue {
             name,
             data,
             trace_id,
             idempotency_key,
+            options,
         } => run_http(&globals, |client| async move {
             client
                 .require_async_invocation()
@@ -393,6 +429,7 @@ fn run() -> Result<i32, CliError> {
                 .enqueue(
                     &name,
                     input,
+                    options,
                     idempotency_key.as_deref(),
                     trace_id.as_deref(),
                 )
@@ -411,6 +448,9 @@ fn run() -> Result<i32, CliError> {
         }),
         Command::ControlPlaneInfo => run_http(&globals, |client| async move {
             let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
+            #[cfg(all(feature = "recipe", not(feature = "build-metadata")))]
+            let metadata = serde_json::Value::Null;
+            #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
             let metadata = if capabilities.build_metadata {
                 client
                     .build_metadata()
@@ -435,6 +475,7 @@ fn run() -> Result<i32, CliError> {
                 })?;
             Ok(0)
         }),
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         Command::RuntimeConfig(command) => {
             run_http(&globals, |client| runtime_config::run(client, command))
         }
@@ -468,8 +509,12 @@ where
     runtime.block_on(operation(client))
 }
 
+const ASYNC_QUEUE: bool = cfg!(any(not(feature = "recipe"), feature = "async-queue"));
+const RUNTIME_CONFIG: bool = cfg!(any(not(feature = "recipe"), feature = "runtime-config"));
+
 fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut globals = GlobalOptions::default();
+    let mut options = client::InvocationOptions::default();
     let mut state = State::Root;
     let mut file: Option<PathBuf> = None;
     let mut replace = false;
@@ -516,11 +561,22 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "fn" => state = State::Fn,
                     "deploy" => state = State::Deploy,
                     "invoke" => state = State::Invoke,
-                    "enqueue" => state = State::Enqueue,
+                    "enqueue" if ASYNC_QUEUE => state = State::Enqueue,
                     "exec" => state = State::Exec,
                     "control-plane" => state = State::ControlPlane,
                     _ => {
-                        return Err(CliError::Usage(format!("Unknown command: '{argument}'")));
+                        let mut local = Vec::new();
+                        index += 1;
+                        while index < args.len() {
+                            if !consume_global(args, &mut index, &mut globals)? {
+                                local.push(args[index].clone());
+                                index += 1;
+                            }
+                        }
+                        return Ok(Parsed {
+                            globals,
+                            command: admin::parse(argument, &local)?,
+                        });
                     }
                 }
             }
@@ -661,6 +717,34 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                         return Err(unknown_option(argument));
                     }
                     timeout_ms = Some(parse_timeout(value)?);
+                } else if argument == "--show-routing"
+                    && cfg!(feature = "offload")
+                    && matches!(state, State::Invoke)
+                {
+                    options.show_routing = true;
+                } else if argument == "--metadata" || argument.starts_with("--metadata=") {
+                    let entry = if let Some(value) = argument.strip_prefix("--metadata=") {
+                        index += 1;
+                        value.to_owned()
+                    } else {
+                        take_value(args, &mut index, "--metadata")?
+                    };
+                    let (key, value) = entry
+                        .split_once('=')
+                        .filter(|(key, _)| !key.trim().is_empty())
+                        .ok_or_else(|| {
+                            CliError::Usage(
+                                "Metadata must use KEY=VALUE with a non-empty key".into(),
+                            )
+                        })?;
+                    if options
+                        .metadata
+                        .insert(key.to_owned(), value.to_owned())
+                        .is_some()
+                    {
+                        return Err(CliError::Usage(format!("Metadata key is repeated: {key}")));
+                    }
+                    continue;
                 } else if argument == "--trace-id" {
                     trace_id = Some(take_value(args, &mut index, "--trace-id")?);
                     continue;
@@ -720,7 +804,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     return Err(unknown_option(argument));
                 }
                 state = match (state, argument.as_str()) {
-                    (State::ControlPlane, "config") => State::RuntimeConfig,
+                    (State::ControlPlane, "config") if RUNTIME_CONFIG => State::RuntimeConfig,
                     (State::ControlPlane, "info") => State::ControlPlaneInfo,
                     (State::ControlPlane, "contract") => State::ControlPlaneContract,
                     (State::RuntimeConfig, "get") => State::RuntimeConfigGet,
@@ -849,23 +933,28 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "Missing required option: '--data'".to_string(),
                 ));
             };
+            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+            if matches!(state, State::Enqueue) {
+                return Ok(Parsed {
+                    globals,
+                    command: Command::Enqueue {
+                        name,
+                        data,
+                        trace_id,
+                        idempotency_key,
+                        options,
+                    },
+                });
+            }
             Ok(Parsed {
                 globals,
-                command: if matches!(state, State::Enqueue) {
-                    Command::Enqueue {
-                        name,
-                        data,
-                        trace_id,
-                        idempotency_key,
-                    }
-                } else {
-                    Command::Invoke {
-                        name,
-                        data,
-                        timeout_ms,
-                        trace_id,
-                        idempotency_key,
-                    }
+                command: Command::Invoke {
+                    name,
+                    data,
+                    timeout_ms,
+                    trace_id,
+                    idempotency_key,
+                    options,
                 },
             })
         }
@@ -885,10 +974,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 },
             })
         }
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         State::RuntimeConfigGet => Ok(Parsed {
             globals,
             command: Command::RuntimeConfig(runtime_config::Command::Get(name)),
         }),
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
             let namespace = name.ok_or_else(|| {
                 CliError::Usage("Missing required parameter: '<namespace>'".to_string())
@@ -905,6 +996,10 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 command: Command::RuntimeConfig(command),
             })
         }
+        #[cfg(all(feature = "recipe", not(feature = "runtime-config")))]
+        State::RuntimeConfigGet | State::RuntimeConfigValidate | State::RuntimeConfigPatch => Err(
+            CliError::Usage("Runtime configuration is unavailable".into()),
+        ),
     }
 }
 
@@ -975,6 +1070,7 @@ fn help_for(state: State) -> &'static str {
         State::Enqueue => HELP_ENQUEUE,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
+        State::ControlPlane if !RUNTIME_CONFIG => "Usage: nanofaas control-plane <info|contract>\n",
         State::ControlPlane => HELP_CONTROL_PLANE,
         State::ControlPlaneInfo => HELP_CONTROL_PLANE_INFO,
         State::ControlPlaneContract => HELP_CONTROL_PLANE_CONTRACT,
