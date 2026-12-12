@@ -1,5 +1,20 @@
 # Verifica dei package del control plane
 
+## Distribuzione dei sorgenti del 12 dicembre 2026
+
+Rispetto a `47a578d`, 37 file hanno cambiato directory. Alla radice di
+`crates/control-plane/src` rimangono `lib.rs` e `main.rs`. Il confronto dei
+sorgenti, normalizzati i percorsi relativi, conferma che i corpi dei moduli
+spostati sono invariati. Il confronto dei riferimenti interni risolti da
+archunit restituisce le stesse 3.519 occorrenze per origine, destinazione e tipo.
+La misura esclude i riferimenti irrisolti e non prova l'equivalenza a runtime.
+
+Eseguire `sh scripts/check_architecture.sh` per verificare la
+[mappa dei proprietari](../architecture/source-rules.md#source-ownership),
+le dipendenze e le rotte HTTP anche nelle sottodirectory.
+
+## Verifiche precedenti
+
 Il refactoring è stato collaudato su Linux x86-64, con Java 25 tramite il wrapper Gradle e Rust 1.100.1 con il lockfile del progetto. DeepSeek è stato usato su incarichi circoscritti tramite Claude Code con `--effort xhigh`. La revisione dei diff e le verifiche di accettazione sono state eseguite localmente.
 
 | Confine | Java, dopo `728e5100` | Rust, dopo `c3b49a2` | Verifica del contratto |
@@ -15,7 +30,7 @@ La baseline Rust porta già Holt e la dipendenza `concurrency-control → foreca
 
 - Java. Test mirati di deserializzazione, invocazione, persistenza e P2P, ArchUnit con le composizioni `none` e `all`, SpotBugs sul control plane e su `p2p-discovery`. Le fixture negative hanno prodotto gli errori attesi. `processAot` e `compileAotJava` sono passati con i moduli disattivati. L’esecuzione di una native image Java è fuori dalla verifica effettuata.
 - Rust. `cargo fmt --all -- --check` e `cargo test --locked --workspace --no-fail-fast` superati con 1.983 test eseguiti e 31 ignorati, come nella suite sulla baseline. Matrice Linux con i comandi e i target di [CI](../../.github/workflows/ci.yml) superata con 1.757 test Docker, 400 Kubernetes e 59 containerd (2 integrazioni native ignorate). Le prove di offload ordinario hanno eseguito separatamente i 6 casi di `offload_eager_process` contro un binario compilato con `offload`. `python3 tools/java-oracles/verify_test_port_inventory.py` ha verificato 2.676 coppie uniche sorgente e metodo.
-- Catalogo. Il test `loads_and_rewrites_a_known_java_schema_one_snapshot_byte_for_byte` in [`catalog.rs`](../../crates/control-plane/src/catalog.rs) confronta il campione Java storico. I casi invalidi restano nel corpus di test del catalogo.
+- Catalogo. Il test `loads_and_rewrites_a_known_java_schema_one_snapshot_byte_for_byte` in [`catalog.rs`](../../crates/control-plane/src/core/catalog/catalog.rs) confronta il campione Java storico. I casi invalidi restano nel corpus di test del catalogo.
 - Interoperabilità. `cargo test --locked -p nanofaas-scalecube-wire` ha eseguito 22 prove. Le 11 prove di processo P2P Rust sono passate. I [probe Java–Rust](../../tools/java-oracles/p2p-membership/README.md) hanno eseguito 7 casi di membership e 1 request/reply per ciascuna revisione Java, `8a681ff4a83badd28f8350f68f227737e8cb5ce8` e `4d66918f`. Entrambe producono la [cattura wire](../../tools/java-oracles/p2p-cluster-envelope/wire.tsv) byte per byte (`eed558b72f95a05eee49c1c01ba13981d7ac4a201886b50600ff6672d545f6b6`). I checksum delle fixture della nuova crate sono verificati da `python3 scripts/check_architecture_dependencies.py --self-test`.
 
 ## Controlli architetturali

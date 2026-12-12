@@ -1,7 +1,11 @@
 //! Check source-visible Axum registrations against the union of OpenAPI fragments.
 //! Per-profile and HTTP tests in the control plane cover composition and activation.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::Value;
 use syn::{
@@ -129,13 +133,13 @@ impl<'ast> Visit<'ast> for Routes<'_> {
 impl Routes<'_> {
     fn check(&mut self, line: usize, method: &str, path: &str) {
         if path.starts_with("/v1/internal/")
-            || (self.file == "api.rs" && method == "get" && path == "/openapi.yaml")
-            || (self.file == "management.rs" && path.starts_with("/actuator/"))
+            || (self.file == "core/http/api.rs" && method == "get" && path == "/openapi.yaml")
+            || (self.file == "core/http/management.rs" && path.starts_with("/actuator/"))
         {
             return;
         }
         // Axum registers a shared POST handler for the two action suffixes.
-        if self.file == "api.rs" && method == "post" && path == "/v1/functions/{name}" {
+        if self.file == "core/http/api.rs" && method == "post" && path == "/v1/functions/{name}" {
             self.check(line, method, "/v1/functions/{name}:invoke");
             self.check(line, method, "/v1/functions/{name}:enqueue");
             return;
@@ -171,6 +175,43 @@ fn inspect<'a>(file: &'a str, source: &str, fragments: &'a [Value]) -> Routes<'a
     routes
 }
 
+fn rust_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn scan_sources(source: &Path, fragments: &[Value]) -> (usize, Vec<String>) {
+    let mut findings = Vec::new();
+    let mut checked = 0;
+    for path in rust_sources(source) {
+        let file = path
+            .strip_prefix(source)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(path).unwrap();
+        let result = inspect(&file, &content, fragments);
+        checked += result.checked;
+        findings.extend(result.findings);
+    }
+    (checked, findings)
+}
+
 #[test]
 fn declared_axum_operations_have_openapi_entries() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/control-plane/src");
@@ -184,21 +225,30 @@ fn declared_axum_operations_have_openapi_entries() {
         .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
         .collect();
     assert!(!fragments.is_empty(), "no OpenAPI fragments found");
-    let mut findings = Vec::new();
-    let mut checked = 0;
-    for entry in fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|extension| extension == "rs") {
-            let file = path.file_name().unwrap().to_str().unwrap();
-            let content = fs::read_to_string(&path).unwrap();
-            let result = inspect(file, &content, &fragments);
-            checked += result.checked;
-            findings.extend(result.findings);
-        }
-    }
+    let (checked, mut findings) = scan_sources(&source, &fragments);
     assert!(checked > 0, "no HTTP operations were discovered");
     findings.sort();
     assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn nested_production_routes_are_scanned() {
+    let root = std::env::temp_dir().join(format!("openapi-route-scan-{}", std::process::id()));
+    let nested = root.join("modules/example");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        nested.join("routes.rs"),
+        "fn routes(router: Router) { router.route(\"/v1/nested-undocumented\", get(read)); }",
+    )
+    .unwrap();
+    let (_, mut findings) = scan_sources(&root, &[]);
+    findings.sort();
+    assert_eq!(
+        findings,
+        ["modules/example/routes.rs:1 missing OpenAPI operation get /v1/nested-undocumented"]
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

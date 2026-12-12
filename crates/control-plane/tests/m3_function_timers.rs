@@ -1,6 +1,6 @@
 //! Real local HTTP coverage for the original function timer families, the
 //! profile filter and terminal/attempt event placement. Component-level
-//! primitive oracle checks live in `src/timer.rs`.
+//! primitive oracle checks live in `src/core/observability/timer.rs`.
 
 mod common;
 

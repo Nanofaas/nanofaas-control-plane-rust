@@ -46,7 +46,7 @@ completa la rimozione e il test conferma che il task è assente.
 | `moveFailureCleansTempFileAndPreservesOldCatalog` | Un rename fallito lascia intatto il target precedente ed elimina il temporaneo | Equivalente · `pre_rename_failure_preserves_the_existing_target_and_cleans_the_temporary` usa lo stesso caso di una directory non vuota al posto del file |
 | `savesPrivatePermissionsWhenPosixIsAvailable` | Il file e la directory creata hanno permessi 0600 e 0700 | Equivalente · `missing_parents_are_created_and_only_new_directories_are_hardened` verifica entrambi i permessi su Unix; `existing_parent_permissions_are_not_changed` preserva le directory già esistenti |
 
-[Prove del catalogo](../../../crates/control-plane/src/catalog.rs) ·
+[Prove del catalogo](../../../crates/control-plane/src/core/catalog/catalog.rs) ·
 [Binding delle risorse](../../../crates/control-plane/tests/catalog_resource_review.rs).
 
 ## Ripristino del control plane
@@ -116,7 +116,7 @@ verifica che il coordinatore elimini i task conclusi senza pulizia manuale.
 Il coordinatore Rust possiede una coda condivisa e non istanzia lock per nome.
 
 [Riproduzione delle differenze di scalabilità](resolver-scaling-difference.md) ·
-[Resolver](../../../crates/control-plane/src/resolve.rs) ·
+[Resolver](../../../crates/control-plane/src/core/catalog/resolve.rs) ·
 [Mutazioni gestite](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
 [Registrazione concorrente](../../../crates/control-plane/tests/registry_management.rs).
 

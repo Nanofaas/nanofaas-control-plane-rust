@@ -17,7 +17,7 @@ server e non richiedono modifiche agli SDK.
 | `filterAllowedHeaders_dedupesCaseInsensitivelyKeepingFirstOccurrence` | Un nome con due grafie diverse produce una sola chiave, con il primo valore | Portato · `response_header_policy_filters_and_keeps_first_case_insensitive_value` inserisce le due grafie, asserisce una sola chiave e il primo valore |
 | `filterAllowedHeaders_preservesOriginalCasingOfSurvivors` | Il valore resta invariato e Java conserva la grafia del nome | Deviazione approvata D10 · Rust normalizza il nome nel JSON, mantiene il valore. La prova callback confronta `location` e `content-type` nel JSON |
 
-Riferimenti. [Filtro nel control plane](../../../crates/control-plane/src/invocation.rs) ·
+Riferimenti. [Filtro nel control plane](../../../crates/control-plane/src/core/invocation/invocation.rs) ·
 [Prove callback](../../../crates/control-plane/tests/retry_callback.rs) ·
 [Registro delle decisioni](../../ROADMAP.md#registro-decisioni).
 

@@ -4246,7 +4246,7 @@ mod tests {
     #[test]
     fn sync_binder_41_rows() {
         let oracle =
-            include_str!("../../../tools/java-oracles/sync-properties-binding/results.tsv");
+            include_str!("../../../../tools/java-oracles/sync-properties-binding/results.tsv");
         let mut rows = 0;
         for line in oracle.lines().filter(|line| !line.trim().is_empty()) {
             let mut fields = line.split('\t');

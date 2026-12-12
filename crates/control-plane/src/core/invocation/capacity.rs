@@ -2165,11 +2165,11 @@ fn mint_generation(function: &str) -> Result<FunctionGeneration, CapacityError> 
 }
 
 #[cfg(test)]
-#[path = "../tests/support/capacity_root_review.rs"]
+#[path = "../../../tests/support/capacity_root_review.rs"]
 mod root_review;
 
 #[cfg(all(test, feature = "async-queue"))]
-#[path = "../tests/support/queue_metrics_review.rs"]
+#[path = "../../../tests/support/queue_metrics_review.rs"]
 mod queue_metrics_review;
 
 #[cfg(test)]
@@ -2826,7 +2826,7 @@ mod sync_metrics_tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/timer_ownership_root_review.rs"]
+#[path = "../../../tests/support/timer_ownership_root_review.rs"]
 mod timer_ownership_root_review;
 
 #[cfg(all(test, feature = "concurrency-control"))]
@@ -3006,5 +3006,5 @@ mod controller_state_tests {
 }
 
 #[cfg(all(test, feature = "concurrency-control"))]
-#[path = "../tests/support/governor_capacity_root_review.rs"]
+#[path = "../../../tests/support/governor_capacity_root_review.rs"]
 mod governor_capacity_root_review;

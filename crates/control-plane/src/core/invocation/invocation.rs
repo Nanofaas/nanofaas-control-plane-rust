@@ -5796,7 +5796,7 @@ pub(crate) async fn dispatch_managed_attempt_for_test(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/dispatch_retry_hint_matrix.rs"]
+#[path = "../../../tests/support/dispatch_retry_hint_matrix.rs"]
 mod dispatch_retry_hint_matrix;
 
 #[cfg(test)]
@@ -7599,9 +7599,9 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/invocation_review.rs"]
+#[path = "../../../tests/support/invocation_review.rs"]
 mod independent_review;
 
 #[cfg(test)]
-#[path = "../tests/support/outcome_counter_admin_root_review.rs"]
+#[path = "../../../tests/support/outcome_counter_admin_root_review.rs"]
 mod outcome_counter_admin_root_review;

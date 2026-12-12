@@ -3721,5 +3721,5 @@ mod tests {
 }
 
 #[cfg(all(test, any(feature = "async-queue", feature = "sync-queue")))]
-#[path = "../tests/support/queued_initial_generation_root_review.rs"]
+#[path = "../../../tests/support/queued_initial_generation_root_review.rs"]
 mod queued_initial_generation_root_review;

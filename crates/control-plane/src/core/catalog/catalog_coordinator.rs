@@ -2931,5 +2931,5 @@ impl TestPause {
 
 // Independent reviewer regression: observations must not mutate production state.
 #[cfg(test)]
-#[path = "../tests/support/catalog_coordinator_review.rs"]
+#[path = "../../../tests/support/catalog_coordinator_review.rs"]
 mod independent_review;
