@@ -764,26 +764,6 @@ fn compile(
     })
 }
 
-fn cli_features(requested: &[String]) -> Vec<String> {
-    const CLI_MODULES: &[&str] = &[
-        "async-queue",
-        "sync-queue",
-        "runtime-config",
-        "p2p-discovery",
-        "forecasting",
-        "offload",
-        "build-metadata",
-    ];
-    let mut features = vec!["recipe".to_owned()];
-    features.extend(
-        requested
-            .iter()
-            .filter(|id| CLI_MODULES.contains(&id.as_str()))
-            .cloned(),
-    );
-    features
-}
-
 /// Build the public CLI with exactly the selected public module features. The
 /// CLI has its own artifact and package graph; it never links the server.
 pub fn run_cli_build(
@@ -793,7 +773,7 @@ pub fn run_cli_build(
     repo: &Path,
 ) -> Result<PathBuf, String> {
     let selected = modules::validate(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let features = cli_features(&selected);
+    let features = modules::cli_features(&selected)?;
     let build = compile(
         repo,
         output,
@@ -1318,11 +1298,11 @@ mod tests {
 
     #[test]
     fn cli_features_exclude_server_only_modules() {
-        assert_eq!(cli_features(&[]), ["recipe"]);
+        assert_eq!(modules::cli_features(&[]).unwrap(), ["recipe"]);
         let selection =
             ["build-metadata", "container-deployment-provider", "offload"].map(String::from);
         assert_eq!(
-            cli_features(&selection),
+            modules::cli_features(&selection).unwrap(),
             ["recipe", "build-metadata", "offload"]
         );
     }

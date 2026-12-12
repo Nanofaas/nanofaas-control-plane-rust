@@ -62,6 +62,9 @@ sarà quello della [issue Java #371](https://github.com/Nanofaas/nanofaas/issues
 `tests/composition/source.json` registra percorso upstream e SHA-256 per
 ognuno dei 13 descrittori copiati byte per byte con `git show`. I tre provider
 mantengono gli ID precedenti dopo lo spostamento delle directory Java.
+Le chiavi del file identificano le copie originali. I descrittori operativi
+sono ora [nei moduli](cli-recipes.md#proprietà-dei-moduli). La verifica SHA-256
+esclude la riga finale `cli` specifica di Rust.
 
 `forecasting` è predefinito. `offload` dichiara `forecasting` e
 `p2p-discovery` come requisiti deboli. `sync-queue` dichiara `runtime-config`

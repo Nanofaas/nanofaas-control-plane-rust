@@ -1,4 +1,7 @@
 mod admin;
+#[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+#[path = "../../control-plane/src/modules/async_queue/cli/command.rs"]
+mod async_queue;
 mod client;
 mod config;
 mod deploy;
@@ -7,6 +10,7 @@ mod function_management;
 mod function_test;
 mod input;
 #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+#[path = "../../control-plane/src/modules/runtime_config/cli/command.rs"]
 mod runtime_config;
 mod spec;
 
@@ -127,18 +131,6 @@ Subcommands:
   get      Get execution status/result by id.
 ";
 
-const HELP_ENQUEUE: &str = "\
-Usage: nanofaas enqueue <name> -d <data> [options]
-
-Options:
-  -d, --data <data>          JSON payload, @file, or @- for stdin (required).
-  --metadata KEY=VALUE       Request metadata (repeatable).
-  --trace-id <id>            X-Trace-Id header.
-  --idempotency-key <key>    Idempotency-Key header.
-  --endpoint <url>           Control-plane base URL.
-  --config <path>            Config file.
-";
-
 const HELP_EXEC_GET: &str = "\
 Usage: nanofaas exec get <execution-id> [--watch] [--endpoint <url>] [--config <path>]
 
@@ -161,19 +153,6 @@ Usage: nanofaas control-plane contract
 
 Prints the OpenAPI contract unchanged.
 ";
-const HELP_CONFIG: &str = "\
-Usage: nanofaas control-plane config <get|validate|patch> [<args>]
-";
-const HELP_CONFIG_GET: &str = "\
-Usage: nanofaas control-plane config get [<namespace>]
-";
-const HELP_CONFIG_VALIDATE: &str = "\
-Usage: nanofaas control-plane config validate <namespace> -f <values.yaml>
-";
-const HELP_CONFIG_PATCH: &str = "\
-Usage: nanofaas control-plane config patch <namespace> -f <values.yaml>
-";
-
 #[derive(Debug)]
 enum CliError {
     Usage(String),
@@ -420,25 +399,7 @@ fn run() -> Result<i32, CliError> {
             idempotency_key,
             options,
         } => run_http(&globals, |client| async move {
-            client
-                .require_async_invocation()
-                .await
-                .map_err(ClientError::into_cli)?;
-            let input = input::read_json_input(&data)?;
-            let response = client
-                .enqueue(
-                    &name,
-                    input,
-                    options,
-                    idempotency_key.as_deref(),
-                    trace_id.as_deref(),
-                )
-                .await
-                .map_err(ClientError::into_cli)?;
-            let json = serde_json::to_string(&response)
-                .map_err(|error| CliError::Runtime(format!("Failed to serialize JSON: {error}")))?;
-            println!("{json}");
-            Ok(0)
+            async_queue::run(client, name, data, trace_id, idempotency_key, options).await
         }),
         Command::ExecGet {
             execution_id,
@@ -1067,16 +1028,28 @@ fn help_for(state: State) -> &'static str {
         State::FnReplicasSet => HELP_REPLICAS_SET,
         State::FnTest => HELP_FN_TEST,
         State::Invoke => HELP_INVOKE,
-        State::Enqueue => HELP_ENQUEUE,
+        #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+        State::Enqueue => async_queue::HELP_ENQUEUE,
+        #[cfg(all(feature = "recipe", not(feature = "async-queue")))]
+        State::Enqueue => HELP_ROOT,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
         State::ControlPlane if !RUNTIME_CONFIG => "Usage: nanofaas control-plane <info|contract>\n",
         State::ControlPlane => HELP_CONTROL_PLANE,
         State::ControlPlaneInfo => HELP_CONTROL_PLANE_INFO,
         State::ControlPlaneContract => HELP_CONTROL_PLANE_CONTRACT,
-        State::RuntimeConfig => HELP_CONFIG,
-        State::RuntimeConfigGet => HELP_CONFIG_GET,
-        State::RuntimeConfigValidate => HELP_CONFIG_VALIDATE,
-        State::RuntimeConfigPatch => HELP_CONFIG_PATCH,
+        #[cfg(all(feature = "recipe", not(feature = "runtime-config")))]
+        State::RuntimeConfig
+        | State::RuntimeConfigGet
+        | State::RuntimeConfigValidate
+        | State::RuntimeConfigPatch => HELP_ROOT,
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+        State::RuntimeConfig => runtime_config::HELP_CONFIG,
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+        State::RuntimeConfigGet => runtime_config::HELP_CONFIG_GET,
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+        State::RuntimeConfigValidate => runtime_config::HELP_CONFIG_VALIDATE,
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+        State::RuntimeConfigPatch => runtime_config::HELP_CONFIG_PATCH,
     }
 }

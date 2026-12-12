@@ -262,6 +262,16 @@ fn is_kubernetes_impl(path: &str) -> bool {
 fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference: &str) -> bool {
     let source_owner = contract_owner(source);
     let target_owner = contract_owner(target);
+    // CLI extension files live with the owner but compile into nanofaas-cli.
+    let is_cli = |path| {
+        control_plane_source(path)
+            .and_then(|path| path.strip_prefix("modules/"))
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(_, rest)| rest.starts_with("cli/"))
+    };
+    if is_cli(source) || is_cli(target) {
+        return is_cli(source) && is_cli(target) && source_owner == target_owner;
+    }
     if source == target {
         return true;
     }
@@ -1000,6 +1010,22 @@ mod ownership_tests {
         };
         assert!(allows("crate::atomic_file::test_hooks"));
         assert!(!allows("crate::atomic_file::replace"));
+    }
+
+    #[test]
+    fn cli_and_server_cannot_import_each_other_even_within_one_owner() {
+        let cli = "src/modules/offload/cli/command.rs";
+        let server = "src/modules/offload/api.rs";
+        for kind in [ImportKind::Mod, ImportKind::Use, ImportKind::PubUse] {
+            for (from, to) in [
+                (cli, server),
+                (server, cli),
+                ("src/lib.rs", cli),
+                (cli, "src/modules/forecasting/cli/command.rs"),
+            ] {
+                assert!(!contract_edge_allowed(from, to, kind, ""), "{from} -> {to}");
+            }
+        }
     }
 
     #[test]

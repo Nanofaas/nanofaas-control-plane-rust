@@ -94,8 +94,12 @@ def run(args: argparse.Namespace) -> None:
     documents = oracle.load_documents()
     oracle.verify_route_matrix(documents)
     root = Path(__file__).resolve().parents[1]
-    fragments = {p.stem: json.loads(p.read_text()) for p in
-                 (root / "crates/control-plane/src/openapi").glob("*.json")}
+    source = root / "crates/control-plane/src"
+    fragments = {}
+    for path in [source / "openapi/core.json", *source.glob("modules/*/openapi/*.json")]:
+        if path.stem in fragments:
+            raise AssertionError(f"Duplicate OpenAPI fragment: {path}")
+        fragments[path.stem] = json.loads(path.read_text())
     java, rust = oracle.route_keys(documents), oracle.route_keys(fragments)
     if java != rust:
         raise AssertionError(f"OpenAPI drift: Java only {java - rust}, Rust only {rust - java}")

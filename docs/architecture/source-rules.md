@@ -1,4 +1,4 @@
-# Source-boundary rules (version 23)
+# Source-boundary rules (version 24)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -66,6 +66,14 @@ paths, and visible macro/attribute paths. It does **not** build a type graph, a
 call graph, or evaluate runtime reachability.
 
 ## Source ownership
+
+Version 24 separates `modules/<owner>/cli/` from server code within the same
+owner. Resolved server-to-extension and extension-to-server imports are forbidden,
+including declarations from the server root. The CLI declares its own sources
+using Rust path attributes. File placement alone cannot establish which Cargo
+target compiles a file. The architecture self-test checks descriptors, Java
+hashes, Cargo features and extension directories. Recipe tests exercise the
+compiled CLI. See the [extension inventory](../testing/cli-recipes.md).
 
 Version 23 checks the following locations under `crates/control-plane/src/`.
 An unregistered production source is fatal, including a new file beside
@@ -164,7 +172,7 @@ fatal extraction or rule-selection conditions, or a failed project load.
 Il test `openapi_route_declarations` usa il parser sintattico Rust già disponibile
 negli strumenti di architettura. Scorre i file Rust direttamente in
 `crates/control-plane/src` e confronta le chiamate `.route(path, methods)`
-riconoscibili con l'unione dei frammenti versionati in `src/openapi`.
+riconoscibili con l'unione dei frammenti versionati in `src/openapi` e `src/modules/*/openapi`.
 Accetta path letterali e costanti stringa dello stesso file, legge le catene
 esplicite dei verbi e confronta la struttura degli URL ignorando solo il nome
 dei parametri. Le esclusioni riguardano il prefisso interno, il documento

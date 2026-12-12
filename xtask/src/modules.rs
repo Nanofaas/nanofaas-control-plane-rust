@@ -2,23 +2,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 const DESCRIPTORS: &[&str] = &[
-    include_str!("../../tests/composition/descriptors/async-queue/module.properties"),
-    include_str!("../../tests/composition/descriptors/autoscaler/module.properties"),
-    include_str!("../../tests/composition/descriptors/build-metadata/module.properties"),
-    include_str!("../../tests/composition/descriptors/concurrency-control/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/async_queue/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/autoscaler/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/build_metadata/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/concurrency_control/module.properties"),
     include_str!(
-        "../../tests/composition/descriptors/container-deployment-provider/module.properties"
+        "../../crates/control-plane/src/modules/deployment_provider/container/module.properties"
     ),
     include_str!(
-        "../../tests/composition/descriptors/containerd-deployment-provider/module.properties"
+        "../../crates/control-plane/src/modules/deployment_provider/containerd/module.properties"
     ),
-    include_str!("../../tests/composition/descriptors/forecasting/module.properties"),
-    include_str!("../../tests/composition/descriptors/forecasting-wasm/module.properties"),
-    include_str!("../../tests/composition/descriptors/k8s-deployment-provider/module.properties"),
-    include_str!("../../tests/composition/descriptors/offload/module.properties"),
-    include_str!("../../tests/composition/descriptors/p2p-discovery/module.properties"),
-    include_str!("../../tests/composition/descriptors/runtime-config/module.properties"),
-    include_str!("../../tests/composition/descriptors/sync-queue/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/forecasting/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/forecasting_wasm/module.properties"),
+    include_str!(
+        "../../crates/control-plane/src/modules/deployment_provider/k8s/module.properties"
+    ),
+    include_str!("../../crates/control-plane/src/modules/offload/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/p2p_discovery/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/runtime_config/module.properties"),
+    include_str!("../../crates/control-plane/src/modules/sync_queue/module.properties"),
 ];
 
 /// Implemented modules shared by the composition tool and build script.
@@ -41,6 +43,7 @@ pub const IMPLEMENTED_MODULES: &[&str] = &[
 ];
 
 struct Module {
+    cli: bool,
     default_enabled: bool,
     strong: Vec<String>,
     one_of: Vec<String>,
@@ -54,6 +57,7 @@ fn catalog() -> Result<BTreeMap<String, Module>, String> {
         "schemaVersion",
         "id",
         "defaultEnabled",
+        "cli",
         "requires.strong",
         "requires.oneOf",
         "requires.weak",
@@ -82,6 +86,7 @@ fn catalog() -> Result<BTreeMap<String, Module>, String> {
                 .collect()
         };
         let module = Module {
+            cli: properties["cli"].parse().map_err(|_| "Invalid cli flag")?,
             default_enabled: properties["defaultEnabled"]
                 .parse()
                 .map_err(|_| "Invalid defaultEnabled")?,
@@ -113,7 +118,22 @@ fn catalog() -> Result<BTreeMap<String, Module>, String> {
     Ok(modules)
 }
 
-/// All module ids present in the pinned descriptor copy. This is the set used
+/// Resolve CLI features from the same exact selection used for the server.
+pub fn cli_features(requested: &[String]) -> Result<Vec<String>, String> {
+    let modules = catalog()?;
+    let mut features = vec!["recipe".to_owned()];
+    for id in requested {
+        let module = modules
+            .get(id)
+            .ok_or_else(|| format!("Unknown module: {id}"))?;
+        if module.cli {
+            features.push(id.clone());
+        }
+    }
+    Ok(features)
+}
+
+/// All module ids present in the module descriptors. This is the set used
 /// to map Cargo features back to modules; it is not an implementation claim.
 pub fn known_ids() -> Result<Vec<String>, String> {
     Ok(catalog()?.into_keys().collect())

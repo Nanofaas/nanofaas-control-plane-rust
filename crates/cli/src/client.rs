@@ -11,8 +11,22 @@ use std::time::Duration;
 
 const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+#[path = "../../control-plane/src/modules/build_metadata/cli/client.rs"]
+mod build_metadata;
+
 #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-const RUNTIME_CONFIG: &str = "v1/admin/runtime-config";
+#[path = "../../control-plane/src/modules/runtime_config/cli/client.rs"]
+mod runtime_config;
+
+#[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+#[path = "../../control-plane/src/modules/async_queue/cli/client.rs"]
+mod async_queue;
+
+#[cfg(feature = "sync-queue")]
+#[path = "../../control-plane/src/modules/sync_queue/cli/diagnostics.rs"]
+mod sync_queue;
 
 pub struct ControlPlaneClient {
     base: Url,
@@ -191,45 +205,6 @@ impl ControlPlaneClient {
         Capabilities::from_openapi(&self.openapi().await?)
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
-    pub(crate) async fn build_metadata(
-        &self,
-    ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
-        let url = self.endpoint("modules/build-metadata")?;
-        let response = self
-            .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
-            .await?;
-        match response.status {
-            404 => Ok(None),
-            200 => serde_json::from_slice(&response.body)
-                .map_err(|_| ClientError::Parse("Failed to parse build metadata JSON")),
-            status => Err(http_error(
-                status,
-                "get build metadata",
-                &url,
-                &response.body,
-            )),
-        }
-    }
-
-    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-    pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
-        self.require_capability(
-            |caps| caps.async_invocation,
-            "Asynchronous invocation is not supported by this control-plane build",
-        )
-        .await
-    }
-
-    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-    pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
-        self.require_capability(
-            |caps| caps.runtime_config,
-            "Runtime configuration is not supported by this control-plane build",
-        )
-        .await
-    }
-
     pub(crate) async fn require_function_update(&self) -> Result<(), ClientError> {
         self.require_capability(
             |caps| caps.function_update,
@@ -314,36 +289,6 @@ impl ControlPlaneClient {
             .map_err(|_| ClientError::Parse("Failed to parse JSON"))
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-    pub(crate) async fn runtime_config(
-        &self,
-        method: Method,
-        namespace: Option<&str>,
-        body: Option<Value>,
-    ) -> Result<Value, ClientError> {
-        let mut path = RUNTIME_CONFIG.to_string();
-        if let Some(namespace) = namespace {
-            path.push('/');
-            path.push_str(&encode_path_segment(namespace));
-        }
-        if method == Method::POST {
-            path.push_str("/validate");
-        }
-        let url = self.endpoint(&path)?;
-        let body = body
-            .map(|body| serde_json::to_vec(&body))
-            .transpose()
-            .map_err(|_| ClientError::Parse("Failed to serialize runtime config JSON"))?;
-        let response = self
-            .send(method, url.clone(), body, &[], MANAGEMENT_TIMEOUT)
-            .await?;
-        if response.status != 200 {
-            return Err(runtime_config_error(&url, response));
-        }
-        serde_json::from_slice(&response.body)
-            .map_err(|_| ClientError::Parse("Failed to parse runtime config JSON"))
-    }
-
     pub(crate) async fn admin(&self, request: crate::admin::Request) -> Result<Value, ClientError> {
         let url = self.endpoint(&request.path)?;
         let action = format!("{} {}", request.method, request.path);
@@ -415,37 +360,6 @@ impl ControlPlaneClient {
         })
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-    pub(crate) async fn enqueue(
-        &self,
-        name: &str,
-        input: Value,
-        options: InvocationOptions,
-        idempotency_key: Option<&str>,
-        trace_id: Option<&str>,
-    ) -> Result<InvocationResponse, ClientError> {
-        let (url, response) = self
-            .post_invocation(
-                name,
-                input,
-                options,
-                idempotency_key,
-                trace_id,
-                InvocationMode::Enqueue,
-            )
-            .await?;
-        if response.status != 202 {
-            return Err(http_error(
-                response.status,
-                "enqueue function",
-                &url,
-                &response.body,
-            ));
-        }
-        serde_json::from_slice(&response.body)
-            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
-    }
-
     async fn post_invocation(
         &self,
         name: &str,
@@ -497,20 +411,12 @@ impl ControlPlaneClient {
         };
         #[cfg(feature = "offload")]
         if options.show_routing {
-            for name in [
-                "X-NanoFaaS-Execution-Node",
-                "X-NanoFaaS-Offloaded",
-                "X-NanoFaaS-Terminal-Execution-Id",
-            ] {
-                show(name);
-            }
+            crate::admin::offload::show_routing(show);
         }
         if response.status == 429 {
             show("Retry-After");
             #[cfg(feature = "sync-queue")]
-            if operation == "invoke" {
-                show("X-Queue-Reject-Reason");
-            }
+            sync_queue::rejected(operation, show);
         }
         Ok((url, response))
     }
@@ -650,30 +556,6 @@ fn http_error(status: u16, action: &str, url: &Url, body: &[u8]) -> ClientError 
         message.push_str(": ");
         message.push_str(body);
     }
-    ClientError::Http { status, message }
-}
-
-#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-fn runtime_config_error(url: &Url, response: Response) -> ClientError {
-    let status = response.status;
-    let message = match status {
-        404 => "Runtime configuration administration is disabled, or the namespace does not exist. Check the namespace spelling, or enable the admin API with nanofaas.admin.runtime-config.enabled=true on the control plane.".to_string(),
-        409 => {
-            let body = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
-            if let Some(revision) = body["currentRevision"].as_i64() {
-                format!("Runtime configuration changed concurrently; the expected revision is stale (current revision is {revision}). Re-read the config and retry.")
-            } else {
-                "Runtime configuration changed concurrently; re-read the current revision and retry.".to_string()
-            }
-        }
-        422 => {
-            let body = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
-            let errors = body["errors"].as_array().into_iter()
-                .flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
-            format!("Runtime configuration is invalid: {errors}")
-        }
-        _ => return http_error(status, "administer runtime config", url, &response.body),
-    };
     ClientError::Http { status, message }
 }
 

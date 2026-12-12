@@ -12,6 +12,12 @@ La [mappa delle responsabilità](architecture/source-rules.md#source-ownership)
 descrive le directory Rust e le eccezioni verificate in CI.
 La [verifica dei package](testing/control-plane-packages.md) documenta il confronto con la base.
 
+## Estensioni dei moduli
+
+I [descrittori e le estensioni CLI](testing/cli-recipes.md#proprietà-dei-moduli)
+vivono con il modulo che li fornisce. Il controllo architetturale verifica i
+13 descrittori e confronta le estensioni con le feature Cargo della CLI.
+
 ## CLI per ricetta
 
 [Verifica del 12 dicembre](testing/cli-recipes.md) delle sette estensioni
@@ -699,7 +705,7 @@ control plane con forecasting abilitato. In caso di errore del guest
 la previsione è MISSING. Il calcolo dell’intervallo e lo storico restano
 condivisi con i modelli nativi.
 [Provenienza e verifiche WASM](../crates/control-plane/assets/forecasting-wasm/README.md)
-[Contratto della traccia](../crates/control-plane/src/openapi/forecasting.json)
+[Contratto della traccia](../crates/control-plane/src/modules/forecasting/openapi/forecasting.json)
 La [ricetta release WASM](../recipes/forecasting-wasm.yaml) compone anche
 `runtime-config`. La [prova locale del binario](testing/forecasting-wasm-release.md)
 verifica l’avvio e due cambi di provider a caldo. Il binario misura
