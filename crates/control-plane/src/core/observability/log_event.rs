@@ -140,7 +140,7 @@ pub(crate) fn single_line(text: &str) -> Cow<'_, str> {
 mod tests {
     use super::*;
 
-    const CORPUS: &str = include_str!("../../../tools/java-oracles/logging-corpus.json");
+    const CORPUS: &str = include_str!("../../../../../tools/java-oracles/logging-corpus.json");
 
     #[test]
     fn console_log_matches_the_shared_sdk_corpus() {

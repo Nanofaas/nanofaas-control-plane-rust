@@ -62,7 +62,7 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "modules/autoscaler/autoscaler.rs"]
+#[path = "../modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
@@ -1743,11 +1743,11 @@ impl AppState {
 }
 
 #[cfg(all(test, feature = "concurrency-control"))]
-#[path = "../tests/support/concurrency_shared_budget.rs"]
+#[path = "../../tests/support/concurrency_shared_budget.rs"]
 mod concurrency_shared_budget_tests;
 
 #[cfg(all(test, feature = "concurrency-control", feature = "async-queue"))]
-#[path = "../tests/support/concurrency_sojourn.rs"]
+#[path = "../../tests/support/concurrency_sojourn.rs"]
 mod concurrency_sojourn_tests;
 
 #[cfg(test)]
@@ -2900,15 +2900,15 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/managed_router_fallback.rs"]
+#[path = "../../tests/support/managed_router_fallback.rs"]
 mod managed_router_fallback;
 
 #[cfg(test)]
-#[path = "../tests/support/http_pool_lifecycle_review.rs"]
+#[path = "../../tests/support/http_pool_lifecycle_review.rs"]
 mod http_pool_lifecycle_review;
 
 #[cfg(all(test, feature = "async-queue"))]
-#[path = "../tests/support/async_state_root_review.rs"]
+#[path = "../../tests/support/async_state_root_review.rs"]
 mod async_state_root_review;
 
 #[cfg(all(

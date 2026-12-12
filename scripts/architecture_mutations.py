@@ -43,7 +43,7 @@ def main():
         if not tests:
             raise RuntimeError(f'{test_filter} selector ran zero tests')
         command = ['cargo', 'mutants', '--in-place', '-p', 'nanofaas-control-plane',
-                   '--no-default-features', '--no-config', '--file', 'crates/control-plane/src/capacity.rs',
+                   '--no-default-features', '--no-config', '--file', 'crates/control-plane/src/core/invocation/capacity.rs',
                    '--re', 'GenerationPhase::admits_new_work', '--exclude-re', 'delete field',
                    '--timeout', '30', '--build-timeout', '180', '--output', str(output)]
         listing = subprocess.run(command + ['--list', '--json'], cwd=snapshot, env=env,

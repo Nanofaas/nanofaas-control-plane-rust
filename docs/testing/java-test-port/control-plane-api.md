@@ -4,7 +4,7 @@ I casi Java sotto `platform/control-plane/src/test/java/it/unimib/datai/nanofaas
 
 | Caso Java | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../crates/control-plane/src/api.rs) · [Test HTTP](../../../crates/control-plane/tests/http_method_validation_review.rs) |
+| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../crates/control-plane/src/core/http/api.rs) · [Test HTTP](../../../crates/control-plane/tests/http_method_validation_review.rs) |
 | `FunctionApplicationPendingHttpMappingTest.unavailableFunctionIsReportedAsConflictWithAnExplicitErrorCode` | Stato 409 e `FUNCTION_APPLICATION_PENDING`, con nome della funzione e causa applicativa nel messaggio | Portato · `pending_application_conflict_names_the_function_and_reason` asserisce 409, codice, nome e causa controllata al confine della risposta. `unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch` prova anche l'endpoint durante un recupero reale. [Test di recupero](../../../crates/control-plane/tests/catalog_restart.rs) |
 | `OpenApiRouteCoverageTest.everyPublicRouteIsInTheComposedSpec` | Ogni route pubblica dichiarata è documentata. Java scansiona le annotazioni, comprese quelle dei controller condizionali, ed esclude il prefisso interno | Portato per le dichiarazioni Axum riconoscibili · `declared_axum_operations_have_openapi_entries` confronta metodi e path ricavati dal sorgente con l'unione dei frammenti OpenAPI. La fixture verifica nuovi path, nuovi verbi e dichiarazioni non interpretabili. Le prove TCP verificano la composizione e l'esposizione per i profili eseguiti. [Perimetro del controllo](../../architecture/source-rules.md#dichiarazioni-http-e-openapi) |
 | `OpenApiRouteCoverageTest.enabledModuleRoutesAreDocumented` | La composizione con build-metadata e runtime-config dichiara e documenta i due GET pubblici | Portato · `enabled_build_metadata_and_runtime_config_routes_are_documented` prova i due GET sullo stesso listener e controlla che entrambi siano dichiarati nel documento servito. [Metadata](../../../crates/control-plane/tests/build_metadata.rs) · [Runtime config](../../../crates/control-plane/tests/runtime_config.rs) · [Composizione](../../../crates/control-plane/tests/m3_openapi_composition.rs) |
@@ -59,7 +59,7 @@ Riferimenti. [Rate limit](../../../crates/control-plane/tests/rate_limit.rs) ·
 | `patchRefusesATimeoutThatNoLongerFitsTheExecutionLifetime` | PATCH oltre budget rifiutata. La funzione mantiene timeout e numero di retry | Portato · lo stesso test asserisce 400 e rilegge la funzione via GET |
 
 La suite [lifecycle_capacity](../../../crates/control-plane/tests/lifecycle_capacity.rs)
-passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../crates/control-plane/src/api.rs)
+passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../crates/control-plane/src/core/http/api.rs)
 passa. Gli adapter esistenti di rate limit e configurazione ingress hanno
 passato 19 test.
 
@@ -210,7 +210,7 @@ accessor Java rimane nella suite originale.
 
 [Prove di registrazione](../../../crates/control-plane/tests/registry_management.rs) ·
 [PATCH](../../../crates/control-plane/tests/catalog_patch_review.rs) ·
-[Proiezione del registro](../../../crates/control-plane/src/registry.rs) ·
+[Proiezione del registro](../../../crates/control-plane/src/core/catalog/registry.rs) ·
 [Concorrenza](../../../crates/control-plane/tests/m3_concurrency_control.rs).
 
 ## Controller di invocazione · ammissione asincrona, polling e callback
@@ -265,6 +265,6 @@ accessor Java rimane nella suite originale.
 | `arrivalIdentityDoesNotDrawFromSecureRandomOnTheInvocationPath` | L'osservazione dell'arrivo non introduce UUID casuali sul percorso invocazione | Specifico Java per il mock di `UUID.randomUUID`. `ForecastObservations::record` incrementa direttamente un conteggio a partire da identità, nome e istante già noti. La prova distinta dell'ID dell'esecuzione resta nel lifecycle |
 | `asyncHttpArrivalsAreObservedAndForwardedArrivalsExcluded` | Enqueue osserva l'arrivo originale ed esclude quello inoltrato | Portato · la finestra enqueue verifica un arrivo su due richieste. La composizione forecasting con async-queue verifica anche entrambi i 202. Nel core senza coda la risposta è 501 |
 
-[Test del router](../../../crates/control-plane/src/api.rs) ·
-[Serie forecasting](../../../crates/control-plane/src/forecast_observations.rs) ·
+[Test del router](../../../crates/control-plane/src/core/http/api.rs) ·
+[Serie forecasting](../../../crates/control-plane/src/modules/forecasting/forecast_observations.rs) ·
 [Retry](../../../crates/control-plane/tests/retry_scheduling.rs).

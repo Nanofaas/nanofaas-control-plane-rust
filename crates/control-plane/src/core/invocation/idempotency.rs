@@ -1228,5 +1228,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/idempotency_review.rs"]
+#[path = "../../../tests/support/idempotency_review.rs"]
 mod independent_review;

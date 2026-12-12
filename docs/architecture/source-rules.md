@@ -1,4 +1,4 @@
-# Source-boundary rules (version 22)
+# Source-boundary rules (version 23)
 
 Version 12 confined the containerd recovery codec to its shared metadata key.
 Version 13 adds one narrow containerd facade edge: the serialized catalog
@@ -65,29 +65,55 @@ The checker evaluates source-visible dependency syntax extracted by
 paths, and visible macro/attribute paths. It does **not** build a type graph, a
 call graph, or evaluate runtime reachability.
 
-The checker covers flat production files and nested files under registered
-owners in `crates/control-plane/src/modules/`. Test targets still contribute
-extraction diagnostics. A nested production source outside a registered
-directory is fatal. `src/core/api.rs` is the kernel extension contract.
-The 12 module owners include the mandatory execution runtime and the
-deployment provider family. The async queue and WASM forecasting owners
-reserve API paths for future contracts.
+## Source ownership
+
+Version 23 checks the following locations under `crates/control-plane/src/`.
+An unregistered production source is fatal, including a new file beside
+`lib.rs`. Test targets still contribute extraction diagnostics.
+
+| Location | Responsibility |
+| --- | --- |
+| `lib.rs`, `main.rs` | Module declarations, public entry points and executable startup |
+| `bootstrap/` | Server, state assembly and startup input |
+| `core/api.rs` | Kernel extension contract |
+| `core/http/` | HTTP router in `api.rs`, management and OpenAPI |
+| `core/catalog/` | Catalog, codec, coordination, registry and resolution |
+| `core/config/` | Configuration |
+| `core/invocation/` | Admission, input, capacity, idempotency, rate limits and retries |
+| `core/transport/` | HTTP pool, response body cache and text decoding |
+| `core/observability/` | Timers and log events |
+| `shared/` | Low-level utilities with no resolved imports of application or module code |
+| `modules/<owner>/` | 12 registered owners including the mandatory execution runtime and the deployment provider family |
+
+The six core directories share a single core owner. The execution runtime
+owns queue storage and pending work. The provider family owns process and
+CPU helpers, and offload owns its Java JSON compatibility code.
+The async queue and WASM forecasting owners reserve API paths for future contracts.
+
+Bootstrap can assemble core services. Implementation code can read shared
+utilities and configuration. Existing reverse dependencies on state, HTTP,
+catalog, invocation and observability are listed in `application_edge_allowed`.
+The catalog may re-export only `crate::atomic_file::test_hooks` from the atomic
+writer for inline fault injection. The checker sees the path even inside
+`cfg(test)` and cannot verify that the attribute is present.
 
 ## Rule table
 
+File names below identify logical modules. See the ownership map for physical paths.
+
 | Rule | Source | Forbidden internal target |
 | --- | --- | --- |
-| `module-contract-boundary` | Flat and registered nested production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue, offload and forecasting APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
-| `runtime-to-kubernetes` | flat `src/*.rs` except `kubernetes_*.rs` | `src/kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
-| `kubernetes-to-application` | `src/kubernetes_*.rs`, the Kubernetes owner and `deployment_provider/managed.rs` | `src/{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
-| `catalog-to-orchestration` | `src/catalog.rs` | `src/{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `src/kubernetes_*.rs`. |
-| `http-pool-to-application` | `src/http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `src/kubernetes_*.rs`. |
-| `local-provider-boundary` | Flat `src/*.rs` | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Its lifecycle facade may privately use the shared one-shot slot, port and readiness primitives. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other flat internal modules. The application `state`, serialized `catalog_coordinator` and dispatch `invocation` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
-| `concurrency-policy-boundary` | `src/concurrency_control.rs` and `src/capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity uses the controller state and methods from the API. It cannot reference the formula implementation or `concurrency_governor`. |
-| `numeric-leaf-boundary` | `src/{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other flat internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::api`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
-| `auction-state-boundary` | `src/offload_auction_state.rs` | All other flat internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
-| `auction-inbox-boundary` | `src/offload_round_inbox.rs` | All other flat internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
-| `p2p-transport-boundary` | `src/p2p_transport.rs` | All other flat internal modules except `p2p_frame`. Inline `cfg(test)` references count. |
+| `module-contract-boundary` | Registered production sources | Cross-owner implementation imports and re-exports. Core API may use execution-runtime and deployment-provider APIs. Sync-queue, offload and forecasting APIs may use execution-runtime API. The HTTP router can install the build-metadata route. |
+| `runtime-to-kubernetes` | Production files except `kubernetes_*.rs` | `kubernetes_*.rs`. `lib.rs` may use only `mod`; every other syntax kind is a violation. |
+| `kubernetes-to-application` | `kubernetes_*.rs`, the Kubernetes owner and `deployment_provider/managed.rs` | `{api,state,catalog_coordinator,invocation,queue,registry}.rs`. `resolve` and the protocol crate remain allowed. |
+| `catalog-to-orchestration` | `catalog.rs` | `{api,catalog_coordinator,invocation,capacity,queue,registry,state,scheduler,scheduler_engine,scheduler_worker,concurrency_control,concurrency_governor,managed_replica_pool,pending_work}.rs` and `kubernetes_*.rs`. |
+| `http-pool-to-application` | `http_pool.rs` | The same orchestration/application set as `catalog-to-orchestration`, plus `kubernetes_*.rs`. |
+| `local-provider-boundary` | Production files | Docker runtime, lifecycle and helpers and `containerd_*.rs` are private to their respective providers. Containerd may reuse the `cli_command` process runner. Its lifecycle facade may privately use the shared one-shot slot, port and readiness primitives. The CNI attachment store may reference only `atomic_file`, and the containerd recovery codec may reference only `deployment_result`, among other internal modules. The application `state`, serialized `catalog_coordinator` and dispatch `invocation` may privately import `containerd_lifecycle` through `use` only. Direct recovery-codec imports and facade re-exports fail. Other cross-provider edges and provider references to catalog storage or the six application modules above fail. `runtime-to-kubernetes` also forbids local-to-Kubernetes references. `lib.rs` may declare the local modules through `mod`. |
+| `concurrency-policy-boundary` | `concurrency_control.rs` and `capacity.rs` | The formula module cannot reference the application modules from `catalog-to-orchestration`. Capacity uses the controller state and methods from the API. It cannot reference the formula implementation or `concurrency_governor`. |
+| `numeric-leaf-boundary` | `{catalog_codec,delivery_body_cache,flow_units,forecast_model,forecasting_holt,invocation_input,offload_auction_memory,offload_bids,offload_solver,scaling_decision}.rs` | All other internal modules except `catalog_codec → {bounded_json,catalog,java_text,resolve}`, `forecast_model → forecasting::api`, `invocation_input → config`, `offload_solver → java_text` and `scaling_decision → {java_text,spring_number}`. External Cargo edges are outside this source rule. |
+| `auction-state-boundary` | `offload_auction_state.rs` | All other internal modules except `java_text`, `offload_auction_memory`, `offload_bids` and `offload_solver`. External Cargo edges are outside this source rule. |
+| `auction-inbox-boundary` | `offload_round_inbox.rs` | All other internal modules except `offload_auction_codec`. Inline `cfg(test)` references count. The end-to-end auction test under `tests/support` is outside the named source selector. |
+| `p2p-transport-boundary` | `p2p_transport.rs` | All other internal modules except `p2p_frame`. Inline `cfg(test)` references count. |
 
 Review the rule table when adding a module. The numeric leaf rule allows only the
 named resolved internal edges. The other rules use the

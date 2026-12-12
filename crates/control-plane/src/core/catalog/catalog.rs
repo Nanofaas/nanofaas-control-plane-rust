@@ -414,7 +414,7 @@ impl Catalog {
 use crate::catalog_codec::serialize_bounded;
 
 #[cfg(test)]
-#[path = "../tests/support/catalog_encoding_review.rs"]
+#[path = "../../../tests/support/catalog_encoding_review.rs"]
 mod encoding_review;
 
 #[cfg(test)]

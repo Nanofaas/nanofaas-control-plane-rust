@@ -1,15 +1,25 @@
+#[path = "core/http/api.rs"]
 pub mod api;
+#[path = "shared/atomic_file.rs"]
 mod atomic_file;
+#[path = "shared/body_buffer.rs"]
 mod body_buffer;
+#[path = "shared/boot_duration.rs"]
 pub(crate) mod boot_duration;
+#[path = "shared/bounded_json.rs"]
 mod bounded_json;
 #[cfg(feature = "build-metadata")]
 #[path = "modules/build_metadata/mod.rs"]
 pub mod build_metadata;
+#[path = "shared/caffeine_expiry.rs"]
 pub(crate) mod caffeine_expiry;
+#[path = "core/invocation/capacity.rs"]
 pub(crate) mod capacity;
+#[path = "core/catalog/catalog.rs"]
 pub(crate) mod catalog;
+#[path = "core/catalog/catalog_codec.rs"]
 mod catalog_codec;
+#[path = "core/catalog/catalog_coordinator.rs"]
 pub(crate) mod catalog_coordinator;
 #[cfg(any(
     test,
@@ -17,6 +27,7 @@ pub(crate) mod catalog_coordinator;
     all(unix, feature = "container-deployment-provider"),
     all(unix, feature = "containerd-backend")
 ))]
+#[path = "modules/deployment_provider/shared/child_process.rs"]
 mod child_process;
 #[cfg(all(
     unix,
@@ -37,6 +48,7 @@ mod cli_container;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
+#[path = "core/config/config.rs"]
 pub mod config;
 #[cfg(all(unix, any(test, feature = "containerd-backend")))]
 #[path = "modules/deployment_provider/containerd/containerd_cni.rs"]
@@ -56,6 +68,7 @@ mod containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 #[path = "modules/deployment_provider/containerd/containerd_resources.rs"]
 mod containerd_resources;
+#[path = "core/transport/delivery_body_cache.rs"]
 mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
 compile_error!("containerd-backend requires a Linux target");
@@ -65,11 +78,17 @@ mod core_api;
 mod deployment_result;
 #[path = "modules/execution_runtime/api.rs"]
 mod execution_runtime_api;
+#[path = "shared/generation.rs"]
 mod generation;
+#[path = "core/invocation/idempotency.rs"]
 pub(crate) mod idempotency;
+#[path = "core/invocation/invocation.rs"]
 pub mod invocation;
+#[path = "core/invocation/invocation_input.rs"]
 mod invocation_input;
+#[path = "shared/java_text.rs"]
 mod java_text;
+#[path = "core/observability/log_event.rs"]
 mod log_event;
 #[cfg(any(
     test,
@@ -78,18 +97,31 @@ mod log_event;
 ))]
 #[path = "modules/deployment_provider/managed.rs"]
 mod managed_deployment;
+#[path = "core/http/management.rs"]
 pub mod management;
+#[path = "core/http/openapi.rs"]
 pub mod openapi;
+#[path = "core/invocation/rate.rs"]
 pub(crate) mod rate;
+#[path = "core/catalog/registry.rs"]
 pub mod registry;
+#[path = "core/catalog/resolve.rs"]
 pub mod resolve;
+#[path = "core/invocation/retry.rs"]
 pub mod retry;
+#[path = "bootstrap/server.rs"]
 pub mod server;
+#[path = "shared/spring_number.rs"]
 pub(crate) mod spring_number;
+#[path = "bootstrap/startup_input.rs"]
 pub mod startup_input;
+#[path = "bootstrap/state.rs"]
 pub mod state;
+#[path = "core/transport/text_charset.rs"]
 pub(crate) mod text_charset;
+#[path = "core/observability/timer.rs"]
 pub(crate) mod timer;
+#[path = "shared/utc_time.rs"]
 mod utc_time;
 
 pub use api::router;
@@ -100,6 +132,7 @@ pub use registry::RegistryStats;
 pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::{AppState, AppStateError};
 
+#[path = "core/transport/http_pool.rs"]
 pub(crate) mod http_pool;
 
 #[cfg(any(test, feature = "concurrency-control"))]
@@ -312,6 +345,7 @@ mod service_profiles;
 mod offload_profile_http;
 
 #[cfg(any(test, offload_profiles))]
+#[path = "modules/offload/java_json.rs"]
 mod java_json;
 
 #[cfg(any(
@@ -445,6 +479,7 @@ mod container_readiness;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
+#[path = "modules/deployment_provider/shared/cpu_quantity.rs"]
 mod cpu_quantity;
 
 #[cfg(any(all(test, unix), all(feature = "container-deployment-provider", unix)))]
@@ -600,6 +635,7 @@ mod scheduler;
 mod capacity_generation;
 
 #[cfg(any(test, feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/pending_work.rs"]
 mod pending_work;
 
 #[cfg(test)]
@@ -623,6 +659,7 @@ mod scheduler_worker;
 mod scheduler_worker_tests;
 
 #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
+#[path = "modules/execution_runtime/queue.rs"]
 pub(crate) mod queue;
 
 #[cfg(feature = "sync-queue")]

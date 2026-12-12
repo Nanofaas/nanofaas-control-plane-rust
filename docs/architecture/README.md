@@ -5,6 +5,14 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 [rollout](../superpowers/plans/2026-12-04-architecture-assurance.md) and
 [tool evaluation](tool-evaluation.md). Rules cover named boundaries only.
 
+## Control plane source layout
+
+The [source ownership map](source-rules.md#source-ownership) lists the directories
+under [the control plane](../../crates/control-plane/src/). This is one Cargo package.
+The library root declares logical Rust modules with `#[path]`, so changing a file's
+physical owner preserves its crate path, visibility and feature gates. The checker
+enforces selected source boundaries. The compiler enforces Rust visibility.
+
 ## Responsibilities and dependency direction
 
 | Component | Responsibility / allowed direction | State owner and extension point |

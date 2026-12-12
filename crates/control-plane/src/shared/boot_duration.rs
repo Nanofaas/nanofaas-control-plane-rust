@@ -376,7 +376,7 @@ mod tests {
 
     /// The executed Boot/JDK oracle. Its 58 cases are the actual
     /// `StringToDurationConverter` output, not hand-derived expectations.
-    const ORACLE: &str = include_str!("../../../tools/java-oracles/duration-corpus.json");
+    const ORACLE: &str = include_str!("../../../../tools/java-oracles/duration-corpus.json");
 
     fn decode_hex(hex: &str) -> String {
         let bytes: Vec<u8> = (0..hex.len())
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn independent_converter_review_all_134_cases() {
         check_oracle(
-            include_str!("../../../tools/java-oracles/duration-review-corpus.json"),
+            include_str!("../../../../tools/java-oracles/duration-review-corpus.json"),
             134,
         );
     }

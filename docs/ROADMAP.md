@@ -6,6 +6,12 @@ Il [report sul completamento HTTP warm](testing/warm-http-completion.md)
 documenta il confronto con Java #371, l’upgrade con un runtime legacy
 e la prova del watchdog one-shot.
 
+## Organizzazione del control plane
+
+La [mappa delle responsabilità](architecture/source-rules.md#source-ownership)
+descrive le directory Rust e le eccezioni verificate in CI.
+La [verifica dei package](testing/control-plane-packages.md) documenta il confronto con la base.
+
 ## CLI per ricetta
 
 [Verifica del 12 dicembre](testing/cli-recipes.md) delle sette estensioni
