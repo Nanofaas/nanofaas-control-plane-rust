@@ -9,11 +9,21 @@ use reqwest::Method;
 use serde_json::Value;
 
 #[cfg(feature = "forecasting")]
+#[path = "../../control-plane/src/modules/forecasting/cli/command.rs"]
 mod forecast;
 #[cfg(feature = "offload")]
-mod offload;
+#[path = "../../control-plane/src/modules/offload/cli/command.rs"]
+pub(crate) mod offload;
 #[cfg(feature = "p2p-discovery")]
+#[path = "../../control-plane/src/modules/p2p_discovery/cli/command.rs"]
 mod p2p;
+
+#[cfg(feature = "build-metadata")]
+#[path = "../../control-plane/src/modules/build_metadata/cli/command.rs"]
+mod build_metadata;
+
+type Reply = Result<serde_json::Value, crate::ClientError>;
+type Finish = fn(Reply) -> Result<(serde_json::Value, i32), CliError>;
 
 #[derive(Debug)]
 pub(crate) struct Request {
@@ -21,6 +31,7 @@ pub(crate) struct Request {
     pub path: String,
     pub headers: Vec<(&'static str, String)>,
     pub body: Option<Vec<u8>>,
+    finish: Finish,
 }
 
 #[cfg(any(
@@ -36,6 +47,11 @@ impl Request {
             path: path.into(),
             headers: Vec::new(),
             body: None,
+            finish: |reply| {
+                reply
+                    .map(|body| (body, 0))
+                    .map_err(crate::ClientError::into_cli)
+            },
         }
     }
 
@@ -87,32 +103,16 @@ fn document(path: &str) -> Result<Vec<u8>, CliError> {
 }
 
 type Parser = fn(&[String]) -> Result<Request, CliError>;
-pub(super) const COMMANDS: &[(&str, &str, Parser)] = &[
+type Entry = (&'static str, &'static str, Parser);
+pub(super) const COMMANDS: &[Entry] = &[
     #[cfg(feature = "build-metadata")]
-    ("build-metadata", "build-metadata", |args| {
-        if !args.is_empty() {
-            return Err(CliError::Usage("Usage: nanofaas build-metadata".into()));
-        }
-        Ok(Request::new(Method::GET, "modules/build-metadata"))
-    }),
+    build_metadata::COMMAND,
     #[cfg(feature = "forecasting")]
-    (
-        "forecast",
-        "forecast trace get | trace replace --revision N FILE",
-        forecast::parse,
-    ),
+    forecast::COMMAND,
     #[cfg(feature = "p2p-discovery")]
-    (
-        "p2p",
-        "p2p information [peer ID] | state get|set STATE | peers list|mode ID MODE | config get|patch JSON | overrides clear",
-        p2p::parse,
-    ),
+    p2p::COMMAND,
     #[cfg(feature = "offload")]
-    (
-        "offload",
-        "offload status | events EPOCH [--after N] [--limit N] | config --revision N -f FILE | profile ID --revision N -f FILE | clock-health -f FILE | prepare EPOCH -f FILE | drain-and-release | session start ID -f FILE | session prepare ID EPOCH -f FILE | session activate ID EPOCH",
-        offload::parse,
-    ),
+    offload::COMMAND,
 ];
 
 pub(super) fn parse(name: &str, args: &[String]) -> Result<Command, CliError> {
@@ -127,21 +127,11 @@ pub(super) fn parse(name: &str, args: &[String]) -> Result<Command, CliError> {
 }
 
 pub(super) async fn run(client: crate::ControlPlaneClient, req: Request) -> Result<i32, CliError> {
-    let status = req.path == "v1/admin/offload/one-shot/status";
-    let release = req.path == "v1/admin/offload/one-shot/drain-and-release";
-    let activation = req.path.ends_with("/activate") || req.path.ends_with("/prepare");
-    let result = client.admin(req).await.map_err(|error| match error {
-        crate::ClientError::Http { status: 404, .. } if status => CliError::Runtime(
-            "One-shot offload status is unavailable (the offload admin API may be disabled)."
-                .into(),
-        ),
-        other => other.into_cli(),
-    })?;
+    let finish = req.finish;
+    let (result, exit) = finish(client.admin(req).await)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).map_err(|e| CliError::Runtime(e.to_string()))?
     );
-    Ok(i32::from(
-        (release && result != true) || (activation && result["status"] == "FAILED"),
-    ))
+    Ok(exit)
 }

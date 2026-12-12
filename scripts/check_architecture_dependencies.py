@@ -73,11 +73,17 @@ def declarations(data, policy):
     return errors
 
 
+def module_directory(root, name):
+    if name.endswith("-deployment-provider"):
+        return root / "deployment_provider" / name.removesuffix("-deployment-provider")
+    return root / name.replace("-", "_")
+
+
 def feature_matrix(policy, descriptors):
     names = policy["known_features"]
     constraints = {key: {} for key in ("conflicts", "requires.strong")}
     for name in names:
-        descriptor = descriptors / name / "module.properties"
+        descriptor = module_directory(descriptors, name) / "module.properties"
         lines = descriptor.read_text().splitlines()
         for key, values in constraints.items():
             prefix = key + "="
@@ -106,7 +112,7 @@ def host_target():
 def check(root, policy, target):
     errors = declarations(metadata(root), policy)
     profiles = []
-    for features in feature_matrix(policy, root / "tests/composition/descriptors"):
+    for features in feature_matrix(policy, root / "crates/control-plane/src/modules"):
         packages = normal_packages(root, policy["core_package"], target, features)
         banned = forbidden(packages, policy, features)
         profiles.append({"features": list(features), "package_count": len(packages), "forbidden": banned})
@@ -121,12 +127,41 @@ def check(root, policy, target):
 
 class ViolationFixtures(unittest.TestCase):
     """Real Cargo resolution, not fabricated tree output."""
+
+    def test_module_ownership(self):
+        import tomllib
+        root = ROOT / "crates/control-plane/src/modules"
+        features = set(tomllib.loads((ROOT / "crates/cli/Cargo.toml").read_text())["features"])
+        features -= {"default", "recipe"}
+        upstream = json.loads((ROOT / "tests/composition/source.json").read_text())["sources"]
+        owners = {}
+        for descriptor in root.rglob("module.properties"):
+            fields = dict(line.split("=", 1) for line in descriptor.read_text().splitlines()
+                          if line and not line.startswith("#"))
+            name = fields["id"]
+            # Only the last line is Rust-specific. Preserve the Java selection rules byte for byte.
+            java, flag = descriptor.read_bytes().rsplit(b"cli=", 1)
+            self.assertEqual(flag, (fields["cli"] + "\n").encode())
+            reference = upstream[f"descriptors/{name}/module.properties"]
+            self.assertEqual(hashlib.sha256(java).hexdigest(), reference["sha256"], name)
+            self.assertNotIn(name, owners)
+            owner = descriptor.parent
+            owners[name] = owner
+            self.assertEqual(owner, module_directory(root, name))
+            self.assertEqual(fields["cli"], str(name in features).lower())
+            self.assertEqual((owner / "cli").is_dir(), name in features)
+            if name in features:
+                self.assertTrue(any((owner / "cli").glob("*.rs")), name)
+                self.assertTrue(any((owner / "openapi").glob("*.json")), name)
+        self.assertEqual(set(owners), set(json.loads(POLICY.read_text())["known_features"]))
+        self.assertEqual(features, {p.parent.name.replace("_", "-") for p in root.rglob("cli") if p.is_dir()})
+
     def test_concurrency_control_includes_forecasting(self):
         policy = json.loads(POLICY.read_text())
         core = policy["core_package"]
         requested = ("async-queue", "concurrency-control")
         effective = (*requested, "forecasting")
-        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        profiles = list(feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         self.assertNotIn(requested, profiles)
         self.assertIn(effective, profiles)
         packages = normal_packages(ROOT, core, host_target(), requested)
@@ -141,7 +176,7 @@ class ViolationFixtures(unittest.TestCase):
         for feature in ("offload-profile-api", "ordinary-offload-preview", "p2p-membership-preview"):
             profile = (feature,)
             with self.subTest(profile=profile):
-                self.assertIn(profile, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+                self.assertIn(profile, feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
                 packages = set(normal_packages(ROOT, policy["core_package"], target, profile))
                 self.assertFalse(forbidden(packages, policy, profile))
                 if feature != "p2p-membership-preview":
@@ -198,7 +233,7 @@ class ViolationFixtures(unittest.TestCase):
         core = policy["core_package"]
         public = ("p2p-discovery",)
         private = ("p2p-membership-preview",)
-        self.assertIn(public, feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        self.assertIn(public, feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         public_packages = normal_packages(ROOT, core, target, public)
         self.assertEqual(public_packages, normal_packages(ROOT, core, target, private))
         self.assertEqual(provider_allowed(policy, public), provider_allowed(policy, private))
@@ -258,7 +293,7 @@ class ViolationFixtures(unittest.TestCase):
         policy = json.loads(POLICY.read_text())
         docker = "container-deployment-provider"
         kubernetes = "k8s-deployment-provider"
-        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        profiles = list(feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         self.assertIn((docker,), profiles)
         self.assertIn((kubernetes,), profiles)
         self.assertFalse(any({docker, kubernetes} <= set(profile) for profile in profiles))
@@ -282,7 +317,7 @@ class ViolationFixtures(unittest.TestCase):
         provider = "containerd-deployment-provider"
         docker = "container-deployment-provider"
         kubernetes = "k8s-deployment-provider"
-        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        profiles = list(feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         self.assertIn((provider,), profiles)
         self.assertFalse(any(provider in profile and {docker, kubernetes}.intersection(profile) for profile in profiles))
         packages = ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"]
@@ -295,7 +330,7 @@ class ViolationFixtures(unittest.TestCase):
         policy = json.loads(POLICY.read_text())
         wasm = "forecasting-wasm"
         forecasting = "forecasting"
-        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        profiles = list(feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         self.assertIn((forecasting, wasm), profiles)
         self.assertFalse(any(wasm in profile and forecasting not in profile for profile in profiles))
         packages = ["wasmi", "wasmparser"]
@@ -304,7 +339,7 @@ class ViolationFixtures(unittest.TestCase):
 
     def test_autoscaler_requires_a_queue_and_does_not_authorize_provider_dependencies(self):
         policy = json.loads(POLICY.read_text())
-        profiles = list(feature_matrix(policy, ROOT / "tests/composition/descriptors"))
+        profiles = list(feature_matrix(policy, ROOT / "crates/control-plane/src/modules"))
         self.assertIn(("async-queue", "autoscaler"), profiles)
         self.assertIn(("autoscaler", "sync-queue"), profiles)
         self.assertFalse(any(

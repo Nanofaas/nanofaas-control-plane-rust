@@ -5,6 +5,40 @@ Le ricette Rust mantengono lo schema `kind: nanofaas-rust` versione 1.
 Il driver convalida la selezione del server e passa a Cargo soltanto le
 funzionalità client pertinenti. Il client non dipende dal control plane.
 
+## Proprietà dei moduli
+
+Ogni selezione pubblica ha un `module.properties` sotto
+[`crates/control-plane/src/modules/`](../../crates/control-plane/src/modules).
+I tre provider hanno descrittori separati in `deployment_provider/{container,containerd,k8s}`
+e condividono il contratto e il frammento di gestione delle repliche.
+Il runtime di esecuzione è obbligatorio ed è escluso dalle 13 selezioni.
+I contratti Rust rimangono in `api.rs`. Come in Java, async-queue e forecasting-wasm
+non definiscono tipi di contratto propri.
+
+| Proprietario | Responsabilità di `cli/` |
+| --- | --- |
+| `async_queue` | Accodamento, verifica della capacità del server e richiesta HTTP |
+| `sync_queue` | Diagnostica del rifiuto di invocazione |
+| `build_metadata` | Comando e lettura dei metadati |
+| `runtime_config` | Amministrazione, validazione e conflitti di revisione |
+| `forecasting` | Lettura e sostituzione delle tracce |
+| `p2p_discovery` | Informazioni, stato e gestione dei peer |
+| `offload` | Amministrazione, codici di uscita e intestazioni di routing |
+
+La riga finale `cli=true` abilita la feature Cargo omonima quando la ricetta
+seleziona il modulo. Il controllo confronta il resto del descrittore con
+l’hash Java in `tests/composition/source.json`. Le altre sei selezioni hanno
+`cli=false`. Per aggiungere un comando occorre dichiarare la feature in
+`crates/cli/Cargo.toml`, registrare i sorgenti con `#[path]` e `#[cfg]`
+nel client e aggiungere i test alla matrice delle ricette. I comandi amministrativi
+forniscono nome, sintassi e parser. I comandi che estendono quelli esistenti
+usano il parser condiviso. Il trasporto HTTP e le opzioni globali restano nel client.
+
+Il server compone `src/openapi/core.json` e i frammenti di
+`src/modules/<owner>/openapi/` selezionati da `build.rs`. Le due varianti
+offload restano alternative. Le prove HTTP con server simulato verificano
+metodo e percorso, senza dimostrare la parità di ogni comportamento a runtime.
+
 ## Riproduzione
 
 Usare un checkout pulito e directory di destinazione nuove o vuote.
