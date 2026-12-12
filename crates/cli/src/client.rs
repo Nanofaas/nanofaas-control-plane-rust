@@ -11,6 +11,7 @@ use std::time::Duration;
 
 const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 const RUNTIME_CONFIG: &str = "v1/admin/runtime-config";
 
 pub struct ControlPlaneClient {
@@ -90,6 +91,7 @@ impl Capabilities {
 
 enum InvocationMode {
     Sync(Option<i64>),
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     Enqueue,
 }
 
@@ -189,6 +191,7 @@ impl ControlPlaneClient {
         Capabilities::from_openapi(&self.openapi().await?)
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
     pub(crate) async fn build_metadata(
         &self,
     ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
@@ -209,6 +212,7 @@ impl ControlPlaneClient {
         }
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     pub(crate) async fn require_async_invocation(&self) -> Result<(), ClientError> {
         self.require_capability(
             |caps| caps.async_invocation,
@@ -217,6 +221,7 @@ impl ControlPlaneClient {
         .await
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     pub(crate) async fn require_runtime_config(&self) -> Result<(), ClientError> {
         self.require_capability(
             |caps| caps.runtime_config,
@@ -309,6 +314,7 @@ impl ControlPlaneClient {
             .map_err(|_| ClientError::Parse("Failed to parse JSON"))
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     pub(crate) async fn runtime_config(
         &self,
         method: Method,
@@ -409,6 +415,7 @@ impl ControlPlaneClient {
         })
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     pub(crate) async fn enqueue(
         &self,
         name: &str,
@@ -450,6 +457,7 @@ impl ControlPlaneClient {
     ) -> Result<(Url, Response), ClientError> {
         let (operation, request_timeout, timeout_ms) = match mode {
             InvocationMode::Sync(timeout) => ("invoke", INVOKE_TIMEOUT, timeout),
+            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
             InvocationMode::Enqueue => ("enqueue", MANAGEMENT_TIMEOUT, None),
         };
         let url = self.endpoint(&format!(
@@ -645,6 +653,7 @@ fn http_error(status: u16, action: &str, url: &Url, body: &[u8]) -> ClientError 
     ClientError::Http { status, message }
 }
 
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 fn runtime_config_error(url: &Url, response: Response) -> ClientError {
     let status = response.status;
     let message = match status {

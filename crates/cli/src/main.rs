@@ -6,6 +6,7 @@ mod execution;
 mod function_management;
 mod function_test;
 mod input;
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
 mod runtime_config;
 mod spec;
 
@@ -249,6 +250,7 @@ enum Command {
         idempotency_key: Option<String>,
         options: client::InvocationOptions,
     },
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
     Enqueue {
         name: String,
         data: String,
@@ -262,6 +264,7 @@ enum Command {
     },
     ControlPlaneInfo,
     ControlPlaneContract,
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
     RuntimeConfig(runtime_config::Command),
 }
 
@@ -409,6 +412,7 @@ fn run() -> Result<i32, CliError> {
                 })
             })
         }
+        #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
         Command::Enqueue {
             name,
             data,
@@ -444,9 +448,10 @@ fn run() -> Result<i32, CliError> {
         }),
         Command::ControlPlaneInfo => run_http(&globals, |client| async move {
             let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
-            let metadata = if cfg!(any(not(feature = "recipe"), feature = "build-metadata"))
-                && capabilities.build_metadata
-            {
+            #[cfg(all(feature = "recipe", not(feature = "build-metadata")))]
+            let metadata = serde_json::Value::Null;
+            #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+            let metadata = if capabilities.build_metadata {
                 client
                     .build_metadata()
                     .await
@@ -470,6 +475,7 @@ fn run() -> Result<i32, CliError> {
                 })?;
             Ok(0)
         }),
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         Command::RuntimeConfig(command) => {
             run_http(&globals, |client| runtime_config::run(client, command))
         }
@@ -927,25 +933,28 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "Missing required option: '--data'".to_string(),
                 ));
             };
+            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+            if matches!(state, State::Enqueue) {
+                return Ok(Parsed {
+                    globals,
+                    command: Command::Enqueue {
+                        name,
+                        data,
+                        trace_id,
+                        idempotency_key,
+                        options,
+                    },
+                });
+            }
             Ok(Parsed {
                 globals,
-                command: if matches!(state, State::Enqueue) {
-                    Command::Enqueue {
-                        name,
-                        data,
-                        trace_id,
-                        idempotency_key,
-                        options,
-                    }
-                } else {
-                    Command::Invoke {
-                        name,
-                        data,
-                        timeout_ms,
-                        trace_id,
-                        idempotency_key,
-                        options,
-                    }
+                command: Command::Invoke {
+                    name,
+                    data,
+                    timeout_ms,
+                    trace_id,
+                    idempotency_key,
+                    options,
                 },
             })
         }
@@ -965,10 +974,12 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 },
             })
         }
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         State::RuntimeConfigGet => Ok(Parsed {
             globals,
             command: Command::RuntimeConfig(runtime_config::Command::Get(name)),
         }),
+        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
             let namespace = name.ok_or_else(|| {
                 CliError::Usage("Missing required parameter: '<namespace>'".to_string())
@@ -985,6 +996,10 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 command: Command::RuntimeConfig(command),
             })
         }
+        #[cfg(all(feature = "recipe", not(feature = "runtime-config")))]
+        State::RuntimeConfigGet | State::RuntimeConfigValidate | State::RuntimeConfigPatch => Err(
+            CliError::Usage("Runtime configuration is unavailable".into()),
+        ),
     }
 }
 

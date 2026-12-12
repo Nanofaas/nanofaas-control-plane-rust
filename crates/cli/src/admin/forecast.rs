@@ -18,12 +18,8 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
                         let raw = rest.get(i).ok_or_else(|| {
                             CliError::Usage("Missing value for '--revision'".into())
                         })?;
-                        let value = raw
-                            .parse::<i64>()
-                            .ok()
-                            .filter(|v| *v >= 0)
-                            .ok_or(())
-                            .map_err(|_| {
+                        let value =
+                            raw.parse::<i64>().ok().filter(|v| *v >= 0).ok_or_else(|| {
                                 CliError::Usage("--revision must be zero or greater".into())
                             })?;
                         revision = Some(value);
