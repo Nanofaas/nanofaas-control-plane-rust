@@ -89,7 +89,7 @@ serde_json.workspace = true
 
 [dependencies]
 nanofaas-execution-runtime = { path = "../../platform/core/execution-runtime" }
-nanofaas-core-services = { path = "../../platform/core/core-services" }
+nanofaas-core-services = { path = "../../platform/core/core-services", features = ["bounded-json"] }
 nanofaas-scheduler = { path = "../../platform/core/scheduler", optional = true }
 nanofaas-core-api = { path = "../../platform/core/core-api" }
 nanofaas-protocol = { path = "../protocol" }
@@ -160,6 +160,7 @@ wasmi = { version = "=2.0.5", default-features = false, features = ["std", "vali
 nanofaas-containerd-transport-probe = { path = "../../tools/containerd-transport-probe", optional = true }
 
 [dev-dependencies]
+nanofaas-core-services = { path = "../../platform/core/core-services", features = ["test-support"] }
 nanofaas-execution-runtime = { path = "../../platform/core/execution-runtime", features = ["bounded-command", "container-runtime-test", "deployment", "managed-replica-test"] }
 nanofaas-scalecube-wire = { path = "../scalecube-wire" }
 # Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.

@@ -1376,6 +1376,7 @@ version = "0.1.0"
 name = "nanofaas-core-services"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 
