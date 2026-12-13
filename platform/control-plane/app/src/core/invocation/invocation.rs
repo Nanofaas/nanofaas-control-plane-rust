@@ -1029,6 +1029,8 @@ pub struct InvocationShared {
     #[cfg(all(test, queue_runtime))]
     before_retry_enqueue: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(test, queue_runtime))]
+    after_retry_enqueue: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(all(test, queue_runtime))]
     pub(crate) before_admission_enqueue: Mutex<Option<AdmissionEnqueueHook>>,
 }
 
@@ -1219,6 +1221,8 @@ impl InvocationShared {
             queue: OnceLock::new(),
             #[cfg(all(test, queue_runtime))]
             before_retry_enqueue: Mutex::new(None),
+            #[cfg(all(test, queue_runtime))]
+            after_retry_enqueue: Mutex::new(None),
             #[cfg(all(test, queue_runtime))]
             before_admission_enqueue: Mutex::new(None),
         }))
@@ -7085,6 +7089,7 @@ mod tests {
         assert!(shared.complete_callback(id, Some(1), &failure).is_empty());
 
         let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(counters.enqueue, 0, "the settled retry reached admission");
         assert_eq!(
             (
                 runtime.snapshot().pending,

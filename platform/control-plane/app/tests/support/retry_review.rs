@@ -1111,7 +1111,7 @@ async fn queued_retry_publishes_configured_backoff_once_or_preserves_the_origina
 async fn retry_publication_rejects_stale_attempts_and_reclaims_tickets_after_terminal_selection() {
     use crate::{config::AdmissionProfile, queue::QueueRuntime};
 
-    for terminal_during_publication in [false, true] {
+    for superseded_after_enqueue in [false, true] {
         let config = Config {
             experimental_in_memory: true,
             admission_profile: AdmissionProfile::FunctionQueue,
@@ -1132,7 +1132,7 @@ async fn retry_publication_rejects_stale_attempts_and_reclaims_tickets_after_ter
                 id,
                 "fn",
                 generation.id,
-                1,
+                2,
                 SystemTime::now(),
                 owner.logical_released(),
                 owner.input_references(),
@@ -1168,27 +1168,33 @@ async fn retry_publication_rejects_stale_attempts_and_reclaims_tickets_after_ter
             Err(oneshot::error::TryRecvError::Empty)
         ));
 
-        let settle = {
-            let shared = Arc::downgrade(&shared);
-            let success = Arc::clone(&success);
-            move || {
-                let shared = shared.upgrade().unwrap();
-                let waiters = shared.complete_callback(id, Some(2), &success);
-                assert_eq!(waiters.len(), 1);
-                for waiter in waiters {
-                    waiter.send(Arc::clone(&success)).unwrap();
-                }
-            }
-        };
-        if terminal_during_publication {
-            *shared.before_retry_enqueue.lock().unwrap() = Some(Box::new(settle));
+        let terminal_attempt = if superseded_after_enqueue {
+            let callback_shared = Arc::downgrade(&shared);
+            let queue = Arc::clone(&runtime);
+            *shared.after_retry_enqueue.lock().unwrap() = Some(Box::new(move || {
+                let shared = callback_shared.upgrade().unwrap();
+                assert!(matches!(
+                    shared.conclude_attempt(id, Some(2), &failure),
+                    AttemptConclusion::RetryPrepared { queued: true }
+                ));
+                assert_eq!(queue.reserved_counts().get("fn"), Some(&1));
+            }));
+            assert!(shared.publish_prepared_retry(id).is_none());
+            assert!(runtime.reserved_counts().is_empty());
+            assert_eq!(shared.pending_retry(id).unwrap().0, 3);
+            3
         } else {
-            settle();
+            2
+        };
+        let waiters = shared.complete_callback(id, Some(terminal_attempt), &success);
+        assert_eq!(waiters.len(), 1);
+        for waiter in waiters {
+            waiter.send(Arc::clone(&success)).unwrap();
         }
         assert!(shared.publish_prepared_retry(id).is_none());
         assert_eq!(
             capacity.application_metric_snapshot()["fn"].enqueue,
-            u64::from(terminal_during_publication)
+            u64::from(superseded_after_enqueue)
         );
         assert!(runtime.reserved_counts().is_empty());
         assert_eq!(runtime.snapshot().pending, 0);

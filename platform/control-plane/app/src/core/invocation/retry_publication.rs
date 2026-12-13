@@ -51,8 +51,6 @@ impl InvocationShared {
             drop(prepared.guard);
             return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
         };
-        let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
-        let cap = prepared.queue_size.max(1) as usize;
         #[cfg(test)]
         {
             let before_enqueue = self.before_retry_enqueue.lock().unwrap().take();
@@ -60,6 +58,12 @@ impl InvocationShared {
                 before_enqueue();
             }
         }
+        // The callback may have settled or advanced the record during preparation.
+        if !self.retry_publication_is_current(execution_id, prepared.attempt) {
+            return None;
+        }
+        let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
+        let cap = prepared.queue_size.max(1) as usize;
         // SYNC_QUEUE retries delegate to the sync gateway, which applies the
         // fresh deadline, depth/estimate gate and delayed-retry TIMEOUT refusal.
         // The immutable profile is the gate; the mutable enabled flag is not
@@ -114,6 +118,13 @@ impl InvocationShared {
                 &prepared.name,
                 crate::capacity::ApplicationMetric::Enqueue,
             );
+            #[cfg(test)]
+            {
+                let after_enqueue = self.after_retry_enqueue.lock().unwrap().take();
+                if let Some(after_enqueue) = after_enqueue {
+                    after_enqueue();
+                }
+            }
             // The engine clock callback may have advanced or terminated the
             // record while this ticket was being admitted. A ticket for a
             // superseded attempt must not occupy a queue slot next to the
