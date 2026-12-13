@@ -245,36 +245,75 @@ mod offload_bids;
 use offload_module::offload_bids;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_auction_memory.rs"]
 mod offload_auction_memory;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_auction_state.rs"]
 mod offload_auction_state;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_auction_state;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_auction_codec.rs"]
 mod offload_auction_codec;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_auction_codec;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_round_inbox.rs"]
 mod offload_round_inbox;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_round_inbox;
+
+#[cfg(all(
+    unix,
+    any(
+        offload_one_shot,
+        all(test, feature = "offload", feature = "forecasting", offload_profiles)
+    )
+))]
+#[path = "modules/offload/offload_inbound.rs"]
+mod offload_inbound;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_coordinator.rs"]
 mod offload_coordinator;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_coordinator;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_readiness.rs"]
 mod offload_readiness;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_readiness;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_routing_plan.rs"]
 mod offload_routing_plan;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_routing_plan;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_router.rs"]
 mod offload_router;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_router;
 
 #[cfg(offload_one_shot)]
 #[path = "../../../platform/modules/offload/src/offload_actuation.rs"]
@@ -413,16 +452,25 @@ mod offload_epoch_input;
 mod offload_configured_epoch;
 
 #[cfg(any(offload_profiles, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/service_profiles.rs"]
 mod service_profiles;
+#[cfg(any(offload_profiles, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::service_profiles;
 
 #[cfg(offload_profiles)]
 #[path = "../../../platform/modules/offload/src/offload_profile_http.rs"]
 mod offload_profile_http;
 
 #[cfg(any(offload_profiles, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
+#[cfg_attr(not(any(offload_one_shot, test)), allow(dead_code))]
 #[path = "../../../platform/modules/offload/src/java_json.rs"]
 mod java_json;
+#[cfg(any(offload_profiles, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::java_json;
 
 #[cfg(any(
     offload_one_shot,
@@ -452,12 +500,20 @@ mod offload_invocation;
 mod offload_http;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_workload_hash.rs"]
 mod offload_workload_hash;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_workload_hash;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_settings.rs"]
 mod offload_settings;
+#[cfg(any(offload_one_shot, all(test, feature = "offload")))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use offload_module::offload_settings;
 
 #[cfg(feature = "autoscaler")]
 #[cfg(not(composed_modules))]

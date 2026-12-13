@@ -6,13 +6,28 @@ publish = false
 
 [features]
 default = []
-server = ["dep:nanofaas-core-api","dep:url"]
+server = [
+    "dep:aws-lc-rs",
+    "dep:jiff",
+    "dep:nanofaas-core-api",
+    "dep:nanofaas-protocol",
+    "dep:serde",
+    "dep:serde_json",
+    "serde_json/raw_value",
+    "dep:tokio",
+    "dep:url",
+]
 cli = ["dep:ring", "dep:serde_json"]
 
 [dependencies]
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["non-fips"], optional = true }
+jiff = { version = "=0.2.46", default-features = false, features = ["serde", "std"], optional = true }
 ring = { version = "0.17", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
 nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
 url = { version = "2", optional = true }
 
 [dev-dependencies]

@@ -10,23 +10,23 @@ use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::java_json::{JsonObject, finite_number, object};
-use crate::java_text::java_is_blank;
+use nanofaas_core_api::java_text::java_is_blank;
 
-pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROFILES: usize = 128;
 const MAX_FUNCTIONS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum Purpose {
+pub enum Purpose {
     WorkflowValidation,
     ScientificExperiment,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Profile {
+pub struct Profile {
     schema_version: i32,
     profile_id: String,
     provider: String,
@@ -35,7 +35,7 @@ pub(crate) struct Profile {
     source_commit: String,
     environment_fingerprint: String,
     #[serde(deserialize_with = "bounded_objects")]
-    pub(crate) functions: Vec<CalibratedFunction>,
+    pub functions: Vec<CalibratedFunction>,
     #[serde(deserialize_with = "object")]
     environment: Environment,
 }
@@ -52,25 +52,25 @@ struct Environment {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CalibratedFunction {
-    pub(crate) function: String,
-    pub(crate) image_digest: String,
-    pub(crate) runtime: String,
-    pub(crate) backend: String,
-    pub(crate) input_hash: String,
+pub struct CalibratedFunction {
+    pub function: String,
+    pub image_digest: String,
+    pub runtime: String,
+    pub backend: String,
+    pub input_hash: String,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) cpu_quota: f64,
+    pub cpu_quota: f64,
     #[serde(rename = "memoryMiB")]
-    pub(crate) memory_mib: i64,
+    pub memory_mib: i64,
     replicas: i32,
     #[serde(deserialize_with = "bounded_list")]
-    pub(crate) co_location: Vec<String>,
+    pub co_location: Vec<String>,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) service_seconds: f64,
+    pub service_seconds: f64,
     #[serde(deserialize_with = "object")]
     statistics: Statistics,
     #[serde(deserialize_with = "object")]
-    pub(crate) validity: Validity,
+    pub validity: Validity,
     #[serde(deserialize_with = "object")]
     measurement: Measurement,
 }
@@ -89,9 +89,9 @@ struct Statistics {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Validity {
-    pub(crate) min_replicas: i32,
-    pub(crate) max_replicas: i32,
+pub struct Validity {
+    pub min_replicas: i32,
+    pub max_replicas: i32,
     #[serde(deserialize_with = "finite_number")]
     max_relative_capacity_error: f64,
 }
@@ -107,32 +107,30 @@ struct Measurement {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct StoredProfile {
-    pub(crate) revision: i64,
-    pub(crate) content_hash: String,
-    pub(crate) profile: Profile,
-    pub(crate) bytes: usize,
+pub struct StoredProfile {
+    pub revision: i64,
+    pub content_hash: String,
+    pub profile: Profile,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProfileError {
+pub enum ProfileError {
     RevisionConflict,
     BadHashOrSize,
     Invalid,
     RetentionExhausted,
-    #[cfg(any(offload_one_shot, test))]
     Missing,
-    #[cfg(any(offload_one_shot, test))]
     Incompatible,
 }
 
 #[derive(Default)]
-pub(crate) struct ServiceProfileStore {
+pub struct ServiceProfileStore {
     entries: Mutex<HashMap<String, Arc<StoredProfile>>>,
 }
 
 impl ServiceProfileStore {
-    pub(crate) fn get(&self, id: &str) -> Option<Arc<StoredProfile>> {
+    pub fn get(&self, id: &str) -> Option<Arc<StoredProfile>> {
         self.entries
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -140,7 +138,7 @@ impl ServiceProfileStore {
             .cloned()
     }
 
-    pub(crate) fn replace(
+    pub fn replace(
         &self,
         id: &str,
         expected: i64,
@@ -191,8 +189,7 @@ impl ServiceProfileStore {
         Ok(replacement)
     }
 
-    #[cfg(any(offload_one_shot, test))]
-    pub(crate) fn compatible<'a>(
+    pub fn compatible<'a>(
         &self,
         id: &str,
         fingerprint: &str,
@@ -331,7 +328,7 @@ fn valid_digest(value: &str) -> bool {
         .is_some_and(|hex| lowercase_hex(hex, 64))
 }
 
-pub(crate) fn content_hash(body: &[u8]) -> String {
+pub fn content_hash(body: &[u8]) -> String {
     let mut hash = String::with_capacity(71);
     hash.push_str("sha256:");
     for value in digest(&SHA256, body).as_ref() {

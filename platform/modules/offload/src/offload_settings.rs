@@ -12,10 +12,10 @@ use serde_json::value::RawValue;
 use url::Url;
 
 use crate::java_json::{JsonObject, decimal_seconds_nanos, finite_number, object};
-use crate::java_text::java_is_blank;
 use crate::service_profiles::Purpose;
+use nanofaas_core_api::java_text::java_is_blank;
 
-pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_UNITS: usize = 256;
 const MAX_FUNCTIONS: usize = 128;
 const MAX_SOLVER_STATES: i64 = 10_000_000;
@@ -24,63 +24,63 @@ const DAY_NANOS: i128 = 86_400 * 1_000_000_000;
 const HOUR_NANOS: i128 = 3_600 * 1_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettingsError {
+pub enum SettingsError {
     Invalid,
     RevisionConflict,
 }
 
 #[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OneShotSettings {
-    pub(crate) schema_version: i32,
-    pub(crate) profile_id: String,
-    pub(crate) environment_fingerprint: String,
-    pub(crate) purpose: Purpose,
-    pub(crate) allow_synthetic: bool,
-    pub(crate) cloud_uri: String,
+pub struct OneShotSettings {
+    pub schema_version: i32,
+    pub profile_id: String,
+    pub environment_fingerprint: String,
+    pub purpose: Purpose,
+    pub allow_synthetic: bool,
+    pub cloud_uri: String,
     #[serde(rename = "memoryCapacityMiB")]
-    pub(crate) memory_capacity_mib: i64,
+    pub memory_capacity_mib: i64,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) flow_quantum: f64,
+    pub flow_quantum: f64,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) period: SignedDuration,
+    pub period: SignedDuration,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) lead_time: SignedDuration,
-    pub(crate) scheduled: bool,
+    pub lead_time: SignedDuration,
+    pub scheduled: bool,
     #[serde(deserialize_with = "instant", serialize_with = "serialize_text")]
-    pub(crate) anchor: Timestamp,
+    pub anchor: Timestamp,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) preparation_budget: SignedDuration,
+    pub preparation_budget: SignedDuration,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) max_operational_fraction: f64,
-    pub(crate) burst: i32,
+    pub max_operational_fraction: f64,
+    pub burst: i32,
     #[serde(deserialize_with = "functions")]
-    pub(crate) functions: BTreeMap<String, OneShotFunction>,
+    pub functions: BTreeMap<String, OneShotFunction>,
     #[serde(deserialize_with = "object")]
-    pub(crate) negotiation: EpochSettings,
-    pub(crate) max_solver_states: i64,
-    pub(crate) max_solver_bytes: i64,
-    pub(crate) session_id: Option<String>,
+    pub negotiation: EpochSettings,
+    pub max_solver_states: i64,
+    pub max_solver_bytes: i64,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OneShotFunction {
-    pub(crate) generation: i64,
-    pub(crate) image_digest: String,
-    pub(crate) input_hash: String,
+pub struct OneShotFunction {
+    pub generation: i64,
+    pub image_digest: String,
+    pub input_hash: String,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) utilization: f64,
+    pub utilization: f64,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) alpha: f64,
+    pub alpha: f64,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) delta: f64,
+    pub delta: f64,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) gamma: f64,
+    pub gamma: f64,
 }
 
 impl OneShotFunction {
-    pub(crate) fn matches_calibrated_input(
+    pub fn matches_calibrated_input(
         &self,
         input: &RawValue,
     ) -> Result<bool, crate::offload_workload_hash::WorkloadHashError> {
@@ -90,57 +90,57 @@ impl OneShotFunction {
 
 #[derive(Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct EpochSettings {
+pub struct EpochSettings {
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) auction_budget: SignedDuration,
+    pub auction_budget: SignedDuration,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) peer_timeout: SignedDuration,
+    pub peer_timeout: SignedDuration,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(crate) solver_budget: SignedDuration,
-    pub(crate) max_rounds: i32,
-    pub(crate) parallelism: i32,
-    pub(crate) queue_capacity: i32,
-    pub(crate) max_peers: i32,
+    pub solver_budget: SignedDuration,
+    pub max_rounds: i32,
+    pub parallelism: i32,
+    pub queue_capacity: i32,
+    pub max_peers: i32,
     #[serde(deserialize_with = "finite_number")]
-    pub(crate) max_auction_fraction: f64,
+    pub max_auction_fraction: f64,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
-pub(crate) struct Snapshot {
-    pub(crate) revision: i64,
-    pub(crate) settings: OneShotSettings,
+pub struct Snapshot {
+    pub revision: i64,
+    pub settings: OneShotSettings,
 }
 
-#[cfg(all(unix, feature = "forecasting", offload_profiles))]
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LegacyUtcWindow {
+pub struct LegacyUtcWindow {
     #[serde(deserialize_with = "instant")]
-    pub(crate) starts_at: Timestamp,
+    pub starts_at: Timestamp,
     #[serde(deserialize_with = "instant")]
-    pub(crate) ends_at: Timestamp,
+    pub ends_at: Timestamp,
 }
 
-#[cfg(all(unix, feature = "forecasting", offload_profiles))]
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LogicalWindow {
+pub struct LogicalWindow {
     #[serde(deserialize_with = "instant")]
-    pub(crate) starts_at: Timestamp,
+    pub starts_at: Timestamp,
     #[serde(deserialize_with = "instant")]
-    pub(crate) ends_at: Timestamp,
+    pub ends_at: Timestamp,
     #[serde(deserialize_with = "duration")]
-    pub(crate) activation_delay: SignedDuration,
+    pub activation_delay: SignedDuration,
 }
 
 #[derive(Default)]
-pub(crate) struct OneShotConfigurationStore {
+pub struct OneShotConfigurationStore {
     current: Mutex<Option<Arc<Snapshot>>>,
 }
 
 impl OneShotConfigurationStore {
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn with_revision(&self, revision: i64, run: impl FnOnce() -> bool) -> bool {
+    #[cfg(unix)]
+    pub fn with_revision(&self, revision: i64, run: impl FnOnce() -> bool) -> bool {
         let current = self
             .current
             .lock()
@@ -151,14 +151,14 @@ impl OneShotConfigurationStore {
             && run()
     }
 
-    pub(crate) fn snapshot(&self) -> Option<Arc<Snapshot>> {
+    pub fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.current
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
 
-    pub(crate) fn replace(
+    pub fn replace(
         &self,
         expected: i64,
         settings: OneShotSettings,
@@ -185,8 +185,8 @@ impl OneShotConfigurationStore {
 }
 
 impl OneShotSettings {
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn logical_labels(&self, epoch: i64) -> Option<(i128, i128)> {
+    #[cfg(unix)]
+    pub fn logical_labels(&self, epoch: i64) -> Option<(i128, i128)> {
         let period = self.period.as_nanos();
         let start = self
             .anchor
@@ -197,8 +197,8 @@ impl OneShotSettings {
         Some((start, end))
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn fits_operational_budget(&self) -> bool {
+    #[cfg(unix)]
+    pub fn fits_operational_budget(&self) -> bool {
         let auction = self.negotiation.auction_budget.as_nanos();
         let full = auction + self.preparation_budget.as_nanos();
         let before_activation = if self.schema_version == 2 {
@@ -210,7 +210,7 @@ impl OneShotSettings {
             && full as f64 <= self.period.as_nanos() as f64 * self.max_operational_fraction
     }
 
-    pub(crate) fn decode(body: &[u8]) -> Result<Self, SettingsError> {
+    pub fn decode(body: &[u8]) -> Result<Self, SettingsError> {
         if body.is_empty() || body.len() > MAX_BYTES {
             return Err(SettingsError::Invalid);
         }
@@ -340,7 +340,7 @@ fn duration<'de, D: Deserializer<'de>>(decoder: D) -> Result<SignedDuration, D::
         .map_err(|_| D::Error::custom("invalid duration"))
 }
 
-pub(crate) fn duration_nanos<'de, D: Deserializer<'de>>(decoder: D) -> Result<i128, D::Error> {
+pub fn duration_nanos<'de, D: Deserializer<'de>>(decoder: D) -> Result<i128, D::Error> {
     let raw = <&RawValue>::deserialize(decoder)?.get();
     let result = if raw.starts_with('"') {
         serde_json::from_str::<String>(raw)
@@ -354,7 +354,7 @@ pub(crate) fn duration_nanos<'de, D: Deserializer<'de>>(decoder: D) -> Result<i1
         .ok_or_else(|| D::Error::custom("invalid duration"))
 }
 
-pub(crate) fn instant<'de, D: Deserializer<'de>>(decoder: D) -> Result<Timestamp, D::Error> {
+pub fn instant<'de, D: Deserializer<'de>>(decoder: D) -> Result<Timestamp, D::Error> {
     let raw = <&RawValue>::deserialize(decoder)?.get();
     let result = if raw.starts_with('"') {
         serde_json::from_str::<String>(raw)
@@ -585,7 +585,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
+    #[cfg(unix)]
     #[test]
     fn observation_budgets_preserve_resources_and_round_count() {
         let baseline = OneShotSettings::decode(EXAMPLE.as_bytes()).unwrap();
@@ -613,7 +613,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
+    #[cfg(unix)]
     #[test]
     fn logical_lead_covers_the_auction_and_legacy_lead_covers_both_budgets() {
         let legacy = OneShotSettings::decode(EXAMPLE.as_bytes()).unwrap();

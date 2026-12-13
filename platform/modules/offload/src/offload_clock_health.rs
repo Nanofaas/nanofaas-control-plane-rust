@@ -9,21 +9,21 @@ use crate::offload_settings::{duration_nanos, instant};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClockSample {
+pub struct ClockSample {
     #[serde(deserialize_with = "duration_nanos")]
     offset: i128,
     #[serde(deserialize_with = "instant")]
     measured_at: Timestamp,
 }
 
-pub(crate) struct ClockHealth {
+pub struct ClockHealth {
     threshold_nanos: i128,
     max_age_nanos: i128,
     latest: Mutex<Option<ClockSample>>,
 }
 
 impl ClockHealth {
-    pub(crate) fn new(threshold: SignedDuration, max_age: SignedDuration) -> Option<Self> {
+    pub fn new(threshold: SignedDuration, max_age: SignedDuration) -> Option<Self> {
         let threshold_nanos = threshold.as_nanos();
         let max_age_nanos = max_age.as_nanos();
         (threshold_nanos >= 0 && max_age_nanos > 0).then(|| Self {
@@ -34,11 +34,7 @@ impl ClockHealth {
     }
 
     /// Validate against the same sample we replace, including concurrent writers.
-    pub(crate) fn record(
-        &self,
-        sample: ClockSample,
-        now: impl FnOnce() -> Timestamp,
-    ) -> Option<bool> {
+    pub fn record(&self, sample: ClockSample, now: impl FnOnce() -> Timestamp) -> Option<bool> {
         let mut latest = self
             .latest
             .lock()
@@ -53,11 +49,11 @@ impl ClockHealth {
         Some(self.sample_is_healthy(sample, now))
     }
 
-    pub(crate) fn healthy(&self, now: impl FnOnce() -> Timestamp) -> bool {
+    pub fn healthy(&self, now: impl FnOnce() -> Timestamp) -> bool {
         self.observed_healthy(now).is_some()
     }
 
-    pub(super) fn healthy_utc(&self) -> Option<Timestamp> {
+    pub fn healthy_utc(&self) -> Option<Timestamp> {
         self.observed_healthy(Timestamp::now)
     }
 

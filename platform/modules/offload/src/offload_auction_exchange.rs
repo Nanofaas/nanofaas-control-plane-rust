@@ -8,7 +8,8 @@ use tokio::{
 };
 
 use super::{ConfiguredEpoch, Phase, Progress};
-use crate::offload_round_inbox::{InboundPeer, Receipt};
+use crate::offload_inbound::InboundPeer;
+use crate::offload_round_inbox::Receipt;
 
 const PEER_POLL: Duration = Duration::from_millis(10);
 

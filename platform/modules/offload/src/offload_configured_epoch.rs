@@ -485,7 +485,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn offload_v2_auctions_keep_the_same_decisions_when_utc_labels_move() {
         use crate::offload_auction_state::RoundStatus;
-        use crate::offload_round_inbox::InboundPeer;
+        use crate::offload_inbound::InboundPeer;
         use tokio::sync::{mpsc, oneshot};
 
         async fn deliver(

@@ -12,15 +12,14 @@ use crate::offload_auction_state::{Assignment, RoundEnvelope};
 use crate::offload_round_inbox::{Receipt, RoundEpoch};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AckFailure {
+pub enum AckFailure {
     Timeout,
     PeerRefused,
     TransportError,
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[derive(Clone, Copy)]
-pub(crate) enum DiagnosticReason {
+pub enum DiagnosticReason {
     Confirmed,
     PartialReady,
     ReadyNotReceived,
@@ -29,9 +28,8 @@ pub(crate) enum DiagnosticReason {
     Failed(AckFailure),
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 impl DiagnosticReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Confirmed => "CONFIRMED",
             Self::PartialReady => "PARTIAL_READY",
@@ -45,25 +43,23 @@ impl DiagnosticReason {
     }
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) struct Observation {
-    pub(crate) confirmed_quantity: i64,
-    pub(crate) ready_received: bool,
-    pub(crate) ack_sent: bool,
-    pub(crate) ack_received: bool,
-    pub(crate) ack_response_received: bool,
-    pub(crate) reason: DiagnosticReason,
+pub struct Observation {
+    pub confirmed_quantity: i64,
+    pub ready_received: bool,
+    pub ack_sent: bool,
+    pub ack_received: bool,
+    pub ack_response_received: bool,
+    pub reason: DiagnosticReason,
 }
 
 struct Grant {
     original: Assignment,
     ready: Option<i64>,
     committed: bool,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     ack_failure: Option<AckFailure>,
 }
 
-pub(crate) struct Readiness {
+pub struct Readiness {
     local: RoundEnvelope,
     epoch: RoundEpoch,
     peers: Arc<BTreeMap<String, String>>,
@@ -73,7 +69,7 @@ pub(crate) struct Readiness {
 }
 
 impl Readiness {
-    pub(crate) fn new(
+    pub fn new(
         local: RoundEnvelope,
         epoch: RoundEpoch,
         peers: Arc<BTreeMap<String, String>>,
@@ -92,7 +88,6 @@ impl Readiness {
                             original,
                             ready: None,
                             committed: false,
-                            #[cfg(all(feature = "forecasting", offload_profiles))]
                             ack_failure: None,
                         },
                     )
@@ -104,20 +99,20 @@ impl Readiness {
     }
 
     #[cfg(unix)]
-    pub(crate) fn peers(&self) -> &Arc<BTreeMap<String, String>> {
+    pub fn peers(&self) -> &Arc<BTreeMap<String, String>> {
         &self.peers
     }
 
-    pub(crate) fn context(&self) -> (&RoundEnvelope, f64) {
+    pub fn context(&self) -> (&RoundEnvelope, f64) {
         (&self.local, self.epoch.quantum)
     }
 
     #[cfg(unix)]
-    pub(crate) fn is_logical(&self) -> bool {
+    pub fn is_logical(&self) -> bool {
         self.epoch.session.is_some()
     }
 
-    pub(crate) fn inbound_grants(&self) -> impl Iterator<Item = &Assignment> {
+    pub fn inbound_grants(&self) -> impl Iterator<Item = &Assignment> {
         self.grants
             .values()
             .filter(|grant| grant.original.seller == self.local.sender)
@@ -126,7 +121,7 @@ impl Readiness {
 
     /// The caller installs seller capacity before providing these observations.
     /// Check every grant before publishing any of them.
-    pub(crate) fn install_local(&mut self, quantities: &BTreeMap<String, i64>) -> bool {
+    pub fn install_local(&mut self, quantities: &BTreeMap<String, i64>) -> bool {
         if self.closed
             || !quantities.iter().all(|(id, quantity)| {
                 self.grants.get(id).is_some_and(|grant| {
@@ -148,7 +143,7 @@ impl Readiness {
         true
     }
 
-    pub(crate) fn request(&self, peer: &str, phase: Phase) -> Result<Option<Vec<u8>>, CodecError> {
+    pub fn request(&self, peer: &str, phase: Phase) -> Result<Option<Vec<u8>>, CodecError> {
         if self.closed || !self.peers.contains_key(peer) {
             return Ok(None);
         }
@@ -227,7 +222,7 @@ impl Readiness {
         .then_some(batch)
     }
 
-    pub(crate) fn receive(
+    pub fn receive(
         &mut self,
         peer: &str,
         bytes: &[u8],
@@ -293,7 +288,7 @@ impl Readiness {
 
     /// A buyer may use a grant only after its matching READY_ACK succeeds.
     /// The transport supplies the exact sent batch and its correlated reply.
-    pub(crate) fn acknowledge(
+    pub fn acknowledge(
         &mut self,
         seller: &str,
         sent: &[u8],
@@ -339,12 +334,12 @@ impl Readiness {
         true
     }
 
-    pub(crate) fn received_ready(&self, peer: &str) -> bool {
+    pub fn received_ready(&self, peer: &str) -> bool {
         self.ready_closures.contains(peer)
     }
 
     #[cfg(unix)]
-    pub(crate) fn has_unconfirmed_outbound(&self) -> bool {
+    pub fn has_unconfirmed_outbound(&self) -> bool {
         self.grants.values().any(|grant| {
             grant.original.buyer == self.local.sender
                 && grant.original.quantity > 0
@@ -352,7 +347,7 @@ impl Readiness {
         })
     }
 
-    pub(crate) fn committed(&self) -> impl Iterator<Item = Assignment> + '_ {
+    pub fn committed(&self) -> impl Iterator<Item = Assignment> + '_ {
         self.grants
             .values()
             .filter(|grant| grant.committed)
@@ -365,8 +360,7 @@ impl Readiness {
 
     /// Record the failure only for grants in the exact sent batch.
     /// The send window may have ended by the time the result arrives.
-    #[cfg(all(feature = "forecasting", offload_profiles))]
-    pub(crate) fn record_ack_failure(&mut self, peer: &str, sent: &[u8], failure: AckFailure) {
+    pub fn record_ack_failure(&mut self, peer: &str, sent: &[u8], failure: AckFailure) {
         let Some(batch) = self.decode_epoch(sent) else {
             return;
         };
@@ -384,13 +378,11 @@ impl Readiness {
         }
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
-    pub(crate) fn diagnostic_session(&self) -> Option<&str> {
+    pub fn diagnostic_session(&self) -> Option<&str> {
         self.epoch.session.as_deref()
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
-    pub(crate) fn observations(&self) -> impl Iterator<Item = (&Assignment, Observation)> {
+    pub fn observations(&self) -> impl Iterator<Item = (&Assignment, Observation)> {
         self.grants.values().map(|grant| {
             let assignment = &grant.original;
             let buyer = assignment.buyer == self.local.sender;
@@ -418,7 +410,7 @@ impl Readiness {
         })
     }
 
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.closed = true;
     }
 }
@@ -520,7 +512,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     #[test]
     fn offload_ack_failure_applies_only_to_the_assignments_actually_sent() {
         let mut buyer = buyer();

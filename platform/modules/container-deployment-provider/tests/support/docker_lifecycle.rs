@@ -2322,7 +2322,8 @@ async fn offload_ack_loss_and_recovery_are_published_by_the_activation_route() {
     use crate::offload_auction_state::AuctionEpoch;
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
-    use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+    use crate::offload_inbound::InboundPeer;
+    use crate::offload_round_inbox::{EpochTopic, Receipt};
     use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
     use crate::{AppState, Config};
     use axum::{
@@ -4310,7 +4311,8 @@ async fn offload_v1_shutdown_closes_the_old_auction_inbox_and_allows_a_successor
     use crate::config::ForecastProvider;
     use crate::offload_auction_codec::Batch;
     use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
-    use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+    use crate::offload_inbound::InboundPeer;
+    use crate::offload_round_inbox::{EpochTopic, Receipt};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -6345,8 +6347,9 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
+    use crate::offload_inbound::InboundPeer;
     use crate::offload_p2p_ingress::{AuctionIngress, READY_TOPIC, TOPIC};
-    use crate::offload_round_inbox::{InboundPeer, Receipt};
+    use crate::offload_round_inbox::Receipt;
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
     use crate::offload_solver::SolveStatus;

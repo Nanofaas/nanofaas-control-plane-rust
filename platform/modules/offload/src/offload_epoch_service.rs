@@ -17,17 +17,28 @@ use super::{LogicalEpochs, RoutePublication, RouteView};
 use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
-use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+use crate::offload_inbound::InboundPeer;
+use crate::offload_round_inbox::{EpochTopic, Receipt};
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_configuration_http.rs"]
 mod configuration_http;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "offload_clock_health.rs"]
-mod clock_health;
+mod clock_health_direct;
 #[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use clock_health::ClockHealth;
+pub(crate) use self::clock_health::ClockHealth;
+#[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use crate::offload_module::offload_clock_health as clock_health;
+#[cfg(all(
+    feature = "forecasting",
+    offload_profiles,
+    not(all(composed_modules, feature = "offload"))
+))]
+use clock_health_direct as clock_health;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_initiation.rs"]
@@ -41,8 +52,12 @@ use scheduled_service::Scheduled;
 #[cfg(all(feature = "forecasting", offload_profiles))]
 pub(crate) use scheduled_service::{ScheduleInbox, ScheduleTransport};
 #[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "offload_initiation_codec.rs"]
 mod initiation_codec;
+#[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use crate::offload_module::offload_initiation_codec as initiation_codec;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_legacy_schedule.rs"]
@@ -53,10 +68,20 @@ use legacy_schedule::LegacySchedule;
 pub(crate) use legacy_schedule::tests::legacy_timing_test_service;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "offload_epoch_events.rs"]
-mod epoch_events;
+mod epoch_events_direct;
 #[cfg(all(feature = "forecasting", offload_profiles))]
-use epoch_events::{EventLog, Sample};
+use self::epoch_events::{EventLog, Sample};
+#[cfg(all(feature = "forecasting", offload_profiles))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use crate::offload_module::offload_epoch_events as epoch_events;
+#[cfg(all(
+    feature = "forecasting",
+    offload_profiles,
+    not(all(composed_modules, feature = "offload"))
+))]
+use epoch_events_direct as epoch_events;
 
 #[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_prepare_service.rs"]

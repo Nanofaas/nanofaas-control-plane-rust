@@ -6,7 +6,7 @@ use serde::de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
-pub(crate) struct JsonObject<T>(pub(crate) T);
+pub struct JsonObject<T>(pub T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
     fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
@@ -15,7 +15,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
 }
 
 /// Require named fields even when a derived Serde struct also accepts arrays.
-pub(crate) fn object<'de, D, T>(decoder: D) -> Result<T, D::Error>
+pub fn object<'de, D, T>(decoder: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -35,7 +35,7 @@ where
     decoder.deserialize_map(Object(std::marker::PhantomData))
 }
 
-pub(crate) fn finite_number<'de, D: Deserializer<'de>>(decoder: D) -> Result<f64, D::Error> {
+pub fn finite_number<'de, D: Deserializer<'de>>(decoder: D) -> Result<f64, D::Error> {
     let raw = <&RawValue>::deserialize(decoder)?.get();
     if !bounded_digits(raw) {
         return Err(D::Error::custom("number exceeds 64 digits"));
@@ -52,8 +52,7 @@ fn bounded_digits(raw: &str) -> bool {
 
 /// Convert an already validated JSON decimal number in seconds to nanos.
 /// Keep all decimal digits until truncating subnanosecond precision.
-#[cfg(any(offload_one_shot, test))]
-pub(crate) fn decimal_seconds_nanos(raw: &str) -> Option<i128> {
+pub fn decimal_seconds_nanos(raw: &str) -> Option<i128> {
     if !bounded_digits(raw) {
         return None;
     }

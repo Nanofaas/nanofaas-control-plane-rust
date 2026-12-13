@@ -6,7 +6,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     offload_auction_codec::MAX_BYTES,
-    offload_round_inbox::{EpochTopic, InboundPeer, Receipt},
+    offload_inbound::InboundPeer,
+    offload_round_inbox::{EpochTopic, Receipt},
     p2p_api::{ApplicationRoute, ReplyFuture},
     p2p_membership_sync::Member,
 };

@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use aws_lc_rs::digest::{Context, SHA256};
 
-use crate::java_text::java_is_blank;
+use super::offload_auction_memory::MemoryError;
 use crate::offload_auction_memory::{
-    MemoryDemand, MemoryError, local_fallback_replicas, remaining_memory, reserve_replicas,
+    MemoryDemand, local_fallback_replicas, remaining_memory, reserve_replicas,
 };
 use crate::offload_bids::{
     Bid, BidError, BidOptions, BidProposal, Demand, MAX_EXACT_UNITS, MAX_MESSAGES, Offer,
@@ -17,71 +17,72 @@ use crate::offload_bids::{
 use crate::offload_solver::{
     LocalProblem, LocalReplicaSolver, LocalSolution, Model, SolveLimits, SolveStatus,
 };
+use nanofaas_core_api::java_text::java_is_blank;
 
-pub(crate) struct AuctionEpoch {
-    pub(crate) node: String,
-    pub(crate) incarnation: String,
-    pub(crate) epoch: i64,
-    pub(crate) start: i128,
-    pub(crate) end: i128,
-    pub(crate) revision: i64,
+pub struct AuctionEpoch {
+    pub node: String,
+    pub incarnation: String,
+    pub epoch: i64,
+    pub start: i128,
+    pub end: i128,
+    pub revision: i64,
 }
 
-pub(crate) struct FinalAllocation<'a> {
-    pub(crate) function: &'a str,
-    pub(crate) identity: &'a FunctionVersion,
-    pub(crate) desired_replicas: i32,
-    pub(crate) local_units: f64,
-    pub(crate) memory_mib: i64,
-    pub(crate) solver_demand: f64,
-    pub(crate) utilization: f64,
+pub struct FinalAllocation<'a> {
+    pub function: &'a str,
+    pub identity: &'a FunctionVersion,
+    pub desired_replicas: i32,
+    pub local_units: f64,
+    pub memory_mib: i64,
+    pub solver_demand: f64,
+    pub utilization: f64,
 }
 
-pub(crate) struct FunctionVersion {
-    pub(crate) version: String,
-    pub(crate) generation: i64,
+pub struct FunctionVersion {
+    pub version: String,
+    pub generation: i64,
 }
 
 #[derive(Clone)]
-pub(crate) struct RoundEnvelope {
-    pub(crate) sender: String,
-    pub(crate) incarnation: String,
-    pub(crate) target: String,
-    pub(crate) round: i32,
-    pub(crate) message: String,
-    pub(crate) epoch: i64,
-    pub(crate) start: i128,
-    pub(crate) end: i128,
-    pub(crate) revision: i64,
+pub struct RoundEnvelope {
+    pub sender: String,
+    pub incarnation: String,
+    pub target: String,
+    pub round: i32,
+    pub message: String,
+    pub epoch: i64,
+    pub start: i128,
+    pub end: i128,
+    pub revision: i64,
 }
 
-pub(crate) struct ReceivedBid {
-    pub(crate) envelope: RoundEnvelope,
-    pub(crate) bid: Bid,
+pub struct ReceivedBid {
+    pub envelope: RoundEnvelope,
+    pub bid: Bid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Assignment {
-    pub(crate) id: String,
+pub struct Assignment {
+    pub id: String,
     #[serde(rename = "buyerId")]
-    pub(crate) buyer: String,
-    pub(crate) buyer_incarnation: String,
+    pub buyer: String,
+    pub buyer_incarnation: String,
     #[serde(rename = "sellerId")]
-    pub(crate) seller: String,
-    pub(crate) seller_incarnation: String,
-    pub(crate) function: String,
-    pub(crate) version: String,
-    pub(crate) seller_generation: i64,
-    pub(crate) buyer_generation: i64,
-    pub(crate) epoch: i64,
-    pub(crate) quantity: i64,
+    pub seller: String,
+    pub seller_incarnation: String,
+    pub function: String,
+    pub version: String,
+    pub seller_generation: i64,
+    pub buyer_generation: i64,
+    pub epoch: i64,
+    pub quantity: i64,
     #[serde(rename = "readyConfirmed")]
-    pub(crate) ready: bool,
+    pub ready: bool,
 }
 
 impl Assignment {
-    pub(crate) fn confirmed(&self, quantity: i64) -> Option<Self> {
+    pub fn confirmed(&self, quantity: i64) -> Option<Self> {
         (0..=self.quantity).contains(&quantity).then(|| Self {
             quantity,
             ready: true,
@@ -91,7 +92,7 @@ impl Assignment {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RoundStatus {
+pub enum RoundStatus {
     Negotiating,
     Closed,
     Finalized,
@@ -100,19 +101,19 @@ pub(crate) enum RoundStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AuctionError {
+pub enum AuctionError {
     InvalidInitialPlan,
     Memory(MemoryError),
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SellerPrices {
+pub struct SellerPrices {
     eta: f64,
     zeta: f64,
 }
 
 impl SellerPrices {
-    pub(crate) fn new(eta: f64, zeta: f64) -> Option<Self> {
+    pub fn new(eta: f64, zeta: f64) -> Option<Self> {
         (eta.is_finite() && eta >= 0.0 && (0.0..=1.0).contains(&zeta)).then_some(Self { eta, zeta })
     }
 }
@@ -123,7 +124,7 @@ struct FunctionState {
     price: f64,
 }
 
-pub(crate) struct AuctionState {
+pub struct AuctionState {
     epoch: AuctionEpoch,
     peers: Arc<BTreeMap<String, String>>,
     problem: LocalProblem,
@@ -139,7 +140,7 @@ pub(crate) struct AuctionState {
 }
 
 impl AuctionState {
-    pub(crate) fn open(
+    pub fn open(
         epoch: AuctionEpoch,
         peers: Arc<BTreeMap<String, String>>,
         mut problem: LocalProblem,
@@ -160,7 +161,7 @@ impl AuctionState {
         Self::open_with_counts(epoch, peers, problem, identities, initial.replicas(), false)
     }
 
-    pub(crate) fn open_local_fallback(
+    pub fn open_local_fallback(
         epoch: AuctionEpoch,
         peers: Arc<BTreeMap<String, String>>,
         mut problem: LocalProblem,
@@ -234,34 +235,34 @@ impl AuctionState {
         })
     }
 
-    pub(crate) fn local_fallback(&self) -> bool {
+    pub fn local_fallback(&self) -> bool {
         self.local_fallback
     }
 
-    pub(crate) fn peers(&self) -> &Arc<BTreeMap<String, String>> {
+    pub fn peers(&self) -> &Arc<BTreeMap<String, String>> {
         &self.peers
     }
 
-    pub(crate) fn round(&self) -> i32 {
+    pub fn round(&self) -> i32 {
         self.round
     }
 
-    pub(crate) fn round_changed(&self) -> bool {
+    pub fn round_changed(&self) -> bool {
         self.round_changed
     }
 
-    pub(crate) fn status(&self) -> RoundStatus {
+    pub fn status(&self) -> RoundStatus {
         self.status
     }
-    pub(crate) fn take_assignments(&mut self) -> Vec<Assignment> {
+    pub fn take_assignments(&mut self) -> Vec<Assignment> {
         std::mem::take(&mut self.assignments)
     }
 
-    pub(crate) fn assignments(&self) -> &[Assignment] {
+    pub fn assignments(&self) -> &[Assignment] {
         &self.assignments
     }
 
-    pub(crate) fn desired_replicas(&self) -> impl Iterator<Item = (&str, i32)> {
+    pub fn desired_replicas(&self) -> impl Iterator<Item = (&str, i32)> {
         self.problem
             .functions
             .iter()
@@ -269,7 +270,7 @@ impl AuctionState {
             .map(|(row, state)| (row.id.as_str(), state.replicas))
     }
 
-    pub(crate) fn final_allocations(&self) -> impl Iterator<Item = FinalAllocation<'_>> {
+    pub fn final_allocations(&self) -> impl Iterator<Item = FinalAllocation<'_>> {
         self.problem
             .functions
             .iter()
@@ -285,7 +286,7 @@ impl AuctionState {
             })
     }
 
-    pub(crate) fn local_offers(&self) -> Vec<Offer> {
+    pub fn local_offers(&self) -> Vec<Offer> {
         if self.local_fallback {
             return Vec::new();
         }
@@ -323,7 +324,7 @@ impl AuctionState {
             .collect()
     }
 
-    pub(crate) fn envelope(&self, target: &str, message: &str) -> RoundEnvelope {
+    pub fn envelope(&self, target: &str, message: &str) -> RoundEnvelope {
         RoundEnvelope {
             sender: self.epoch.node.clone(),
             incarnation: self.epoch.incarnation.clone(),
@@ -362,7 +363,7 @@ impl AuctionState {
             .insert((envelope.sender.clone(), envelope.message.clone()))
     }
 
-    pub(crate) fn receive_offer(&mut self, envelope: RoundEnvelope, offer: Offer) -> bool {
+    pub fn receive_offer(&mut self, envelope: RoundEnvelope, offer: Offer) -> bool {
         if self.status != RoundStatus::Negotiating
             || !self.accepts(&envelope)
             || !offer.is_valid()
@@ -380,7 +381,7 @@ impl AuctionState {
         true
     }
 
-    pub(crate) fn bids_for(
+    pub fn bids_for(
         &self,
         function: &str,
         options: BidOptions,
@@ -406,7 +407,7 @@ impl AuctionState {
         )
     }
 
-    pub(crate) fn receive_bid(&mut self, message: ReceivedBid) -> bool {
+    pub fn receive_bid(&mut self, message: ReceivedBid) -> bool {
         let envelope = &message.envelope;
         if self.status != RoundStatus::Negotiating
             || self.bids.len() == MAX_MESSAGES
@@ -450,7 +451,7 @@ impl AuctionState {
             .then_some(index)
     }
 
-    pub(crate) fn receive_grant(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
+    pub fn receive_grant(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
         let Some(index) = self.addressed_assignment(&envelope, &grant) else {
             return false;
         };
@@ -472,7 +473,7 @@ impl AuctionState {
         true
     }
 
-    pub(crate) fn receive_ready(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
+    pub fn receive_ready(&mut self, envelope: RoundEnvelope, grant: Assignment) -> bool {
         if self.addressed_assignment(&envelope, &grant).is_none() || !grant.ready {
             return false;
         }
@@ -492,13 +493,13 @@ impl AuctionState {
         true
     }
 
-    pub(crate) fn confirmed_assignments(&self) -> impl Iterator<Item = &Assignment> {
+    pub fn confirmed_assignments(&self) -> impl Iterator<Item = &Assignment> {
         self.assignments
             .iter()
             .filter(|assignment| assignment.ready)
     }
 
-    pub(crate) fn next_round(&mut self) -> bool {
+    pub fn next_round(&mut self) -> bool {
         if self.status == RoundStatus::Negotiating {
             return false;
         }
@@ -514,7 +515,7 @@ impl AuctionState {
         true
     }
 
-    pub(crate) fn close_round<C: Fn() -> i64>(
+    pub fn close_round<C: Fn() -> i64>(
         &mut self,
         solver: &LocalReplicaSolver<C>,
         limits: &SolveLimits,
@@ -627,7 +628,7 @@ impl AuctionState {
         Ok(grants)
     }
 
-    pub(crate) fn confirm_ready(&mut self, id: &str, quantity: i64) -> Option<Assignment> {
+    pub fn confirm_ready(&mut self, id: &str, quantity: i64) -> Option<Assignment> {
         let assignment = self
             .assignments
             .iter_mut()
@@ -637,7 +638,7 @@ impl AuctionState {
         Some(ready)
     }
 
-    pub(crate) fn finalize<C: Fn() -> i64>(
+    pub fn finalize<C: Fn() -> i64>(
         &mut self,
         solver: &LocalReplicaSolver<C>,
         limits: &SolveLimits,

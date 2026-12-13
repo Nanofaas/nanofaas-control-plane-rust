@@ -12,8 +12,9 @@ use crate::AppState;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::epoch_tick;
+use crate::offload_inbound::InboundPeer;
 use crate::offload_readiness::{AckFailure, Readiness};
-use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+use crate::offload_round_inbox::{EpochTopic, Receipt};
 
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 

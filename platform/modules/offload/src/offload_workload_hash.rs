@@ -5,13 +5,13 @@ use serde_json::value::RawValue;
 use std::{collections::BTreeMap, fmt::Write as _};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum WorkloadHashError {
+pub enum WorkloadHashError {
     Json,
     UnsupportedShape,
     NonFinite,
 }
 
-pub(crate) fn workload_hash(input: &RawValue) -> Result<String, WorkloadHashError> {
+pub fn workload_hash(input: &RawValue) -> Result<String, WorkloadHashError> {
     // All current recipes calibrate flat objects. Borrow the original leaf
     // lexemes, avoiding a second JSON tree or a synthetic number-map marker.
     let fields: BTreeMap<String, &RawValue> =

@@ -8,7 +8,7 @@ pub(crate) struct MemoryDemand<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MemoryError {
+pub enum MemoryError {
     InvalidMemory,
     Overcommitted,
     ReplicaLimit,
