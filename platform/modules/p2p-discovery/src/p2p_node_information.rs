@@ -24,14 +24,14 @@ use nanofaas_protocol::ExecutionMode;
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 pub(crate) const CATEGORY_BYTES: usize = 300 * 1024;
-pub(crate) const MAX_ENTRIES: usize = 5000;
+pub const MAX_ENTRIES: usize = 5000;
 const MAX_NESTING_DEPTH: usize = 16;
 const MAX_STRING_UNITS: usize = 16_384;
 const MAX_NAME_UNITS: usize = 50_000;
 const MAX_NUMBER_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CodecError {
+pub enum CodecError {
     PayloadLimit,
     ReadConstraint,
     InvalidJson,
@@ -53,7 +53,7 @@ pub(crate) struct NodeInformation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum CategoryStatus {
+pub enum CategoryStatus {
     Available,
     Partial,
     Disabled,
@@ -62,28 +62,28 @@ pub(crate) enum CategoryStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))]
-pub(crate) struct Category<T> {
-    pub(crate) status: CategoryStatus,
+pub struct Category<T> {
+    pub status: CategoryStatus,
     #[serde(
         default,
         deserialize_with = "optional_instant",
         serialize_with = "serialize_optional_instant"
     )]
-    pub(crate) collected_at: Option<Timestamp>,
+    pub collected_at: Option<Timestamp>,
     #[serde(default)]
-    pub(crate) source: Option<String>,
+    pub source: Option<String>,
     #[serde(default)]
-    pub(crate) scope: Option<String>,
+    pub scope: Option<String>,
     #[serde(default)]
-    pub(crate) reason_code: Option<String>,
+    pub reason_code: Option<String>,
     #[serde(default)]
-    pub(crate) data: Option<T>,
+    pub data: Option<T>,
     #[serde(default, deserialize_with = "zero_on_null_i64")]
-    pub(crate) age_millis: i64,
+    pub age_millis: i64,
 }
 
 impl<T> Category<T> {
-    pub(crate) fn disabled() -> Self {
+    pub fn disabled() -> Self {
         Self {
             status: CategoryStatus::Disabled,
             collected_at: None,
@@ -95,7 +95,7 @@ impl<T> Category<T> {
         }
     }
 
-    pub(crate) fn unavailable(reason: &str) -> Self {
+    pub fn unavailable(reason: &str) -> Self {
         Self {
             status: CategoryStatus::Unavailable,
             collected_at: None,
@@ -143,21 +143,24 @@ impl<T: Clone> Category<T> {
     }
 }
 
-impl<T: CategoryData> Category<T> {
-    fn entry_count(&self) -> usize {
+impl<T> Category<T> {
+    fn entry_count(&self) -> usize
+    where
+        T: CategoryData,
+    {
         self.data.as_ref().map_or(0, CategoryData::entry_count)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FunctionInfo {
-    pub(crate) name: String,
-    pub(crate) execution_mode: ExecutionMode,
+pub struct FunctionInfo {
+    pub name: String,
+    pub execution_mode: ExecutionMode,
     #[serde(default)]
-    pub(crate) image: Option<String>,
+    pub image: Option<String>,
     #[serde(default)]
-    pub(crate) backend: Option<String>,
+    pub backend: Option<String>,
 }
 
 impl FunctionInfo {
@@ -168,20 +171,20 @@ impl FunctionInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImageInventory {
-    pub(crate) backend: String,
-    pub(crate) scope: String,
+pub struct ImageInventory {
+    pub backend: String,
+    pub scope: String,
     #[serde(deserialize_with = "instant", serialize_with = "serialize_instant")]
-    pub(crate) collected_at: Timestamp,
-    pub(crate) status: ImageStatus,
+    pub collected_at: Timestamp,
+    pub status: ImageStatus,
     #[serde(default)]
-    pub(crate) reason_code: Option<String>,
-    pub(crate) entries: Vec<Entry>,
+    pub reason_code: Option<String>,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ImageStatus {
+pub enum ImageStatus {
     Available,
     Partial,
     Unavailable,
@@ -196,14 +199,14 @@ impl ImageInventory {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Entry {
+pub struct Entry {
     #[serde(default)]
-    pub(crate) node_id: Option<String>,
-    pub(crate) references: Vec<String>,
+    pub node_id: Option<String>,
+    pub references: Vec<String>,
     #[serde(default)]
-    pub(crate) digest: Option<String>,
+    pub digest: Option<String>,
     #[serde(default)]
-    pub(crate) image_id: Option<String>,
+    pub image_id: Option<String>,
 }
 
 impl Entry {
@@ -216,20 +219,20 @@ impl Entry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ResourceInfo {
+pub struct ResourceInfo {
     #[serde(default)]
-    pub(crate) environment_cpu_ratio: Option<f64>,
+    pub environment_cpu_ratio: Option<f64>,
     #[serde(default)]
-    pub(crate) environment_memory_used_bytes: Option<i64>,
+    pub environment_memory_used_bytes: Option<i64>,
     #[serde(default)]
-    pub(crate) environment_memory_total_bytes: Option<i64>,
+    pub environment_memory_total_bytes: Option<i64>,
     #[serde(default)]
-    pub(crate) process_cpu_ratio: Option<f64>,
+    pub process_cpu_ratio: Option<f64>,
     #[serde(default)]
-    pub(crate) jvm_heap_used_bytes: Option<i64>,
+    pub jvm_heap_used_bytes: Option<i64>,
     #[serde(default)]
-    pub(crate) jvm_heap_max_bytes: Option<i64>,
-    pub(crate) functions: Vec<FunctionLoad>,
+    pub jvm_heap_max_bytes: Option<i64>,
+    pub functions: Vec<FunctionLoad>,
 }
 
 impl ResourceInfo {
@@ -253,16 +256,16 @@ impl ResourceInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FunctionLoad {
-    pub(crate) name: String,
+pub struct FunctionLoad {
+    pub name: String,
     #[serde(default, deserialize_with = "zero_on_null_i32")]
-    pub(crate) queue_depth: i32,
+    pub queue_depth: i32,
     #[serde(default, deserialize_with = "zero_on_null_i32")]
-    pub(crate) in_flight: i32,
+    pub in_flight: i32,
     #[serde(default, deserialize_with = "zero_on_null_i32")]
-    pub(crate) effective_concurrency: i32,
+    pub effective_concurrency: i32,
     #[serde(default, deserialize_with = "zero_on_null_i32")]
-    pub(crate) dispatchable_backlog: i32,
+    pub dispatchable_backlog: i32,
 }
 
 impl FunctionLoad {

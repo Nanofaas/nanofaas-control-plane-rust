@@ -46,7 +46,6 @@ impl ApplicationReply {
     async fn resolve(self) -> Option<Vec<u8>> {
         match self {
             Self::Immediate { member, response } => response(&member),
-            #[cfg(any(offload_one_shot, all(test, unix)))]
             Self::Deferred {
                 reply,
                 timeout: budget,
@@ -57,7 +56,7 @@ impl ApplicationReply {
     }
 }
 
-pub(crate) struct ApplicationResponder {
+pub struct ApplicationResponder {
     routes: Vec<ApplicationRoute>,
     permits: Arc<Semaphore>,
     #[cfg(feature = "p2p-discovery")]
@@ -65,7 +64,7 @@ pub(crate) struct ApplicationResponder {
 }
 
 impl ApplicationResponder {
-    pub(crate) fn new(routes: Vec<ApplicationRoute>) -> Self {
+    pub fn new(routes: Vec<ApplicationRoute>) -> Self {
         Self {
             routes,
             permits: Arc::new(Semaphore::new(APPLICATION_REPLY_LIMIT)),
@@ -75,7 +74,7 @@ impl ApplicationResponder {
     }
 
     #[cfg(feature = "p2p-discovery")]
-    pub(crate) fn with_subscriptions(
+    pub fn with_subscriptions(
         mut self,
         subscriptions: Arc<crate::p2p_messaging::Subscriptions>,
     ) -> Self {
@@ -107,10 +106,23 @@ impl ApplicationResponder {
 /// owner, so this value has no separate lifecycle authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ParticipationState {
+pub enum ParticipationState {
     Active,
     Isolated,
     Left,
+}
+
+impl ParticipationState {
+    /// Accepts the Java request body containing only the uppercase `state` field.
+    pub fn from_payload(payload: serde_json::Value) -> Option<Self> {
+        let serde_json::Value::Object(mut fields) = payload else {
+            return None;
+        };
+        if fields.len() != 1 {
+            return None;
+        }
+        serde_json::from_value(fields.remove("state")?).ok()
+    }
 }
 
 struct ParticipationCommand {
@@ -127,7 +139,7 @@ enum ParticipationRequest {
 /// membership runtime hands it to the admin owner so transitions and reads
 /// share the owner's serialization order.
 #[derive(Clone)]
-pub(crate) struct ParticipationHandle {
+pub struct ParticipationHandle {
     requests: mpsc::Sender<ParticipationRequest>,
 }
 
@@ -161,15 +173,13 @@ fn owner_closed() -> io::Error {
 /// Immutable application incarnation published by the membership owner. The
 /// runtime keeps the receiver; the owner is the only writer, so the endpoint
 /// wire responder and offload readers share one lifecycle source.
-pub(crate) struct ApplicationEndpointPublication {
+pub struct ApplicationEndpointPublication {
     endpoint: ApplicationEndpoint,
     state: watch::Sender<Option<Arc<Endpoint>>>,
 }
 
 impl ApplicationEndpointPublication {
-    pub(crate) fn new(
-        endpoint: ApplicationEndpoint,
-    ) -> (Self, watch::Receiver<Option<Arc<Endpoint>>>) {
+    pub fn new(endpoint: ApplicationEndpoint) -> (Self, watch::Receiver<Option<Arc<Endpoint>>>) {
         let (state, receiver) = watch::channel(None);
         (Self { endpoint, state }, receiver)
     }
@@ -183,7 +193,7 @@ impl ApplicationEndpointPublication {
     }
 }
 
-pub(crate) struct MembershipService {
+pub struct MembershipService {
     address: SocketAddr,
     members: watch::Receiver<Arc<[Arc<Member>]>>,
     participation_states: watch::Receiver<ParticipationState>,
@@ -225,7 +235,7 @@ impl MembershipService {
         .await
     }
 
-    pub(crate) async fn start_with_host_and_publication(
+    pub async fn start_with_host_and_publication(
         bind: SocketAddr,
         mut local: Member,
         seeds: Vec<String>,
@@ -308,21 +318,21 @@ impl MembershipService {
         self.address
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
+    pub fn subscribe(&self) -> watch::Receiver<Arc<[Arc<Member>]>> {
         self.members.clone()
     }
 
     /// Latest lifecycle state published by the membership owner after a
     /// transition. The admin owner serializes the commands that produce it.
-    pub(crate) fn participation(&self) -> watch::Receiver<ParticipationState> {
+    pub fn participation(&self) -> watch::Receiver<ParticipationState> {
         self.participation_states.clone()
     }
 
-    pub(crate) fn participation_handle(&self) -> ParticipationHandle {
+    pub fn participation_handle(&self) -> ParticipationHandle {
         self.participation.clone()
     }
 
-    pub(crate) fn application_client(&self) -> ApplicationClient {
+    pub fn application_client(&self) -> ApplicationClient {
         self.client.clone()
     }
 
@@ -333,7 +343,7 @@ impl MembershipService {
         self.participation.set(state).await
     }
 
-    pub(crate) async fn close(mut self) -> io::Result<()> {
+    pub async fn close(mut self) -> io::Result<()> {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -1259,6 +1269,31 @@ mod tests {
     use tokio::{net::TcpStream, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn participation_payload_requires_one_uppercase_state_field() {
+        use serde_json::json;
+
+        for (wire, expected) in [
+            ("ACTIVE", ParticipationState::Active),
+            ("ISOLATED", ParticipationState::Isolated),
+            ("LEFT", ParticipationState::Left),
+        ] {
+            assert_eq!(
+                ParticipationState::from_payload(json!({"state": wire})),
+                Some(expected)
+            );
+        }
+        for invalid in [
+            json!({"state": "active"}),
+            json!({"state": "ACTIVE", "other": null}),
+            json!({"state": false}),
+            json!({"other": "ACTIVE"}),
+            json!(["ACTIVE"]),
+        ] {
+            assert_eq!(ParticipationState::from_payload(invalid), None);
+        }
+    }
 
     fn local(id: &str) -> Member {
         Member {

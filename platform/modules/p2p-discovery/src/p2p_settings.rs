@@ -6,10 +6,10 @@ use serde_json::{Map, Value};
 use crate::p2p_neighbors::NeighborSettings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Sharing {
-    pub(crate) functions: bool,
-    pub(crate) images: bool,
-    pub(crate) resources: bool,
+pub struct Sharing {
+    pub functions: bool,
+    pub images: bool,
+    pub resources: bool,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -29,7 +29,7 @@ struct Overrides {
 
 #[cfg(feature = "p2p-membership-preview")]
 #[derive(Serialize)]
-pub(crate) struct ConfigView {
+pub struct ConfigView {
     effective: EffectiveConfig,
     overrides: Overrides,
 }
@@ -46,7 +46,7 @@ struct EffectiveConfig {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SettingsError {
+pub enum SettingsError {
     MaxNeighbors,
     MaxLatency,
     Sharing(&'static str),
@@ -56,7 +56,7 @@ pub(crate) enum SettingsError {
 impl SettingsError {
     /// Match the messages of the pinned Java validator; the API returns them
     /// unchanged so callers see the same rejection contract.
-    pub(crate) fn message(&self) -> String {
+    pub fn message(&self) -> String {
         match self {
             Self::MaxNeighbors => "maxNeighbors must be an integer >= 0 or null".into(),
             Self::MaxLatency => "maxLatencyMs must be a number > 0 or null".into(),
@@ -67,7 +67,7 @@ impl SettingsError {
 }
 
 #[derive(Clone)]
-pub(crate) struct P2pSettings {
+pub struct P2pSettings {
     base: NeighborSettings,
     sharing: Sharing,
     overrides: Overrides,
@@ -91,7 +91,7 @@ impl P2pSettings {
         })
     }
 
-    pub(crate) fn effective(&self) -> (NeighborSettings, Sharing) {
+    pub fn effective(&self) -> (NeighborSettings, Sharing) {
         (
             NeighborSettings {
                 max_neighbors: self
@@ -201,7 +201,7 @@ impl Overrides {
     }
 }
 
-pub(crate) fn positive_latency(value: f64) -> bool {
+pub fn positive_latency(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 

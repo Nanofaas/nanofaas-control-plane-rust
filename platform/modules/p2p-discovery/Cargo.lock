@@ -534,6 +534,20 @@ name = "nanofaas-core-api"
 version = "0.1.0"
 
 [[package]]
+name = "nanofaas-core-services"
+version = "0.1.0"
+
+[[package]]
+name = "nanofaas-execution-runtime"
+version = "0.1.0"
+dependencies = [
+ "nanofaas-core-api",
+ "nanofaas-protocol",
+ "rand",
+ "serde_json",
+]
+
+[[package]]
 name = "nanofaas-p2p-discovery"
 version = "0.1.0"
 dependencies = [
@@ -541,6 +555,8 @@ dependencies = [
  "http-body-util",
  "jiff",
  "nanofaas-core-api",
+ "nanofaas-core-services",
+ "nanofaas-execution-runtime",
  "nanofaas-protocol",
  "nanofaas-scalecube-wire",
  "rand",

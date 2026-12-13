@@ -323,33 +323,50 @@ mod offload_epoch_lifecycle;
 #[cfg(all(composed_modules, feature = "p2p-discovery"))]
 pub use nanofaas_p2p_discovery::api as p2p_discovery_contract;
 
-#[cfg(feature = "p2p-membership-preview")]
-#[path = "../../../platform/modules/p2p-discovery/src/host/p2p_admin_settings.rs"]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
+#[path = "../../../platform/modules/p2p-discovery/src/p2p_admin_settings.rs"]
 mod p2p_admin_settings;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_admin_settings;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/api.rs"]
 mod p2p_api;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_api;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_application_envelope.rs"]
 mod p2p_application_envelope;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_application_requests.rs"]
 mod p2p_application_requests;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(
+    feature = "p2p-membership-preview",
+    composed_modules,
+    not(test),
+    offload_one_shot
+))]
+use nanofaas_p2p_discovery::p2p_application_requests;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_bootstrap_policy.rs"]
 mod p2p_bootstrap_policy;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_bootstrap_policy;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_endpoint.rs"]
 mod p2p_endpoint;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_endpoint;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_failure_probe.rs"]
 mod p2p_failure_probe;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_failure_relay.rs"]
 mod p2p_failure_relay;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_file_format.rs"]
 mod p2p_file_format;
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_file_format;
 #[cfg(all(
     test,
     feature = "p2p-membership-preview",
@@ -363,6 +380,7 @@ mod p2p_file_format;
 mod p2p_frame;
 #[cfg(all(
     feature = "p2p-membership-preview",
+    any(test, not(composed_modules)),
     any(
         not(test),
         not(any(
@@ -373,65 +391,92 @@ mod p2p_frame;
     )
 ))]
 use nanofaas_scalecube_wire::frame as p2p_frame;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_gossip_rounds.rs"]
 mod p2p_gossip_rounds;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_latency.rs"]
 mod p2p_latency;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_membership_admission.rs"]
 mod p2p_membership_admission;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_membership_bootstrap.rs"]
 mod p2p_membership_bootstrap;
 #[cfg(feature = "p2p-membership-preview")]
-#[path = "../../../platform/modules/p2p-discovery/src/host/runtime.rs"]
+#[path = "modules/p2p_discovery/p2p_membership_runtime.rs"]
 mod p2p_membership_runtime;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_membership_service.rs"]
 mod p2p_membership_service;
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_membership_service;
 #[cfg(feature = "p2p-membership-preview")]
 use nanofaas_scalecube_wire::membership as p2p_membership_sync;
-#[cfg(feature = "p2p-discovery")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
+#[path = "../../../platform/modules/p2p-discovery/src/p2p_persistence.rs"]
+mod p2p_persistence;
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_persistence;
+#[cfg(all(feature = "p2p-discovery", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_messaging.rs"]
 pub mod p2p_messaging;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-discovery", composed_modules, not(test)))]
+pub use nanofaas_p2p_discovery::p2p_messaging;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_neighbors.rs"]
 mod p2p_neighbors;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_neighbors;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_node.rs"]
 mod p2p_node;
-#[cfg(feature = "p2p-membership-preview")]
-#[path = "../../../platform/modules/p2p-discovery/src/host/p2p_node_cache.rs"]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_node;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
+#[path = "../../../platform/modules/p2p-discovery/src/p2p_node_cache.rs"]
 mod p2p_node_cache;
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_node_cache;
 #[cfg(feature = "p2p-membership-preview")]
-#[path = "../../../platform/modules/p2p-discovery/src/host/p2p_node_collector.rs"]
+#[path = "modules/p2p_discovery/p2p_node_collector.rs"]
 mod p2p_node_collector;
 #[cfg(all(test, feature = "p2p-discovery", feature = "k8s-deployment-provider"))]
 #[path = "../../../platform/modules/p2p-discovery/tests/support/p2p_node_collector_kubernetes.rs"]
 mod p2p_node_collector_kubernetes_tests;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_node_information.rs"]
 mod p2p_node_information;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_node_information;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_peer_mode.rs"]
 mod p2p_peer_mode;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_peer_mode;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_remote_information.rs"]
 mod p2p_remote_information;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_remote_information;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_settings.rs"]
 mod p2p_settings;
-#[cfg(feature = "p2p-membership-preview")]
-#[path = "../../../platform/modules/p2p-discovery/src/host/p2p_state_file.rs"]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_settings;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
+#[path = "../../../platform/modules/p2p-discovery/src/p2p_state_file.rs"]
 mod p2p_state_file;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_state_file;
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_transport.rs"]
 mod p2p_transport;
-#[cfg(feature = "p2p-membership-preview")]
+#[cfg(all(feature = "p2p-membership-preview", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/p2p-discovery/src/p2p_vivaldi.rs"]
 mod p2p_vivaldi;
+#[cfg(all(feature = "p2p-membership-preview", composed_modules, not(test)))]
+use nanofaas_p2p_discovery::p2p_vivaldi;
 
 #[cfg(all(test, feature = "offload"))]
 #[path = "../../../platform/modules/offload/tests/support/offload_round_ingress.rs"]

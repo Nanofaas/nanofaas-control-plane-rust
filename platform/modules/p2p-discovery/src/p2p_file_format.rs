@@ -12,22 +12,22 @@ use crate::p2p_peer_mode::PeerMode;
 /// On-disk document: `config` belongs to the operator, `state` to the node.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct P2pFile {
+pub struct P2pFile {
     #[serde(default, deserialize_with = "default_if_null")]
-    pub(crate) config: FileConfig,
+    pub config: FileConfig,
     #[serde(default, deserialize_with = "default_if_null")]
-    pub(crate) state: FileState,
+    pub state: FileState,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FileConfig {
+pub struct FileConfig {
     #[serde(default, deserialize_with = "default_if_null")]
     pub(crate) seeds: Vec<String>,
     pub(crate) max_neighbors: Option<i32>,
     pub(crate) max_latency_ms: Option<f64>,
     #[serde(default, deserialize_with = "default_if_null")]
-    pub(crate) peers: Vec<PeerEntry>,
+    pub peers: Vec<PeerEntry>,
     pub(crate) share_functions: Option<bool>,
     pub(crate) share_images: Option<bool>,
     pub(crate) share_resources: Option<bool>,
@@ -35,33 +35,33 @@ pub(crate) struct FileConfig {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PeerEntry {
-    pub(crate) id: String,
+pub struct PeerEntry {
+    pub id: String,
     /// Missing or null here; the caller supplies the effective default.
-    pub(crate) mode: Option<PeerMode>,
+    pub mode: Option<PeerMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KnownPeer {
-    pub(crate) id: String,
-    pub(crate) address: String,
-    pub(crate) rtt_ms: Option<f64>,
-    pub(crate) coord: Option<Vec<f64>>,
+    pub id: String,
+    pub address: String,
+    pub rtt_ms: Option<f64>,
+    pub coord: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FileState {
-    pub(crate) node_id: Option<String>,
-    pub(crate) coord: Option<Vec<f64>>,
-    pub(crate) coord_error: Option<f64>,
+pub struct FileState {
+    pub node_id: Option<String>,
+    pub coord: Option<Vec<f64>>,
+    pub coord_error: Option<f64>,
     /// `serde_json::Map` keeps explicit null entries: a null override means
     /// "removed" and must survive the round trip.
     #[serde(default, deserialize_with = "default_if_null")]
     pub(crate) overrides: Map<String, Value>,
     #[serde(default, deserialize_with = "default_if_null")]
-    pub(crate) peer_modes: BTreeMap<String, PeerMode>,
+    pub peer_modes: BTreeMap<String, PeerMode>,
     #[serde(default, deserialize_with = "default_if_null")]
     pub(crate) peers: Vec<KnownPeer>,
 }

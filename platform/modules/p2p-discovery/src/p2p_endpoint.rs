@@ -7,12 +7,12 @@ use url::{Host, Url};
 use crate::p2p_api::Endpoint;
 use crate::{generation::format_uuid_v4, java_text::java_is_blank};
 
-pub(crate) const TOPIC: &str = "nanofaas.endpoint.v1";
+pub const TOPIC: &str = "nanofaas.endpoint.v1";
 const MAX_BYTES: usize = 4096;
 const INCARNATION_BYTES: usize = "00000000-0000-0000-0000-000000000000".len();
 
 impl Endpoint {
-    pub(crate) fn new(node_id: &str, incarnation: &str, invocation_uri: &str) -> Option<Self> {
+    pub fn new(node_id: &str, incarnation: &str, invocation_uri: &str) -> Option<Self> {
         if java_is_blank(node_id)
             || java_is_blank(incarnation)
             || node_id.contains('\n')
@@ -29,12 +29,12 @@ impl Endpoint {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn invocation_url(&self) -> Url {
+    pub fn invocation_url(&self) -> Url {
         invocation_url(&self.invocation_uri)
             .expect("endpoint URI was validated during construction")
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         format!(
             "1\n{}\n{}\n{}",
             self.node_id, self.incarnation, self.invocation_uri
@@ -67,13 +67,13 @@ impl Endpoint {
 /// incarnation for every successful join, so the node identity and URI are
 /// parsed once at startup and never revalidated on a lifecycle transition.
 #[derive(Clone, Debug)]
-pub(crate) struct ApplicationEndpoint {
+pub struct ApplicationEndpoint {
     node_id: String,
     invocation_uri: String,
 }
 
 impl ApplicationEndpoint {
-    pub(crate) fn new(node_id: &str, invocation_uri: &str) -> Result<Self, &'static str> {
+    pub fn new(node_id: &str, invocation_uri: &str) -> Result<Self, &'static str> {
         if java_is_blank(node_id) || node_id.contains('\n') || !valid_invocation_uri(invocation_uri)
         {
             return Err("invalid P2P invocation endpoint");
@@ -100,7 +100,7 @@ impl ApplicationEndpoint {
     }
 }
 
-pub(crate) fn valid_invocation_uri(raw: &str) -> bool {
+pub fn valid_invocation_uri(raw: &str) -> bool {
     invocation_url(raw).is_some()
 }
 

@@ -19,14 +19,13 @@ const REQUEST_LIMIT: usize = 4;
 type Answer = oneshot::Sender<io::Result<Vec<u8>>>;
 
 #[derive(Clone)]
-pub(crate) struct ApplicationClient {
+pub struct ApplicationClient {
     commands: mpsc::Sender<Command>,
     slots: Arc<Semaphore>,
     canceled: Arc<Notify>,
     selection: Option<PeerSelection>,
 }
 
-#[cfg(offload_one_shot)]
 impl crate::p2p_api::ApplicationRequests for ApplicationClient {
     async fn request(
         &self,
@@ -40,8 +39,7 @@ impl crate::p2p_api::ApplicationRequests for ApplicationClient {
 }
 
 impl ApplicationClient {
-    #[cfg(any(test, offload_one_shot, feature = "p2p-discovery"))]
-    pub(crate) fn with_selection(mut self, selection: PeerSelection) -> Self {
+    pub fn with_selection(mut self, selection: PeerSelection) -> Self {
         self.selection = Some(selection);
         self
     }

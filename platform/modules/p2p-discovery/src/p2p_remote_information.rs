@@ -34,8 +34,8 @@ use crate::{
     p2p_peer_mode::PeerMode,
 };
 
-pub(crate) const TOPIC: &str = "nanofaas.node-info.v1";
-pub(crate) const PING_TOPIC: &str = "p2p.ping";
+pub const TOPIC: &str = "nanofaas.node-info.v1";
+pub const PING_TOPIC: &str = "p2p.ping";
 const ENDPOINT_INTERVAL: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -45,13 +45,13 @@ type Members = Arc<[Arc<Member>]>;
 type ConfigOverrides = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone)]
-pub(crate) struct OverrideSnapshot {
+pub struct OverrideSnapshot {
     pub(crate) config: Option<ConfigOverrides>,
     pub(crate) modes: Option<BTreeMap<String, PeerMode>>,
 }
 
 #[derive(Clone)]
-pub(crate) enum OverrideUpdate {
+pub enum OverrideUpdate {
     Unchanged,
     ConfigChanged,
     Finished(Option<OverrideSnapshot>),
@@ -135,14 +135,14 @@ impl RemoteResponse {
     }
 }
 
-pub(crate) struct RemotePublication {
+pub struct RemotePublication {
     publisher: watch::Sender<Arc<Peers>>,
     observations: watch::Receiver<Arc<Peers>>,
     ping: watch::Sender<[u8; 32]>,
 }
 
 impl RemotePublication {
-    pub(crate) fn new(local_ping: [u8; 32]) -> Self {
+    pub fn new(local_ping: [u8; 32]) -> Self {
         let (publisher, observations) = watch::channel(Arc::new(Peers::new()));
         Self {
             publisher,
@@ -151,12 +151,12 @@ impl RemotePublication {
         }
     }
 
-    pub(crate) fn ping_response(&self) -> impl Fn() -> Vec<u8> + use<> {
+    pub fn ping_response(&self) -> impl Fn() -> Vec<u8> + use<> {
         let ping = self.ping.subscribe();
         move || ping.borrow().to_vec()
     }
 
-    pub(crate) fn selection(&self) -> PeerSelection {
+    pub fn selection(&self) -> PeerSelection {
         let observations = self.observations.clone();
         Arc::new(move |member| {
             observations
@@ -223,7 +223,7 @@ enum RosterRequest {
 /// Applies validated neighbor limits through the owner that serializes
 /// membership changes and selection publications.
 #[derive(Clone)]
-pub(crate) struct NeighborSettingsSource {
+pub struct NeighborSettingsSource {
     requests: mpsc::Sender<RosterRequest>,
 }
 
@@ -262,7 +262,7 @@ impl NeighborSettingsSource {
 /// Reads coalesced durable override snapshots through the remote-information
 /// owner, which serializes them with API updates and membership changes.
 #[derive(Clone)]
-pub(crate) struct OverrideSource {
+pub struct OverrideSource {
     requests: mpsc::Sender<RosterRequest>,
 }
 
@@ -296,12 +296,12 @@ fn parse_mode(bytes: &[u8]) -> Option<PeerMode> {
     }
 }
 
-pub(crate) struct LatencySchedule {
-    pub(crate) interval: Duration,
-    pub(crate) timeout: Duration,
+pub struct LatencySchedule {
+    pub interval: Duration,
+    pub timeout: Duration,
 }
 
-pub(crate) struct RemoteNodeInformation {
+pub struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
     participation: watch::Receiver<ParticipationState>,
     roster: mpsc::Sender<RosterRequest>,
@@ -312,7 +312,7 @@ pub(crate) struct RemoteNodeInformation {
 }
 
 impl RemoteNodeInformation {
-    pub(crate) fn start(
+    pub fn start(
         client: ApplicationClient,
         members: watch::Receiver<Members>,
         participation: watch::Receiver<ParticipationState>,
@@ -348,7 +348,7 @@ impl RemoteNodeInformation {
 
     /// The writer reads coalesced overrides on demand and receives the final
     /// snapshot once when this owner stops.
-    pub(crate) fn override_updates(&self) -> (OverrideSource, watch::Receiver<OverrideUpdate>) {
+    pub fn override_updates(&self) -> (OverrideSource, watch::Receiver<OverrideUpdate>) {
         (
             OverrideSource {
                 requests: self.roster.clone(),
@@ -357,13 +357,13 @@ impl RemoteNodeInformation {
         )
     }
 
-    pub(crate) fn settings_source(&self) -> NeighborSettingsSource {
+    pub fn settings_source(&self) -> NeighborSettingsSource {
         NeighborSettingsSource {
             requests: self.roster.clone(),
         }
     }
 
-    pub(crate) fn route(&self) -> Router {
+    pub fn route(&self) -> Router {
         let members = self.members.clone();
         let participation = self.participation.clone();
         let observations = self.observations.clone();
@@ -450,11 +450,11 @@ impl RemoteNodeInformation {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn endpoints(&self) -> Vec<Arc<Endpoint>> {
+    pub fn endpoints(&self) -> Vec<Arc<Endpoint>> {
         self.endpoint_reader()()
     }
 
-    pub(crate) fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
+    pub fn endpoint_reader(&self) -> impl Fn() -> Vec<Arc<Endpoint>> + Clone + use<> {
         let observations = self.observations.clone();
         let members = self.members.clone();
         move || {
@@ -464,7 +464,7 @@ impl RemoteNodeInformation {
         }
     }
 
-    pub(crate) async fn close(self) -> io::Result<()> {
+    pub async fn close(self) -> io::Result<()> {
         drop(self.stop);
         self.task.await.map_err(io::Error::other)
     }

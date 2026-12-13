@@ -11,9 +11,9 @@ const MIN_RANK_MARGIN_MS: f64 = 1.0;
 const RTT_WINDOW: usize = 9;
 
 #[derive(Clone, Copy)]
-pub(crate) struct NeighborSettings {
-    pub(crate) max_neighbors: Option<usize>,
-    pub(crate) max_latency_ms: Option<f64>,
+pub struct NeighborSettings {
+    pub max_neighbors: Option<usize>,
+    pub max_latency_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +163,7 @@ pub(crate) struct PeerSnapshot<'a> {
 }
 
 /// The caller serializes membership events, mode changes and measurement completions.
-pub(crate) struct PeerTable {
+pub struct PeerTable {
     peers: BTreeMap<String, Peer>,
     operator_modes: BTreeMap<String, PeerMode>,
     api_modes: BTreeMap<String, PeerMode>,
@@ -179,7 +179,7 @@ fn valid_policy(settings: NeighborSettings) -> bool {
 }
 
 impl PeerTable {
-    pub(crate) fn new(settings: NeighborSettings, capacity: usize) -> Option<Self> {
+    pub fn new(settings: NeighborSettings, capacity: usize) -> Option<Self> {
         valid_policy(settings).then(|| Self {
             peers: BTreeMap::new(),
             operator_modes: BTreeMap::new(),
@@ -287,7 +287,7 @@ impl PeerTable {
         true
     }
 
-    pub(crate) fn set_operator_mode(&mut self, id: &str, mode: PeerMode) -> bool {
+    pub fn set_operator_mode(&mut self, id: &str, mode: PeerMode) -> bool {
         if java_is_blank(id)
             || (!self.operator_modes.contains_key(id) && self.operator_modes.len() == self.capacity)
         {
@@ -298,7 +298,7 @@ impl PeerTable {
         true
     }
 
-    pub(crate) fn set_api_mode(&mut self, id: &str, mode: Option<PeerMode>) -> bool {
+    pub fn set_api_mode(&mut self, id: &str, mode: Option<PeerMode>) -> bool {
         if java_is_blank(id) {
             return false;
         }

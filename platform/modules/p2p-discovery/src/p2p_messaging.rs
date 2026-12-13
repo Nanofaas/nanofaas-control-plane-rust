@@ -26,14 +26,14 @@ pub struct PeerMessaging {
 }
 
 impl PeerMessaging {
-    pub(crate) fn new(client: ApplicationClient, subscriptions: &Arc<Subscriptions>) -> Self {
+    pub fn new(client: ApplicationClient, subscriptions: &Arc<Subscriptions>) -> Self {
         Self {
             client,
             subscriptions: Arc::downgrade(subscriptions),
         }
     }
 
-    pub(crate) fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         self.subscriptions.strong_count() > 0
     }
 
@@ -134,14 +134,14 @@ impl Drop for PeerSubscription {
     }
 }
 
-pub(crate) struct Subscriptions {
+pub struct Subscriptions {
     receivers: Mutex<BTreeMap<String, Arc<Receiver>>>,
     internal_topics: Vec<&'static str>,
     selected: PeerSelection,
 }
 
 impl Subscriptions {
-    pub(crate) fn new(internal_topics: Vec<&'static str>, selected: PeerSelection) -> Arc<Self> {
+    pub fn new(internal_topics: Vec<&'static str>, selected: PeerSelection) -> Arc<Self> {
         Arc::new(Self {
             receivers: Mutex::default(),
             internal_topics,
