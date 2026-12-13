@@ -73,7 +73,7 @@ impl Backend for Host {
             SYNC_QUEUE => self
                 .scheduler
                 .sync_configuration()
-                .map(|module| service::sync_queue_json(module.runtime_snapshot().into())),
+                .map(|module| service::sync_queue_json(to_settings(module.runtime_snapshot()))),
             #[cfg(queue_runtime)]
             "scheduler" => Some(json!({
                 "strategy": self.scheduler.active_strategy_id(),
@@ -96,16 +96,17 @@ impl Backend for Host {
                 .map_err(Validation::Invalid),
             #[cfg(feature = "sync-queue")]
             SYNC_QUEUE => service::validate_sync_queue(
-                self.scheduler
-                    .sync_configuration()
-                    .ok_or(Validation::Unknown)?
-                    .runtime_snapshot()
-                    .into(),
+                to_settings(
+                    self.scheduler
+                        .sync_configuration()
+                        .ok_or(Validation::Unknown)?
+                        .runtime_snapshot(),
+                ),
                 values,
                 positive_json_integer,
                 nanofaas_protocol::java_duration::parse_nanos,
             )
-            .map(|s| Update::SyncQueue(s.into()))
+            .map(|s| Update::SyncQueue(from_settings(s)))
             .map_err(|detail| {
                 Validation::Invalid(vec![format!("Invalid sync-queue values: {detail}")])
             }),
@@ -194,27 +195,23 @@ fn to_limits(limits: InvocationLimits) -> runtime_config_server::AdmissionLimits
 mod tests;
 
 #[cfg(feature = "sync-queue")]
-impl From<SyncQueueRuntimeSettings> for service::SyncSettings {
-    fn from(s: SyncQueueRuntimeSettings) -> Self {
-        Self {
-            enabled: s.enabled,
-            admission_enabled: s.admission_enabled,
-            max_estimated_wait_nanos: s.max_estimated_wait_nanos,
-            max_queue_wait_nanos: s.max_queue_wait_nanos,
-            retry_after_seconds: s.retry_after_seconds,
-        }
+fn to_settings(s: SyncQueueRuntimeSettings) -> service::SyncSettings {
+    service::SyncSettings {
+        enabled: s.enabled,
+        admission_enabled: s.admission_enabled,
+        max_estimated_wait_nanos: s.max_estimated_wait_nanos,
+        max_queue_wait_nanos: s.max_queue_wait_nanos,
+        retry_after_seconds: s.retry_after_seconds,
     }
 }
 
 #[cfg(feature = "sync-queue")]
-impl From<service::SyncSettings> for SyncQueueRuntimeSettings {
-    fn from(s: service::SyncSettings) -> Self {
-        Self {
-            enabled: s.enabled,
-            admission_enabled: s.admission_enabled,
-            max_estimated_wait_nanos: s.max_estimated_wait_nanos,
-            max_queue_wait_nanos: s.max_queue_wait_nanos,
-            retry_after_seconds: s.retry_after_seconds,
-        }
+fn from_settings(s: service::SyncSettings) -> SyncQueueRuntimeSettings {
+    SyncQueueRuntimeSettings {
+        enabled: s.enabled,
+        admission_enabled: s.admission_enabled,
+        max_estimated_wait_nanos: s.max_estimated_wait_nanos,
+        max_queue_wait_nanos: s.max_queue_wait_nanos,
+        retry_after_seconds: s.retry_after_seconds,
     }
 }

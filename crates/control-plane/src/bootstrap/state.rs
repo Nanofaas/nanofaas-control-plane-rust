@@ -1466,7 +1466,9 @@ impl AppState {
             if governor.is_none() {
                 let owner = Arc::downgrade(&self.inner);
                 let governor_task = ConcurrencyGovernor::start(
-                    Arc::clone(&self.inner.registry),
+                    Arc::new(crate::concurrency_governor::HostCatalog(Arc::clone(
+                        &self.inner.registry,
+                    ))),
                     Arc::clone(self.inner.invocation.capacity()),
                     Arc::clone(&self.inner.queue),
                     crate::config::controller_poll_duration(

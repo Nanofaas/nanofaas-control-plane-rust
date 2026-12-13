@@ -11,9 +11,12 @@ use crate::queue::QueueRuntime;
 use crate::registry::Registry;
 use std::sync::Mutex;
 
-impl Catalog for Mutex<Registry> {
+pub(crate) struct HostCatalog(pub std::sync::Arc<Mutex<Registry>>);
+
+impl Catalog for HostCatalog {
     fn snapshots(&self) -> Vec<ControlSnapshot> {
-        self.lock()
+        self.0
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .control_snapshot()
     }
