@@ -305,23 +305,11 @@ mod offload_round_inbox;
 #[cfg(all(composed_modules, feature = "offload"))]
 use offload_module::offload_round_inbox;
 
-#[cfg(all(
-    unix,
-    any(
-        offload_one_shot,
-        all(test, feature = "offload", feature = "forecasting", offload_profiles)
-    )
-))]
+#[cfg(all(unix, offload_one_shot))]
 #[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/offload/src/offload_inbound.rs"]
 mod offload_inbound;
-#[cfg(all(
-    unix,
-    any(
-        offload_one_shot,
-        all(test, feature = "offload", feature = "forecasting", offload_profiles)
-    )
-))]
+#[cfg(all(unix, offload_one_shot))]
 #[cfg(composed_modules)]
 use nanofaas_offload::offload_inbound;
 
@@ -557,37 +545,22 @@ use nanofaas_p2p_discovery::p2p_vivaldi;
 #[path = "../../../platform/modules/offload/tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 
-#[cfg(any(
-    offload_one_shot,
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(offload_one_shot)]
 #[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_epoch_input.rs"]
 mod offload_epoch_input;
-#[cfg(any(
-    offload_one_shot,
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(offload_one_shot)]
 #[cfg(all(composed_modules, feature = "offload"))]
 use nanofaas_offload::offload_epoch_input;
-#[cfg(any(
-    offload_one_shot,
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(offload_one_shot)]
 #[path = "modules/offload/offload_epoch_forecast.rs"]
 mod offload_epoch_forecast;
 
-#[cfg(any(
-    offload_one_shot,
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(offload_one_shot)]
 #[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_configured_epoch.rs"]
 mod offload_configured_epoch;
-#[cfg(any(
-    offload_one_shot,
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(offload_one_shot)]
 #[cfg(all(composed_modules, feature = "offload"))]
 use nanofaas_offload::offload_configured_epoch;
 
@@ -612,30 +585,11 @@ mod java_json;
 #[cfg(all(composed_modules, feature = "offload"))]
 use offload_module::java_json;
 
-#[cfg(any(
-    offload_one_shot,
-    all(
-        test,
-        unix,
-        feature = "offload",
-        feature = "forecasting",
-        offload_profiles
-    )
-))]
+#[cfg(offload_one_shot)]
 #[path = "modules/offload/offload_invocation.rs"]
 mod offload_invocation;
 
-#[cfg(any(
-    offload_one_shot,
-    feature = "ordinary-offload-preview",
-    all(
-        test,
-        unix,
-        feature = "offload",
-        feature = "forecasting",
-        offload_profiles
-    )
-))]
+#[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
 #[path = "modules/offload/offload_http.rs"]
 mod offload_http;
 

@@ -37,6 +37,10 @@ jobs:
         run: cargo fetch --locked
       - name: Test workspace without optional modules
         run: cargo test --locked --workspace --no-fail-fast
+      - name: Compile profile tests without a managed provider or peer transport
+        run: >-
+          cargo check --tests --locked -p nanofaas-control-plane --no-default-features
+          --features offload,forecasting,offload-profile-api
 
   architecture:
     name: Architecture and test inventory

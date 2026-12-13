@@ -628,11 +628,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if input.get().trim() == "null" {
         return input_required();
     }
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let hop = match crate::offload_api::InboundHop::parse(&headers) {
         Ok(hop) => hop,
         Err(()) => {
@@ -793,11 +789,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                         input,
                         metadata,
                         &headers,
-                        #[cfg(any(
-                            offload_one_shot,
-                            feature = "ordinary-offload-preview",
-                            all(test, unix, feature = "forecasting", offload_profiles)
-                        ))]
+                        #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
                         hop,
                     ) {
                         Ok(input) => input,
@@ -942,19 +934,13 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     // before input estimation and quota reservation.
     #[cfg(queue_runtime)]
     let offload_managed = {
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         {
             state
                 .offload_ingress()
                 .is_some_and(|ingress| ingress.manages(&name))
         }
-        #[cfg(not(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        )))]
+        #[cfg(not(offload_one_shot))]
         {
             false
         }
@@ -1003,11 +989,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         input,
         metadata,
         &headers,
-        #[cfg(any(
-            offload_one_shot,
-            feature = "ordinary-offload-preview",
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
         hop,
     ) {
         Ok(input) => input,
@@ -1210,24 +1192,14 @@ fn fresh_sync_input(
     input: &RawValue,
     metadata: Option<BTreeMap<String, String>>,
     headers: &HeaderMap,
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     hop: crate::offload_api::InboundHop<'_>,
 ) -> Result<DispatchInput, Box<Response>> {
     let _ = (state, name, generation);
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     let one_shot_ingress = state.offload_ingress();
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     if let Some(ingress) = one_shot_ingress {
         use crate::offload_invocation::{IngressRoute, RouteRefusal};
         match ingress.select_validated(name, generation, input, headers, hop) {
@@ -1267,21 +1239,11 @@ fn fresh_sync_input(
         }
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     {
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         let planner_active = one_shot_ingress.is_some();
-        #[cfg(not(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        )))]
+        #[cfg(not(offload_one_shot))]
         let planner_active = false;
 
         if !planner_active {

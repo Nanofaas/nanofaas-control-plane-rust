@@ -180,17 +180,11 @@ struct AppStateInner {
     forecast: Option<Arc<Forecasting>>,
     #[cfg(offload_profiles)]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     offload_input_freezes: std::sync::atomic::AtomicUsize,
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
@@ -623,26 +617,17 @@ impl AppState {
                 forecast,
                 #[cfg(offload_profiles)]
                 offload_profiles: Arc::default(),
-                #[cfg(any(
-                    offload_one_shot,
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(offload_one_shot)]
                 offload_inputs: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+                #[cfg(all(test, offload_one_shot))]
                 offload_input_freezes: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(any(
-                    offload_one_shot,
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(offload_one_shot)]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
         })
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn attach_offload_ingress(
         &self,
         ingress: crate::offload_invocation::OffloadIngress,
@@ -653,28 +638,19 @@ impl AppState {
         );
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_inputs(
         &self,
     ) -> &Arc<crate::offload_settings::OneShotConfigurationStore> {
         &self.inner.offload_inputs
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
         self.with_registry(|registry| registry.forecast_generations())
             .into_iter()
@@ -687,10 +663,7 @@ impl AppState {
         &self.inner.offload_profiles
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn configure_one_shot_inputs(
         &self,
         expected: i64,
@@ -724,10 +697,7 @@ impl AppState {
             .map_err(InputError::Settings)
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn freeze_one_shot_inputs(
         &self,
         snapshot: &crate::offload_settings::Snapshot,
@@ -737,7 +707,7 @@ impl AppState {
     ) -> Result<crate::offload_epoch_input::PreparedEpoch, crate::offload_epoch_input::InputError>
     {
         use crate::offload_epoch_input::{InputError, prepare};
-        #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+        #[cfg(all(test, offload_one_shot))]
         self.inner
             .offload_input_freezes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -753,17 +723,14 @@ impl AppState {
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     pub(crate) fn offload_input_freeze_count(&self) -> usize {
         self.inner
             .offload_input_freezes
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     fn offload_registrations<'a>(
         &self,
         settings: &'a crate::offload_settings::OneShotSettings,
@@ -1713,7 +1680,7 @@ impl AppState {
         operation(&mut registry)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     pub(crate) fn hold_registry_for_offload_test(&self, hold: impl FnOnce()) {
         self.with_registry(|_| hold());
     }

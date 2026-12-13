@@ -2,7 +2,8 @@
 
 use std::{ops::Deref, sync::Arc};
 
-use crate::offload_module::{offload_invocation as wire, offload_route_view::RouteView};
+use crate::offload_module::offload_invocation as wire;
+use crate::offload_route_view::RouteView;
 use crate::offload_settings::OneShotConfigurationStore;
 use crate::p2p_api::Endpoint;
 
