@@ -749,6 +749,7 @@ impl AppState {
             .ok_or(InputError::ForecastSourceUnavailable)?;
         let window = forecast.window(&self.config().forecasting.node_id, peer, start, end);
         let registrations = self.offload_registrations(&snapshot.settings);
+        let window = crate::offload_epoch_forecast::ForecastAdapter(&window);
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
     }
 

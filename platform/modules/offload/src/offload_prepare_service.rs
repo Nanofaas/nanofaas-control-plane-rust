@@ -14,9 +14,9 @@ use crate::offload_round_inbox::EpochTopic;
 use crate::offload_settings::{LogicalWindow, Snapshot};
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PeerContact {
-    pub(crate) incarnation: String,
-    pub(crate) invocation_uri: Option<url::Url>,
+pub struct PeerContact {
+    pub incarnation: String,
+    pub invocation_uri: Option<url::Url>,
 }
 
 pub(super) type Members = Arc<BTreeMap<String, PeerContact>>;
@@ -256,7 +256,7 @@ impl Owner {
         let members = peers.incarnations();
         let auction_members = Arc::clone(&members);
         let (configured, profile_hash) = tokio::task::spawn_blocking(move || {
-            let node = &state.config().forecasting.node_id;
+            let node = state.node_id();
             let input = state
                 .freeze_one_shot_inputs(
                     &snapshot,
@@ -309,7 +309,7 @@ impl Owner {
         })?;
         let lifecycle = &mut self.lifecycle;
         let mut routes = lifecycle.route_view();
-        let state = &self.state;
+        let state = self.state.as_ref();
         let legacy_replay = self.legacy_replay.as_ref();
         // The auction owns its peer futures. Cancelling it here leaves the
         // blocking input freeze and any subsequent replica work owned by the driver.
@@ -430,7 +430,7 @@ impl Owner {
         let state = self.state.clone();
         let routes = self.lifecycle.route_view();
         let configured = tokio::task::spawn_blocking(move || {
-            let node = &state.config().forecasting.node_id;
+            let node = state.node_id();
             let input = state
                 .freeze_one_shot_inputs(&snapshot, node, labels.0, labels.1)
                 .map_err(|_| {
@@ -469,7 +469,7 @@ impl Owner {
         })?;
 
         let lifecycle = &mut self.lifecycle;
-        let state = &self.state;
+        let state = self.state.as_ref();
         let progress = configured
             .drive(&mut self.inbound, send, current, |incoming| {
                 receive_prior_epoch(lifecycle, state, incoming, peers_current());

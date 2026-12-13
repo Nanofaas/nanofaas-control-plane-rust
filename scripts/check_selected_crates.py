@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 import tomllib
@@ -16,7 +15,6 @@ HOST_PARTS = {"control-plane", "cli", "xtask", "scheduler"}
 # Generated host compositions supply this probe crate to the provider adapter.
 HOST_ADAPTER_IMPORTS = {"nanofaas_containerd_transport_probe"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
-HOST_INVENTORY = Path("scripts/host-module-paths.json")
 
 
 def rust_name(name: str) -> str:
@@ -68,72 +66,19 @@ def source_files(package: Path):
         yield lib
 
 
-def inventory_path(value) -> bool:
-    if not isinstance(value, str) or not value:
-        return False
-    path = Path(value)
-    return not path.is_absolute() and ".." not in path.parts and path.as_posix() == value
-
-
 def host_path_errors(root: Path, selected: list[str], external_queue: bool) -> list[str]:
-    inventory = root / HOST_INVENTORY
-    try:
-        rows = json.loads(inventory.read_text(encoding="utf-8")) if inventory.is_file() else []
-    except (OSError, ValueError) as error:
-        return [f"invalid {HOST_INVENTORY}: {error}"]
-    if not isinstance(rows, list):
-        return [f"invalid {HOST_INVENTORY}: expected an array of source inclusions"]
-
     errors = []
-    allowed = {side: set() for side in HOSTS}
-    seen = set()
     selected_set = set(selected)
-    for index, row in enumerate(rows, 1):
-        label = f"{HOST_INVENTORY} row {index}"
-        if not isinstance(row, dict) or not all(isinstance(row.get(key), str)
-                                                for key in ("side", "module", "host", "source", "removal")):
-            errors.append(f"{label}: inclusion requires side, module owner, host, source and removal task")
-            continue
-        side, owner, host, source, removal = (row[key] for key in ("side", "module", "host", "source", "removal"))
-        if not owner or not inventory_path(source) or module_owner(Path(source)) != owner:
-            errors.append(f"{label}: source has no matching module owner: {source}")
-            continue
-        if side not in HOSTS or not inventory_path(host) or not (
-            Path(host).is_relative_to(Path("crates") / HOSTS[side]) or Path(host).is_relative_to(MODULES)
-        ):
-            errors.append(f"{label}: invalid host path for {side}: {host}")
-            continue
-        if removal not in ({"3.4"} if side == "cli" else {"3.2", "3.3"}):
-            errors.append(f"{label}: invalid removal task for {side}: {removal}")
-            continue
-        when = row.get("when", [[]])
-        if not isinstance(when, list) or not when or any(
-            not isinstance(group, list) or any(not isinstance(identity, str) or not identity for identity in group)
-            for group in when
-        ):
-            errors.append(f"{label}: when must list alternative groups of required module IDs")
-            continue
-        pair = (host, source)
-        key = (side, pair)
-        if key in seen:
-            errors.append(f"{label}: duplicate {side} inclusion: {host} -> {source}")
-            continue
-        seen.add(key)
-        if owner in selected_set and any(selected_set.issuperset(group) for group in when):
-            allowed[side].add(pair)
-
     for side in HOSTS:
         try:
             actual = host_paths(root, selected, side, external_queue=external_queue)
         except ValueError as error:
             errors.append(f"{side} host source scan: {error}")
             continue
-        for host, source in sorted(actual - allowed[side]):
+        for host, source in sorted(actual):
             owner = module_owner(Path(source))
-            reason = "unlisted production host inclusion" if owner in selected_set else "production host includes omitted module"
+            reason = "production host inclusion" if owner in selected_set else "production host includes omitted module"
             errors.append(f"{owner}: {side} {reason}: {host} -> {source}")
-        for host, source in sorted(allowed[side] - actual):
-            errors.append(f"{side} stale host inclusion: {host} -> {source}")
     return errors
 
 
@@ -309,6 +254,8 @@ def self_test() -> bool:
 
 
 def selected_path_mutations(root: Path):
+    import json
+
     selected = ["async-queue"]
     source = MODULES / "async-queue/src/strategy.rs"
     (root / source).write_text("pub struct Strategy;\n", encoding="utf-8")
@@ -363,20 +310,27 @@ def selected_path_mutations(root: Path):
         actual = host_paths(root, selected, "server")
         assert actual == {pair}, actual
         errors = check(root, selected)
-        assert errors == [f"async-queue: server unlisted production host inclusion: {host} -> {source}"], errors
+        assert errors == [f"async-queue: server production host inclusion: {host} -> {source}"], errors
 
-    (root / HOST_INVENTORY).parent.mkdir()
+    old_inventory = root / "scripts/host-module-paths.json"
+    old_inventory.parent.mkdir()
     row = {"side": "server", "module": "async-queue", "host": host.as_posix(),
            "source": source.as_posix(), "removal": "3.2"}
-    (root / HOST_INVENTORY).write_text(json.dumps([row]), encoding="utf-8")
-    assert not check(root, selected)
+    old_inventory.write_text(json.dumps([row]), encoding="utf-8")
+    # Even restoring an old migration exception cannot admit a production edge.
+    errors = check(root, selected)
+    assert errors == [f"async-queue: server production host inclusion: {host} -> {source}"], errors
     (root / host).write_text(baseline, encoding="utf-8")
+    cli = Path("crates/cli/src/main.rs")
+    (root / cli).parent.mkdir(parents=True)
+    (root / cli).write_text(
+        '#[cfg(feature = "recipe")]\n#[path = "../../../platform/modules/async-queue/cli/mod.rs"] mod commands;\n',
+        encoding="utf-8",
+    )
     errors = check(root, selected)
-    assert errors == [f"server stale host inclusion: {host} -> {source}"], errors
-    del row["module"]
-    (root / HOST_INVENTORY).write_text(json.dumps([row]), encoding="utf-8")
-    errors = check(root, selected)
-    assert len(errors) == 1 and "module owner" in errors[0], errors
+    assert errors == [
+        f"async-queue: cli production host inclusion: {cli} -> platform/modules/async-queue/cli/mod.rs"
+    ], errors
 
 
 def main(argv=None) -> int:

@@ -12,7 +12,6 @@ use tokio::time::Instant;
 #[path = "offload_auction_exchange.rs"]
 mod exchange;
 
-use crate::offload_actuation::LegacyWindow;
 use crate::offload_auction_codec::{CodecError, Phase};
 use crate::offload_auction_state::{AuctionEpoch, AuctionState, FunctionVersion, SellerPrices};
 use crate::offload_bids::BidOptions;
@@ -24,11 +23,32 @@ use crate::offload_round_inbox::{EpochTopic, Receipt, RoundEpoch};
 use crate::offload_settings::Snapshot;
 use crate::offload_solver::{LocalReplicaSolver, SolveLimits, SolveStatus};
 
+/// Monotonic projection of a sessionless V1 UTC window. `origin` is the
+/// auction's monotonic start, so readiness receipts can be ticked against
+/// the same clock as the coordinator.
+#[derive(Clone, Copy)]
+pub struct LegacyWindow {
+    pub origin: Instant,
+    pub starts_at: Instant,
+    pub ends_at: Instant,
+}
+
+impl LegacyWindow {
+    pub fn receive_until(self) -> Option<i64> {
+        i64::try_from(
+            self.starts_at
+                .checked_duration_since(self.origin)?
+                .as_nanos(),
+        )
+        .ok()
+    }
+}
+
 const DAY: Duration = Duration::from_secs(86_400);
 const DAY_NANOS: i128 = 86_400_000_000_000;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum StartError {
+pub enum StartError {
     Invalid,
     Expired,
     AttemptExpired,
@@ -51,7 +71,7 @@ impl Budget {
     }
 }
 
-pub(crate) struct ConfiguredEpoch {
+pub struct ConfiguredEpoch {
     configuration: Arc<Snapshot>,
     coordinator: EpochCoordinator,
     forecasts: BTreeMap<String, f64>,
@@ -64,7 +84,7 @@ pub(crate) struct ConfiguredEpoch {
 
 impl ConfiguredEpoch {
     /// V2: derive auction, activation and expiry from one monotonic origin.
-    pub(crate) fn begin(
+    pub fn begin(
         input: PreparedEpoch,
         snapshot: &Arc<Snapshot>,
         epoch: i64,
@@ -120,7 +140,7 @@ impl ConfiguredEpoch {
     /// the original monotonic start and paired clocks sampled after freezing
     /// input. Auction budgeting uses the original start. Projection of the
     /// replica window uses the monotonic sample paired with UTC.
-    pub(crate) fn begin_v1(
+    pub fn begin_v1(
         input: PreparedEpoch,
         snapshot: &Arc<Snapshot>,
         epoch: i64,
@@ -325,13 +345,11 @@ impl ConfiguredEpoch {
             && self.coordinator.acknowledge(peer, position, bytes)
     }
 
-    pub(crate) fn into_activation(
-        self,
-    ) -> (EpochCoordinator, BTreeMap<String, f64>, Arc<Snapshot>) {
+    pub fn into_activation(self) -> (EpochCoordinator, BTreeMap<String, f64>, Arc<Snapshot>) {
         (self.coordinator, self.forecasts, self.configuration)
     }
 
-    pub(crate) fn into_v1_activation(
+    pub fn into_v1_activation(
         self,
     ) -> Option<(
         EpochCoordinator,
@@ -401,11 +419,11 @@ fn configured_solver_budget_renews_until_the_auction_deadline() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ForecastProvider;
-    use crate::execution_runtime_api::FunctionGeneration;
+    use crate::offload_epoch_input::ForecastProvider;
     use crate::offload_epoch_input::{PreparedEpoch, PreparedFunctionIdentity};
     use crate::offload_settings::{OneShotSettings, Snapshot};
     use crate::offload_solver::{Function, LocalProblem, Model};
+    use nanofaas_core_api::scheduling::FunctionGeneration;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;

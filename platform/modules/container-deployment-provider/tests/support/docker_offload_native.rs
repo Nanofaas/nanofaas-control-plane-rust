@@ -84,7 +84,7 @@ async fn docker_native_one_shot_epoch_opens_and_retires_real_replicas() {
         blocked.status()
     );
 
-    epoch.open_local(&state).await.unwrap();
+    epoch.open_local().await.unwrap();
     epoch.finish(&state, true).unwrap();
     assert!(epoch.readiness().is_some());
     let answer = app.clone().oneshot(invocation()).await.unwrap();

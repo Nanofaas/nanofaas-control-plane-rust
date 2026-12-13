@@ -194,13 +194,16 @@ mod offload_api {
     #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
     pub(crate) use crate::forwarding::*;
 }
-#[cfg(all(not(composed_modules), feature = "ordinary-offload-preview"))]
+#[cfg(all(
+    not(composed_modules),
+    any(feature = "ordinary-offload-preview", offload_profiles)
+))]
 #[path = "../../../platform/modules/offload/src/host.rs"]
 mod offload_module;
 #[cfg(all(composed_modules, feature = "offload"))]
 use nanofaas_offload as offload_module;
 #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
-#[path = "../../../platform/modules/offload/src/api.rs"]
+#[path = "modules/offload/api.rs"]
 mod forwarding;
 #[cfg(feature = "runtime-config")]
 #[path = "modules/runtime_config/runtime_config.rs"]
@@ -309,8 +312,27 @@ use offload_module::offload_round_inbox;
         all(test, feature = "offload", feature = "forecasting", offload_profiles)
     )
 ))]
-#[path = "modules/offload/offload_inbound.rs"]
+#[cfg(not(composed_modules))]
+#[path = "../../../platform/modules/offload/src/offload_inbound.rs"]
 mod offload_inbound;
+#[cfg(all(
+    unix,
+    any(
+        offload_one_shot,
+        all(test, feature = "offload", feature = "forecasting", offload_profiles)
+    )
+))]
+#[cfg(composed_modules)]
+use nanofaas_offload::offload_inbound;
+
+#[cfg(all(offload_one_shot, not(composed_modules)))]
+#[path = "../../../platform/modules/offload/src/offload_route_view.rs"]
+mod offload_route_view;
+#[cfg(all(offload_one_shot, composed_modules))]
+use nanofaas_offload::offload_route_view;
+#[cfg(all(test, offload_one_shot))]
+#[path = "../../../platform/modules/offload/tests/support/offload_route_view.rs"]
+mod offload_route_view_tests;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
 #[cfg(not(all(composed_modules, feature = "offload")))]
@@ -344,13 +366,34 @@ mod offload_router;
 #[cfg(all(composed_modules, feature = "offload"))]
 use offload_module::offload_router;
 
-#[cfg(offload_one_shot)]
+#[cfg(all(offload_one_shot, any(not(composed_modules), test)))]
+#[path = "../../../platform/modules/offload/src/offload_clock_health.rs"]
+mod offload_clock_health;
+#[cfg(all(offload_one_shot, composed_modules, not(test)))]
+use nanofaas_offload::offload_clock_health;
+#[cfg(all(offload_one_shot, any(not(composed_modules), test)))]
+#[path = "../../../platform/modules/offload/src/offload_epoch_events.rs"]
+mod offload_epoch_events;
+#[cfg(all(offload_one_shot, composed_modules, not(test)))]
+use nanofaas_offload::offload_epoch_events;
+#[cfg(all(offload_one_shot, any(not(composed_modules), test)))]
+#[path = "../../../platform/modules/offload/src/offload_initiation_codec.rs"]
+mod offload_initiation_codec;
+#[cfg(all(offload_one_shot, composed_modules, not(test)))]
+use nanofaas_offload::offload_initiation_codec;
+#[cfg(all(offload_one_shot, any(not(composed_modules), test)))]
 #[path = "../../../platform/modules/offload/src/offload_actuation.rs"]
 mod offload_actuation;
-
-#[cfg(offload_one_shot)]
+#[cfg(all(offload_one_shot, composed_modules, not(test)))]
+use nanofaas_offload::offload_actuation;
+#[cfg(all(offload_one_shot, any(not(composed_modules), test)))]
 #[path = "../../../platform/modules/offload/src/offload_epoch_lifecycle.rs"]
 mod offload_epoch_lifecycle;
+#[cfg(all(offload_one_shot, composed_modules, not(test)))]
+use nanofaas_offload::offload_epoch_lifecycle;
+#[cfg(offload_one_shot)]
+#[path = "modules/offload/epoch_host.rs"]
+mod epoch_host;
 
 #[cfg(all(composed_modules, feature = "p2p-discovery"))]
 pub use nanofaas_p2p_discovery::api as p2p_discovery_contract;
@@ -514,16 +557,39 @@ use nanofaas_p2p_discovery::p2p_vivaldi;
 #[path = "../../../platform/modules/offload/tests/support/offload_round_ingress.rs"]
 mod offload_round_ingress_tests;
 
-#[cfg(offload_one_shot)]
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix, feature = "forecasting", offload_profiles)
+))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_epoch_input.rs"]
 mod offload_epoch_input;
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix, feature = "forecasting", offload_profiles)
+))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use nanofaas_offload::offload_epoch_input;
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix, feature = "forecasting", offload_profiles)
+))]
+#[path = "modules/offload/offload_epoch_forecast.rs"]
+mod offload_epoch_forecast;
 
 #[cfg(any(
     offload_one_shot,
     all(test, unix, feature = "forecasting", offload_profiles)
 ))]
+#[cfg(not(all(composed_modules, feature = "offload")))]
 #[path = "../../../platform/modules/offload/src/offload_configured_epoch.rs"]
 mod offload_configured_epoch;
+#[cfg(any(
+    offload_one_shot,
+    all(test, unix, feature = "forecasting", offload_profiles)
+))]
+#[cfg(all(composed_modules, feature = "offload"))]
+use nanofaas_offload::offload_configured_epoch;
 
 #[cfg(any(offload_profiles, all(test, feature = "offload")))]
 #[cfg(not(all(composed_modules, feature = "offload")))]
@@ -534,7 +600,7 @@ mod service_profiles;
 use offload_module::service_profiles;
 
 #[cfg(offload_profiles)]
-#[path = "../../../platform/modules/offload/src/offload_profile_http.rs"]
+#[path = "modules/offload/offload_profile_http.rs"]
 mod offload_profile_http;
 
 #[cfg(any(offload_profiles, all(test, feature = "offload")))]
@@ -556,7 +622,7 @@ use offload_module::java_json;
         offload_profiles
     )
 ))]
-#[path = "../../../platform/modules/offload/src/offload_invocation.rs"]
+#[path = "modules/offload/offload_invocation.rs"]
 mod offload_invocation;
 
 #[cfg(any(
@@ -570,7 +636,7 @@ mod offload_invocation;
         offload_profiles
     )
 ))]
-#[path = "../../../platform/modules/offload/src/offload_http.rs"]
+#[path = "modules/offload/offload_http.rs"]
 mod offload_http;
 
 #[cfg(any(offload_one_shot, all(test, feature = "offload")))]
@@ -964,12 +1030,26 @@ mod removal_pending_root;
 #[path = "../../../platform/modules/p2p-discovery/tests/support/p2p_application_requests.rs"]
 mod p2p_application_requests_tests;
 
-#[cfg(offload_one_shot)]
+#[cfg(all(
+    offload_one_shot,
+    any(test, not(all(composed_modules, feature = "offload")))
+))]
 #[path = "../../../platform/modules/offload/src/offload_p2p_ingress.rs"]
 mod offload_p2p_ingress;
+#[cfg(all(offload_one_shot, composed_modules, feature = "offload", not(test)))]
+use nanofaas_offload::offload_p2p_ingress;
+
+#[cfg(all(
+    offload_one_shot,
+    any(test, not(all(composed_modules, feature = "offload")))
+))]
+#[path = "../../../platform/modules/offload/src/offload_runtime.rs"]
+mod offload_runtime_core;
+#[cfg(all(offload_one_shot, composed_modules, feature = "offload", not(test)))]
+use nanofaas_offload::offload_runtime as offload_runtime_core;
 
 #[cfg(offload_one_shot)]
-#[path = "../../../platform/modules/offload/src/offload_runtime.rs"]
+#[path = "modules/offload/offload_runtime.rs"]
 mod offload_runtime;
 
 #[cfg(all(test, offload_one_shot))]

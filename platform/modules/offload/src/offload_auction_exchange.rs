@@ -14,13 +14,11 @@ use crate::offload_round_inbox::Receipt;
 const PEER_POLL: Duration = Duration::from_millis(10);
 
 impl ConfiguredEpoch {
-    pub(crate) fn inbound_channel(
-        &self,
-    ) -> (mpsc::Sender<InboundPeer>, mpsc::Receiver<InboundPeer>) {
+    pub fn inbound_channel(&self) -> (mpsc::Sender<InboundPeer>, mpsc::Receiver<InboundPeer>) {
         mpsc::channel(self.coordinator.queue_capacity())
     }
 
-    pub(crate) async fn drive<S, F>(
+    pub async fn drive<S, F>(
         &mut self,
         inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,

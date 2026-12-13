@@ -1,21 +1,21 @@
 //! Connect a selected peer's application request to the one-shot owner.
 
-use std::{future::ready, sync::Arc, time::Duration};
+use std::{
+    future::{Future, ready},
+    pin::Pin,
+    sync::Arc,
+};
 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     offload_auction_codec::MAX_BYTES,
+    offload_epoch_lifecycle::ScheduleInbox,
     offload_inbound::InboundPeer,
     offload_round_inbox::{EpochTopic, Receipt},
-    p2p_api::{ApplicationRoute, ReplyFuture},
-    p2p_membership_sync::Member,
 };
 
-#[cfg(test)]
-pub(crate) const TOPIC: &str = EpochTopic::Auction.wire();
-#[cfg(test)]
-pub(crate) const READY_TOPIC: &str = EpochTopic::Readiness.wire();
+pub type ReplyFuture = Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
 
 pub(crate) struct AuctionIngress {
     active: watch::Sender<Option<mpsc::Sender<InboundPeer>>>,
@@ -33,37 +33,18 @@ impl AuctionIngress {
         self.active.send_replace(inbox);
     }
 
-    #[cfg(test)]
-    pub(crate) fn route(
-        &self,
-        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
-        wait: Duration,
-    ) -> ApplicationRoute {
-        self.route_for(EpochTopic::Auction, selected, wait)
+    /// Route handlers retain a receiver. They never own publication or prolong the inbox sender.
+    pub(crate) fn replies(&self) -> AuctionReplies {
+        AuctionReplies(self.active.subscribe())
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn readiness_route(
-        &self,
-        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
-        wait: Duration,
-    ) -> ApplicationRoute {
-        self.route_for(EpochTopic::Readiness, selected, wait)
-    }
+pub struct AuctionReplies(watch::Receiver<Option<mpsc::Sender<InboundPeer>>>);
 
-    pub(crate) fn route_for(
-        &self,
-        topic: EpochTopic,
-        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
-        wait: Duration,
-    ) -> ApplicationRoute {
-        let active = self.active.subscribe();
-        ApplicationRoute::deferred(topic.wire(), wait, move |member, payload| {
-            if !selected(member) {
-                return None;
-            }
-            Some(prepare_reply(&active, topic, member, payload))
-        })
+impl AuctionReplies {
+    /// Accepts a request after the transport has checked the peer's selection.
+    pub fn prepare(&self, topic: EpochTopic, sender: &str, payload: &[u8]) -> ReplyFuture {
+        prepare_reply(&self.0, topic, sender, payload)
     }
 }
 
@@ -74,7 +55,7 @@ fn rejected() -> ReplyFuture {
 fn prepare_reply(
     active: &watch::Receiver<Option<mpsc::Sender<InboundPeer>>>,
     topic: EpochTopic,
-    member: &Member,
+    sender: &str,
     payload: &[u8],
 ) -> ReplyFuture {
     if payload.is_empty() || payload.len() > MAX_BYTES {
@@ -99,51 +80,78 @@ fn prepare_reply(
     }
     permit.send(InboundPeer {
         topic,
-        sender: member.id.clone(),
+        sender: sender.to_owned(),
         bytes,
         reply,
     });
     Box::pin(async move { receipt.await.unwrap_or(Receipt::Rejected).wire().to_vec() })
 }
 
-#[cfg(offload_one_shot)]
-pub(crate) const INITIATION_TOPIC: &str = "nanofaas.oneshot.epochs.v2";
+pub const INITIATION_TOPIC: &str = "nanofaas.oneshot.epochs.v2";
 
-#[cfg(offload_one_shot)]
-pub(crate) struct ScheduleIngress(
-    watch::Sender<Option<crate::offload_epoch_lifecycle::ScheduleInbox>>,
-);
+pub(crate) struct ScheduleIngress(watch::Sender<Option<ScheduleInbox>>);
 
-#[cfg(offload_one_shot)]
 impl ScheduleIngress {
     pub(crate) fn new() -> Self {
         Self(watch::Sender::new(None))
     }
 
-    pub(crate) fn publish(&self, inbox: Option<crate::offload_epoch_lifecycle::ScheduleInbox>) {
+    pub(crate) fn publish(&self, inbox: Option<ScheduleInbox>) {
         self.0.send_replace(inbox);
     }
 
-    pub(crate) fn route(
-        &self,
-        selected: impl Fn(&Arc<Member>) -> bool + Send + Sync + 'static,
-        wait: Duration,
-    ) -> ApplicationRoute {
-        let published = self.0.subscribe();
-        ApplicationRoute::deferred(INITIATION_TOPIC, wait, move |member, bytes| {
-            if !selected(member) {
-                return None;
+    pub(crate) fn replies(&self) -> ScheduleReplies {
+        ScheduleReplies(self.0.subscribe())
+    }
+}
+
+pub struct ScheduleReplies(watch::Receiver<Option<ScheduleInbox>>);
+
+impl ScheduleReplies {
+    /// Accepts a request after the transport has checked the peer's selection.
+    pub fn prepare(&self, sender: &str, bytes: &[u8]) -> ReplyFuture {
+        let reply = self
+            .0
+            .borrow()
+            .as_ref()
+            .and_then(|inbox| inbox.enqueue(sender, bytes));
+        Box::pin(async move {
+            match reply {
+                Some(reply) => reply.await.unwrap_or_else(|_| vec![0]),
+                None => vec![0],
             }
-            let reply = published
-                .borrow()
-                .as_ref()
-                .and_then(|inbox| inbox.enqueue(&member.id, bytes));
-            Some(Box::pin(async move {
-                match reply {
-                    Some(reply) => reply.await.unwrap_or_else(|_| vec![0]),
-                    None => vec![0],
-                }
-            }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_existing_route_uses_the_currently_published_inbox() {
+        let ingress = AuctionIngress::new();
+        let route = ingress.replies();
+        let (old_sender, mut old) = mpsc::channel(1);
+        let (new_sender, mut new) = mpsc::channel(1);
+        ingress.publish(Some(old_sender));
+        ingress.publish(Some(new_sender));
+
+        let reply = route.prepare(EpochTopic::Readiness, "peer", &[1, 2]);
+        let packet = new
+            .try_recv()
+            .expect("the request reaches the replacement inbox");
+        assert_eq!(packet.topic, EpochTopic::Readiness);
+        assert_eq!(packet.sender, "peer");
+        assert_eq!(packet.bytes.as_ref(), [1, 2]);
+        assert!(old.try_recv().is_err());
+
+        ingress.publish(None);
+        assert_eq!(
+            route.prepare(EpochTopic::Readiness, "late", &[3]).await,
+            Receipt::Rejected.wire()
+        );
+        drop(packet);
+        assert_eq!(reply.await, Receipt::Rejected.wire());
     }
 }

@@ -1,27 +1,15 @@
 //! Forwarding contracts for the selected offload implementation.
 
-#[cfg(feature = "ordinary-offload-preview")]
 use axum::http::HeaderMap;
+pub use nanofaas_core_api::forwarding::OffloadTrigger;
 
-use crate::admission::OffloadTrigger;
-#[cfg(any(
-    offload_one_shot,
-    feature = "ordinary-offload-preview",
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
 #[derive(Clone, Copy)]
-pub(crate) enum InboundHop<'a> {
+pub enum InboundHop<'a> {
     Original,
     Legacy,
-    #[cfg_attr(
-        not(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        )),
-        allow(
-            dead_code,
-            reason = "terminal-only builds validate the fields without routing on them"
-        )
+    #[allow(
+        dead_code,
+        reason = "Ordinary forwarding validates these fields without routing on them"
     )]
     Native {
         node: &'a str,
@@ -31,23 +19,27 @@ pub(crate) enum InboundHop<'a> {
     },
 }
 
-/// The ordinary hop target. It deliberately has no `RouteFence`: the caller
-/// reuses only the generation check that the one-shot fence performs.
-#[cfg(feature = "ordinary-offload-preview")]
+/// The ordinary hop target. The caller needs only a generation check at send time.
 #[derive(Debug, Clone)]
 pub struct OrdinaryCloudForward {
-    pub(crate) endpoint: String,
+    pub endpoint: String,
     /// The canonical target used in the origin's fresh response.
-    pub(crate) target: String,
-    pub(crate) headers: HeaderMap,
-    pub(crate) trigger: OffloadTrigger,
+    pub target: String,
+    pub headers: HeaderMap,
+    pub trigger: OffloadTrigger,
 }
 
-/// A validated ordinary target. `target` preserves the configured base after trimming,
-/// not the normalized URL used for the request path.
-#[cfg(feature = "ordinary-offload-preview")]
+/// A validated ordinary target. The target preserves the configured base after trimming.
 #[derive(Debug, Clone)]
-pub(crate) struct OrdinaryTarget {
-    pub(crate) endpoint: url::Url,
-    pub(crate) target: String,
+pub struct OrdinaryTarget {
+    pub(super) endpoint: url::Url,
+    pub target: String,
+}
+
+/// The host's immutable forwarding policy, supplied without its process configuration.
+#[derive(Clone, Copy)]
+pub struct OrdinarySettings<'a> {
+    pub enabled: bool,
+    pub pressure_enabled: bool,
+    pub target_url: Option<&'a str>,
 }

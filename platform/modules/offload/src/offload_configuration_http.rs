@@ -27,10 +27,9 @@ use super::{
     ActivationFailure, ActivationTicket, Administration, ClockHealth, Command, Configure,
     ConfigureError, LegacyPrepare, LogicalEpochService,
 };
-use crate::AppState;
-use crate::offload_actuation::ActivationOutcome;
-use crate::offload_epoch_lifecycle::RouteView;
+use crate::offload_actuation::{ActivationOutcome, EpochHost};
 use crate::offload_profile_http::{conflict, document, invalid, json_revision, require_json};
+use crate::offload_route_view::RouteView;
 use crate::offload_routing_plan::{FunctionPlan, RoutingPlan};
 use crate::offload_settings::{LegacyUtcWindow, LogicalWindow, MAX_BYTES, OneShotSettings};
 use crate::service_profiles::content_hash;
@@ -44,14 +43,14 @@ struct Admin {
     preparation: Arc<Semaphore>,
     administration: watch::Receiver<Administration>,
     routes: RouteView,
-    state: AppState,
+    state: Arc<dyn EpochHost>,
     clock: Arc<ClockHealth>,
     events: Arc<EventLog>,
 }
 
 impl LogicalEpochService {
     #[cfg(test)]
-    pub(crate) fn administrative_routes(
+    pub fn administrative_routes(
         &self,
         local: PeerContact,
         membership: impl Fn() -> Members + Send + Sync + 'static,
@@ -59,7 +58,7 @@ impl LogicalEpochService {
         self.administrative_routes_with_active_endpoint(membership, move || Some(local.clone()))
     }
 
-    pub(crate) fn administrative_routes_with_active_endpoint(
+    pub fn administrative_routes_with_active_endpoint(
         &self,
         membership: impl Fn() -> Members + Send + Sync + 'static,
         active_endpoint: impl Fn() -> Option<PeerContact> + Send + Sync + 'static,
@@ -335,7 +334,7 @@ async fn prepare_legacy(
     Path(epoch): Path<String>,
     request: Request,
 ) -> Response {
-    let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
+    let Some(epoch) = admin.state.spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let (permit, window) =
@@ -375,7 +374,7 @@ async fn prepare(
     Path((session, epoch)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
+    let Some(epoch) = admin.state.spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let (permit, window) = match prepare_request::<LogicalWindow>(
@@ -501,7 +500,7 @@ async fn status(State(admin): State<Admin>) -> Response {
     // The pinned plan revision may be older than the current configuration.
     // Read it first so a concurrent install cannot report the reverse.
     let local = (admin.active_endpoint)();
-    let node = &admin.state.config().forecasting.node_id;
+    let node = admin.state.node_id();
     let router = local
         .as_ref()
         .and_then(|contact| admin.routes.active_router((node, &contact.incarnation)));
@@ -572,7 +571,7 @@ async fn clock_health(State(admin): State<Admin>, request: Request) -> Response 
 }
 
 async fn replace(State(admin): State<Admin>, request: Request) -> Response {
-    let expected = match json_revision(request.headers()) {
+    let expected = match json_revision(request.headers(), |value| admin.state.spring_long(value)) {
         Ok(expected) => expected,
         Err(status) => return status.into_response(),
     };
@@ -619,7 +618,7 @@ async fn activate(
     State(admin): State<Admin>,
     Path((session, epoch)): Path<(String, String)>,
 ) -> Response {
-    let Ok(Some(epoch)) = crate::spring_number::spring_long(&epoch) else {
+    let Some(epoch) = admin.state.spring_long(&epoch) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     match super::activate(&admin.activation, &session, epoch, Some(&admin.preparation)).await {

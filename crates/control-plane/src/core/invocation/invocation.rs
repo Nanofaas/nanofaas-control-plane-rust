@@ -459,6 +459,20 @@ pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
         .collect()
 }
 
+#[cfg(feature = "ordinary-offload-preview")]
+pub(crate) fn ordinary_forward(
+    target: crate::offload_api::OrdinaryTarget,
+    name: &str,
+    caller: &HeaderMap,
+) -> crate::offload_api::OrdinaryCloudForward {
+    crate::offload_api::OrdinaryCloudForward::new(
+        target,
+        name,
+        caller,
+        crate::offload_http::visit_application_headers,
+    )
+}
+
 pub(crate) fn application_request_headers(
     headers: &HeaderMap,
 ) -> impl Iterator<Item = (&axum::http::HeaderName, &HeaderValue)> {
@@ -5824,7 +5838,7 @@ mod tests {
     fn ordinary_pressure_keeps_local_raw_input_until_redirect() {
         let input: Arc<RawValue> = Arc::from(RawValue::from_string("[ 12, 34 ]".into()).unwrap());
         let target = crate::offload_api::OrdinaryTarget::pressure(
-            &crate::config::OrdinaryOffloadConfig::default(),
+            (&crate::config::OrdinaryOffloadConfig::default()).into(),
             Some(&nanofaas_protocol::OffloadPolicy {
                 enabled: None,
                 target_url: Some("http://127.0.0.1:8080".into()),
@@ -5839,11 +5853,7 @@ mod tests {
                 metadata: Some(BTreeMap::from([("trace".into(), "fixture".into())])),
                 headers: BTreeMap::new(),
             },
-            forward: crate::offload_api::OrdinaryCloudForward::new(
-                target,
-                "echo",
-                &HeaderMap::new(),
-            ),
+            forward: crate::invocation::ordinary_forward(target, "echo", &HeaderMap::new()),
         }));
 
         let mut queued = candidate.clone();

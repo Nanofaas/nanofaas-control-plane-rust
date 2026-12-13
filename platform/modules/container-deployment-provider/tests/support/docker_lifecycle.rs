@@ -2236,7 +2236,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert!(epoch.finish(&state, true).is_err());
     assert!(!capacity.can_dispatch(&target));
 
-    epoch.open_local(&state).await.unwrap();
+    epoch.open_local().await.unwrap();
     assert!(capacity.can_dispatch(&target));
     assert!(epoch.readiness().is_some());
     epoch.finish(&state, true).unwrap();
@@ -6348,7 +6348,11 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
     use crate::offload_inbound::InboundPeer;
-    use crate::offload_p2p_ingress::{AuctionIngress, READY_TOPIC, TOPIC};
+    use crate::offload_p2p_ingress::AuctionIngress;
+    use crate::offload_round_inbox::EpochTopic;
+    use crate::offload_runtime::auction_route;
+    const TOPIC: &str = EpochTopic::Auction.wire();
+    const READY_TOPIC: &str = EpochTopic::Readiness.wire();
     use crate::offload_round_inbox::Receipt;
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
@@ -6678,8 +6682,18 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         8,
         None,
         Some(ApplicationResponder::new(vec![
-            edge_ingress.route(|p| p.id == "neighbor", peer_timeout),
-            edge_readiness.readiness_route(|p| p.id == "neighbor", peer_timeout),
+            auction_route(
+                edge_ingress.replies(),
+                EpochTopic::Auction,
+                |p| p.id == "neighbor",
+                peer_timeout,
+            ),
+            auction_route(
+                edge_readiness.replies(),
+                EpochTopic::Readiness,
+                |p| p.id == "neighbor",
+                peer_timeout,
+            ),
         ])),
     )
     .await
@@ -6693,8 +6707,18 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         8,
         None,
         Some(ApplicationResponder::new(vec![
-            neighbor_ingress.route(|p| p.id == "edge", peer_timeout),
-            neighbor_readiness.readiness_route(|p| p.id == "edge", peer_timeout),
+            auction_route(
+                neighbor_ingress.replies(),
+                EpochTopic::Auction,
+                |p| p.id == "edge",
+                peer_timeout,
+            ),
+            auction_route(
+                neighbor_readiness.replies(),
+                EpochTopic::Readiness,
+                |p| p.id == "edge",
+                peer_timeout,
+            ),
         ])),
     )
     .await
@@ -7063,9 +7087,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 #[tokio::test]
 async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_generation() {
-    use crate::offload_actuation::{ActivationStatus, LegacyWindow};
+    use crate::offload_actuation::ActivationStatus;
     use crate::offload_auction_state::SellerPrices;
     use crate::offload_bids::BidOptions;
+    use crate::offload_configured_epoch::LegacyWindow;
     use crate::offload_coordinator::{EpochCoordinator, Progress};
     use crate::offload_epoch_lifecycle::{
         InvocationRoute, LogicalEpochService, LogicalEpochs, PeerContact,
@@ -7287,9 +7312,9 @@ async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
-    use crate::offload_actuation::LegacyWindow;
     use crate::offload_auction_state::SellerPrices;
     use crate::offload_bids::BidOptions;
+    use crate::offload_configured_epoch::LegacyWindow;
     use crate::offload_coordinator::{EpochCoordinator, Progress};
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
     use crate::offload_round_inbox::RoundEpoch;

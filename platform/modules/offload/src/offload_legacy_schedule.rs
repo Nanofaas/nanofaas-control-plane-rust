@@ -261,7 +261,7 @@ impl Owner {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, offload_one_shot))]
 pub(super) mod tests {
     use super::super::{
         Administration, ClockHealth, EventLog, LogicalEpochService, LogicalEpochs, PeerContact,
@@ -316,7 +316,7 @@ pub(super) mod tests {
                 Duration::from_secs(5),
                 Duration::from_secs(5),
             ),
-            state,
+            state: Arc::new(state),
             inbound: mpsc::channel(1).1,
             inbox: mpsc::channel(1).1,
             published: watch::channel(None).0,

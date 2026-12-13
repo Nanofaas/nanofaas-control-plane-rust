@@ -966,7 +966,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     {
         #[cfg(feature = "ordinary-offload-preview")]
         let offloads_eagerly = crate::offload_api::OrdinaryTarget::eager(
-            &config.ordinary_offload,
+            (&config.ordinary_offload).into(),
             dispatch.offload.as_ref(),
             &headers,
         )
@@ -1313,11 +1313,11 @@ fn fresh_sync_input(
 
     #[cfg(feature = "ordinary-offload-preview")]
     if let Some(target) = crate::offload_api::OrdinaryTarget::eager(
-        &state.config().ordinary_offload,
+        (&state.config().ordinary_offload).into(),
         dispatch.offload.as_ref(),
         headers,
     ) {
-        let forward = crate::offload_api::OrdinaryCloudForward::new(target, name, headers);
+        let forward = crate::invocation::ordinary_forward(target, name, headers);
         let body = upstream_body(input, metadata, filtered_caller_headers(headers))
             .map_err(|_| Box::new(bad_request()))?;
         return Ok(DispatchInput::PlannedOrdinaryCloud(
@@ -1334,12 +1334,12 @@ fn fresh_sync_input(
     if state.config().admission_profile == crate::config::AdmissionProfile::SyncQueue
         && state.queue().sync_enabled()
         && let Some(target) = crate::offload_api::OrdinaryTarget::pressure(
-            &state.config().ordinary_offload,
+            (&state.config().ordinary_offload).into(),
             dispatch.offload.as_ref(),
             headers,
         )
     {
-        let forward = crate::offload_api::OrdinaryCloudForward::new(target, name, headers);
+        let forward = crate::invocation::ordinary_forward(target, name, headers);
         let pressure_input = ordinary_pressure_input(dispatch, input, metadata, headers)
             .map_err(|_| Box::new(bad_request()))?;
         return Ok(DispatchInput::PlannedOrdinaryPressure(Box::new(

@@ -1,80 +1,76 @@
-//! Compose the private manual one-shot preview with the existing server owners.
+//! Compose membership transport with the one-shot owner and its ingress lifetimes.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, io, sync::Arc, time::Duration};
 
 use axum::Router;
 use tokio::sync::mpsc;
 
 use crate::{
-    AppState,
+    offload_actuation::EpochHost,
     offload_epoch_lifecycle::{
-        ClockHealth, EpochTopic, LogicalEpochService, LogicalEpochs, PeerContact, ScheduleTransport,
+        ClockHealth, LogicalEpochService, LogicalEpochs, PeerContact, ScheduleTransport,
     },
-    offload_invocation::OffloadIngress,
-    offload_p2p_ingress::{AuctionIngress, INITIATION_TOPIC, ScheduleIngress},
-    p2p_api::{ApplicationPeers, ApplicationRequests, ApplicationRoute, PeerSelection},
+    offload_p2p_ingress::{
+        AuctionIngress, AuctionReplies, INITIATION_TOPIC, ScheduleIngress, ScheduleReplies,
+    },
+    offload_route_view::RouteView,
 };
 
-pub(crate) struct OffloadRuntime {
+pub struct RuntimeSettings {
+    pub clock_threshold: Option<Duration>,
+    pub clock_max_age: Duration,
+    pub drain_grace: Duration,
+    pub preparation_budget: Duration,
+    pub peer_timeout: Duration,
+}
+
+pub struct OffloadRuntime {
     ingress: AuctionIngress,
     scheduled_ingress: ScheduleIngress,
     owner: LogicalEpochService,
     admin: Router,
 }
 
-pub(crate) struct OffloadStartup {
+pub struct OffloadStartup {
     ingress: AuctionIngress,
     scheduled_ingress: ScheduleIngress,
 }
 
 impl OffloadStartup {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             ingress: AuctionIngress::new(),
             scheduled_ingress: ScheduleIngress::new(),
         }
     }
 
-    pub(crate) fn routes(&self, selected: PeerSelection, wait: Duration) -> Vec<ApplicationRoute> {
-        let mut routes = [
-            EpochTopic::LegacyAuction,
-            EpochTopic::LegacyReadiness,
-            EpochTopic::Auction,
-            EpochTopic::Readiness,
-        ]
-        .into_iter()
-        .map(|topic| {
-            let selected = Arc::clone(&selected);
-            self.ingress
-                .route_for(topic, move |member| selected(member), wait)
-        })
-        .collect::<Vec<_>>();
-        routes.push(
-            self.scheduled_ingress
-                .route(move |member| selected(member), wait),
-        );
-        routes
+    pub fn auction_replies(&self) -> AuctionReplies {
+        self.ingress.replies()
     }
 
-    pub(crate) fn start(
+    pub fn schedule_replies(&self) -> ScheduleReplies {
+        self.scheduled_ingress.replies()
+    }
+
+    /// Installs the owner and lets the host attach its detached route view
+    /// before either network ingress can admit messages.
+    pub fn start<S, F>(
         self,
-        state: &AppState,
-        membership: &impl ApplicationPeers,
-    ) -> io::Result<OffloadRuntime> {
+        host: impl EpochHost,
+        settings: RuntimeSettings,
+        roster: impl Fn() -> Arc<BTreeMap<String, PeerContact>> + Clone + Send + Sync + 'static,
+        active_contact: impl Fn() -> Option<PeerContact> + Clone + Send + Sync + 'static,
+        send: S,
+        attach: impl FnOnce(RouteView),
+    ) -> io::Result<OffloadRuntime>
+    where
+        S: Fn(String, &'static str, Arc<[u8]>) -> F + Clone + Send + Sync + 'static,
+        F: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    {
         let Self {
             ingress,
             scheduled_ingress,
         } = self;
-        let settings = &state.config().offload_one_shot;
-        let active_endpoint = membership.active_endpoint_reader();
-        active_endpoint()
-            .filter(|endpoint| endpoint.node_id == state.config().forecasting.node_id)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the advertised endpoint and forecasting must use the same node id",
-                )
-            })?;
         let clock = settings
             .clock_threshold
             .and_then(|threshold| jiff::SignedDuration::try_from(threshold).ok())
@@ -83,68 +79,29 @@ impl OffloadStartup {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid one-shot clock bounds")
             })?;
-
         let (sender, inbox) = mpsc::channel(1);
-        let client = membership.application_client();
-        let endpoints = membership.endpoint_reader();
-        let current_peers = endpoints.clone();
-        let roster = move || {
-            Arc::new(
-                endpoints()
-                    .into_iter()
-                    .map(|endpoint| (endpoint.node_id.clone(), contact(&endpoint)))
-                    .collect(),
-            )
-        };
-        let peer_timeout = settings.peer_timeout;
-        let schedule_client = client.clone();
-        let contact_endpoint = active_endpoint.clone();
-        let active_contact = move || contact_endpoint().map(|endpoint| contact(endpoint.as_ref()));
+        let schedule_send = send.clone();
         let schedule = ScheduleTransport::new(
             active_contact.clone(),
             roster.clone(),
-            move |peer, bytes| {
-                let client = schedule_client.clone();
-                async move {
-                    client
-                        .request(&peer, INITIATION_TOPIC, bytes.to_vec(), peer_timeout)
-                        .await
-                        .ok()
-                }
-            },
+            move |peer, bytes| schedule_send(peer, INITIATION_TOPIC, bytes),
         );
         let owner = LogicalEpochService::start(
             LogicalEpochs::unclaimed(
                 settings.drain_grace,
                 settings.preparation_budget,
-                peer_timeout,
+                settings.peer_timeout,
             ),
-            state.clone(),
+            host,
             inbox,
-            move |topic, peer, bytes| {
-                let client = client.clone();
-                async move {
-                    client
-                        .request(&peer, topic.wire(), bytes.to_vec(), peer_timeout)
-                        .await
-                        .ok()
-                }
-            },
-            // Selection is checked on ingress. The session owner compares the
-            // live, detached roster with the snapshot captured at preparation.
+            move |topic, peer, bytes| send(peer, topic.wire(), bytes),
+            // Ingress checks selection. The owner fences its captured peer roster at preparation.
             || true,
             clock,
             Some(schedule),
         );
         let admin = owner.administrative_routes_with_active_endpoint(roster, active_contact);
-        state.attach_offload_ingress(
-            OffloadIngress::new(
-                Arc::clone(state.offload_inputs()),
-                owner.route_view(),
-                active_endpoint,
-            )
-            .with_peer_endpoints(current_peers),
-        );
+        attach(owner.route_view());
         ingress.publish(Some(sender));
         scheduled_ingress.publish(owner.initiation_inbox());
         Ok(OffloadRuntime {
@@ -157,23 +114,16 @@ impl OffloadStartup {
 }
 
 impl OffloadRuntime {
-    pub(crate) fn admin_routes(&self) -> Router {
+    pub fn admin_routes(&self) -> Router {
         self.admin.clone()
     }
 
-    pub(crate) async fn close(mut self) -> io::Result<()> {
+    pub async fn close(mut self) -> io::Result<()> {
         self.ingress.publish(None);
         self.scheduled_ingress.publish(None);
         self.owner
             .shutdown_final()
             .await
             .map_err(|error| io::Error::other(format!("one-shot shutdown failed: {error:?}")))
-    }
-}
-
-fn contact(endpoint: &crate::p2p_api::Endpoint) -> PeerContact {
-    PeerContact {
-        incarnation: endpoint.incarnation.clone(),
-        invocation_uri: Some(endpoint.invocation_url()),
     }
 }
