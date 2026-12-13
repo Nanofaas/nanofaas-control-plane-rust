@@ -876,9 +876,7 @@ impl FakeServer {
                             .expect("response queue")
                             .pop_front()
                             .unwrap_or_else(|| FakeResponse::new(500));
-                        if let Some(request) = handle_connection(stream, &response) {
-                            recorded.lock().expect("request log").push(request);
-                        }
+                        handle_connection(stream, &response, &recorded);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -921,13 +919,20 @@ impl Drop for FakeServer {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, response: &FakeResponse) -> Option<RecordedRequest> {
-    let request = read_request(&mut stream).ok()?;
+fn handle_connection(
+    mut stream: TcpStream,
+    response: &FakeResponse,
+    recorded: &Mutex<Vec<RecordedRequest>>,
+) {
+    let Ok(request) = read_request(&mut stream) else {
+        return;
+    };
+    // The CLI can exit as soon as it receives the response.
+    recorded.lock().expect("request log").push(request);
     if !response.delay.is_zero() {
         thread::sleep(response.delay);
     }
     write_response(&mut stream, response);
-    Some(request)
 }
 
 fn read_request(stream: &mut TcpStream) -> std::io::Result<RecordedRequest> {

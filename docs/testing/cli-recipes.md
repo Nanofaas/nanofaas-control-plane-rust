@@ -1,6 +1,6 @@
 # CLI Rust per ricetta
 
-Il riferimento per la CLI è [Java 848c8421](https://github.com/Nanofaas/nanofaas/commit/848c842156e41e2ac1263815e39059600245a526).
+Il riferimento per la CLI è [Java 276632dc](https://github.com/Nanofaas/nanofaas/commit/276632dc3203cc7f242ff2b6c05d08e6c45b220e).
 Le ricette Rust mantengono lo schema `kind: nanofaas-rust` versione 1.
 Il driver convalida la selezione del server e passa a Cargo soltanto le
 funzionalità client pertinenti. Il client non dipende dal control plane.
@@ -69,7 +69,8 @@ Se la seconda build fallisce, il server può essere già presente.
 ## Verifica continua del contratto Java
 
 La CI di push e pull request verifica le tre ricette contro il commit
-`848c842156e41e2ac1263815e39059600245a526`. Il workflow
+`276632dc3203cc7f242ff2b6c05d08e6c45b220e`. I test controllano che il comando locale
+e la CI usino lo stesso riferimento. Il workflow
 [Java CLI contract](../../.github/workflows/cli-api.yml) esegue lo stesso
 controllo ogni lunedì alle 05:21 UTC e su richiesta. Risolve `main` Java una
 volta, registra lo SHA e lo usa sia per il checkout sia per le sonde.
