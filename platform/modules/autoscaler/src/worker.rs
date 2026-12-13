@@ -1,38 +1,34 @@
 //! Periodic INTERNAL scaling. The worker owns observations and timing only.
 //! Replica writes go through the catalog, and the providers own readiness.
 
-use super::{AppState, AppStateInner};
-use crate::autoscaler_api::{ScalingDecision, Workload};
-impl From<&crate::capacity::FunctionMetricSnapshot> for Workload {
-    fn from(sample: &crate::capacity::FunctionMetricSnapshot) -> Self {
-        Self {
-            generation: sample.generation.id,
-            dispatched: sample.dispatched,
-            in_flight: sample.in_flight,
-        }
-    }
-}
-use crate::scaling_decision::calculate;
-use crate::scaling_observation::ScalingObservation;
+use super::api::{ScalingDecision, Workload};
+use super::scaling_decision::calculate;
+use super::scaling_observation::ScalingObservation;
+use nanofaas_core_api::scheduling::FunctionGeneration;
+use nanofaas_protocol::ScalingConfig;
 use std::collections::HashMap;
-use std::sync::Weak;
+use std::future::Future;
+
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 const MAX_REPLICA_OBSERVATIONS: usize = 8;
-const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
+pub const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
 const SCALE_UP_COOLDOWN: Duration = Duration::from_secs(30);
 const SCALE_DOWN_COOLDOWN: Duration = Duration::from_secs(60);
-const ROLLOUT_PROGRESS_WINDOW: Duration = Duration::from_secs(60);
-const SCALE_TO_ZERO_IDLE: Duration = Duration::from_secs(60);
+pub const ROLLOUT_PROGRESS_WINDOW: Duration = Duration::from_secs(60);
+pub const SCALE_TO_ZERO_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-struct FunctionScaling {
+pub struct FunctionScaling {
     observation: ScalingObservation,
     last_up: Option<Instant>,
     last_down: Option<Instant>,
     rollout: Option<Rollout>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub idle_since: Option<Instant>,
+    #[cfg(not(any(test, feature = "test-support")))]
     idle_since: Option<Instant>,
 }
 
@@ -43,7 +39,7 @@ struct Rollout {
 }
 
 impl FunctionScaling {
-    fn should_apply(
+    pub fn should_apply(
         &mut self,
         now: Instant,
         desired: i32,
@@ -71,7 +67,7 @@ impl FunctionScaling {
                 .is_none_or(|last| now - last >= SCALE_DOWN_COOLDOWN)
     }
 
-    fn zero_window_elapsed(&mut self, now: Instant, idle: bool) -> bool {
+    pub fn zero_window_elapsed(&mut self, now: Instant, idle: bool) -> bool {
         if !idle {
             self.idle_since = None;
             return false;
@@ -79,7 +75,7 @@ impl FunctionScaling {
         now - *self.idle_since.get_or_insert(now) >= SCALE_TO_ZERO_IDLE
     }
 
-    fn rollout_stuck(&mut self, now: Instant, desired: i32, ready: i32) -> bool {
+    pub fn rollout_stuck(&mut self, now: Instant, desired: i32, ready: i32) -> bool {
         if ready >= desired {
             self.rollout = None;
             return false;
@@ -98,7 +94,7 @@ impl FunctionScaling {
         false
     }
 
-    fn applied(&mut self, now: Instant, up: bool) {
+    pub fn applied(&mut self, now: Instant, up: bool) {
         if up {
             self.last_up = Some(now);
         } else {
@@ -108,31 +104,54 @@ impl FunctionScaling {
     }
 }
 
-pub(super) async fn run(owner: Weak<AppStateInner>, period: Duration) {
+/// A detached target retains the host's generation and write fence.
+pub trait Target: Send + Sync + 'static {
+    fn generation(&self) -> &FunctionGeneration;
+    fn scaling(&self) -> &ScalingConfig;
+    fn retry(&self) -> Option<(i32, bool)>;
+    /// None means no wake-up is pending. Some(true) is waiting for readiness.
+    fn awaiting_ready(&self) -> Option<bool>;
+}
+
+pub trait Backend: Clone + Send + Sync + 'static {
+    type Target: Target;
+    fn targets(&self) -> Vec<Self::Target>;
+    fn reservations(&self) -> HashMap<String, usize>;
+    fn pending(&self, name: &str) -> bool;
+    fn workload(&self, generation: &FunctionGeneration) -> Option<Workload>;
+    fn record(&self, target: &Self::Target, decision: ScalingDecision);
+    fn counts(&self, name: &str) -> impl Future<Output = Option<(i32, i32)>> + Send;
+    fn confirm(&self, target: &Self::Target) -> impl Future<Output = ()> + Send;
+    fn apply(
+        &self,
+        target: Self::Target,
+        replicas: i32,
+        up: bool,
+    ) -> impl Future<Output = bool> + Send;
+}
+
+pub async fn run<B: Backend>(acquire: impl Fn() -> Option<B>, period: Duration) {
     let started = Instant::now();
     let mut timer = interval_at(started + period, period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut functions = HashMap::<u64, FunctionScaling>::new();
     loop {
         timer.tick().await;
-        let Some(inner) = owner.upgrade() else { break };
-        if inner.invocation.is_closed() {
-            break;
-        }
-        evaluate(&AppState { inner }, &mut functions, started).await;
+        let Some(state) = acquire() else { break };
+        evaluate(&state, &mut functions, started).await;
     }
 }
 
-async fn evaluate(
-    state: &AppState,
+pub async fn evaluate<B: Backend>(
+    state: &B,
     functions: &mut HashMap<u64, FunctionScaling>,
     started: Instant,
 ) {
-    let targets = state.with_registry(|registry| registry.autoscale_targets());
+    let targets = state.targets();
     let mut active = HashMap::with_capacity(targets.len());
     let mut targets = targets.into_iter();
     let mut probes = JoinSet::new();
-    let reserved = state.inner.queue.reserved_counts();
+    let reserved = state.reservations();
     loop {
         for target in targets
             .by_ref()
@@ -145,11 +164,11 @@ async fn evaluate(
                 }
                 let status = timeout(
                     OBSERVATION_TIMEOUT,
-                    state.replica_counts(&target.generation.function),
+                    state.counts(&target.generation().function),
                 )
                 .await
                 .ok()
-                .and_then(Result::ok);
+                .flatten();
                 (target, status)
             });
         }
@@ -163,23 +182,20 @@ async fn evaluate(
                 continue;
             }
         };
-        let generation = &target.generation;
+        let generation = target.generation();
         let history = active
             .entry(generation.id)
             .or_insert_with(|| functions.remove(&generation.id).unwrap_or_default());
         if let Some((replicas, scale_up)) = target.retry() {
             let now = Instant::now();
             if replicas == 0 {
-                let idle = !state
-                    .inner
-                    .invocation
-                    .has_pending_work(&generation.function);
+                let idle = !state.pending(&generation.function);
                 if !history.zero_window_elapsed(now, idle) {
                     continue;
                 }
                 history.idle_since = None;
             }
-            if state.autoscale(target, replicas, scale_up).await.is_ok() {
+            if state.apply(target, replicas, scale_up).await {
                 history.applied(now, scale_up);
             }
             continue;
@@ -188,82 +204,49 @@ async fn evaluate(
             history.idle_since = None;
             continue;
         };
-        if let Some(wake) = target.pending_wake_up() {
-            if wake.awaiting_ready()
-                && desired > 0
-                && ready > 0
-                && let Some(catalog) = &state.inner.catalog
-            {
-                let _ = timeout(
-                    OBSERVATION_TIMEOUT,
-                    crate::invocation::confirm_managed_wake_up(
-                        state.invocation(),
-                        catalog,
-                        generation,
-                        wake,
-                    ),
-                )
-                .await;
+        if let Some(awaiting) = target.awaiting_ready() {
+            if awaiting && desired > 0 && ready > 0 {
+                let _ = timeout(OBSERVATION_TIMEOUT, state.confirm(&target)).await;
             }
             continue;
         }
-        let counts = state
-            .inner
-            .invocation
-            .capacity()
-            .metric_snapshot(&generation.function, generation.id);
+        let counts = state.workload(generation);
         let queue_depth = reserved
             .get(&generation.function)
             .copied()
             .unwrap_or_default();
         let wants_rps = target
-            .scaling
+            .scaling()
             .metrics
             .iter()
             .flatten()
             .any(|metric| metric.r#type.as_deref() == Some("rps"));
         let now = Instant::now();
         let elapsed_ms = i64::try_from((now - started).as_millis()).unwrap_or(i64::MAX);
-        let Some(observations) = history.observation.read(
-            counts.as_ref().map(Workload::from).as_ref(),
-            queue_depth,
-            wants_rps,
-            elapsed_ms,
-        ) else {
+        let Some(observations) =
+            history
+                .observation
+                .read(counts.as_ref(), queue_depth, wants_rps, elapsed_ms)
+        else {
             history.idle_since = None;
             continue;
         };
-        let Some(decision) = calculate(&target.scaling, ready, observations) else {
+        let Some(decision) = calculate(target.scaling(), ready, observations) else {
             // Restored catalogs can contain individually valid but inverted bounds.
             history.idle_since = None;
             continue;
         };
-        state.with_registry(|registry| {
-            if registry
-                .replica_target(&generation.function)
-                .is_ok_and(|record| target.matches(record))
-            {
-                state
-                    .inner
-                    .invocation
-                    .capacity()
-                    .record_scaling_decision(generation, decision);
-            }
-        });
+        state.record(&target, decision);
         let scale_up = decision.desired_replicas > desired;
         let has_work = decision.desired_replicas == 0
             && (observations.queue_depth > 0.0
                 || observations.in_flight > 0.0
-                || state
-                    .inner
-                    .invocation
-                    .has_pending_work(&generation.function));
+                || state.pending(&generation.function));
         if history.should_apply(now, desired, ready, decision, has_work) {
             history.idle_since = None;
             if state
-                .autoscale(target, decision.desired_replicas, scale_up)
+                .apply(target, decision.desired_replicas, scale_up)
                 .await
-                .is_ok()
             {
                 history.applied(now, scale_up);
             }
@@ -273,44 +256,8 @@ async fn evaluate(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/active_generation.rs"]
-mod active_generation;
-#[cfg(all(test, feature = "k8s-deployment-provider"))]
-#[path = "../tests/support/autoscaler_idle_window.rs"]
-mod idle_window_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retired_generation_cannot_publish_scaling_gauges_for_its_replacement() {
-        use crate::capacity::CapacityRegistry;
-        use crate::execution_runtime_api::FunctionGeneration;
-
-        let capacity = CapacityRegistry::new();
-        let first = FunctionGeneration::new("echo", 1).unwrap();
-        let replacement = FunctionGeneration::new("echo", 2).unwrap();
-        capacity.install_generation("echo", first.clone(), 20, 100);
-        capacity.record_scaling_decision(&first, recommendation(3, false));
-        assert_eq!(
-            capacity.scaling_decision_snapshot()["echo"].desired_replicas,
-            3
-        );
-
-        capacity.retire_generation(&first);
-        capacity.install_generation("echo", replacement.clone(), 20, 100);
-        capacity.record_scaling_decision(&first, recommendation(4, false));
-        assert!(capacity.scaling_decision_snapshot().is_empty());
-
-        capacity.record_scaling_decision(&replacement, recommendation(2, false));
-        capacity.record_scaling_decision(&first, recommendation(5, false));
-        assert_eq!(
-            capacity.scaling_decision_snapshot()["echo"].desired_replicas,
-            2
-        );
-    }
-
     fn recommendation(replicas: i32, downscale_signal: bool) -> ScalingDecision {
         ScalingDecision {
             current_replicas: 2,
@@ -353,7 +300,7 @@ mod tests {
 
     #[test]
     fn progressive_rollout_holds_the_commanded_target_until_load_actually_drops() {
-        use crate::scaling_decision::ScalingMetrics;
+        use super::super::scaling_decision::ScalingMetrics;
 
         let scaling = serde_json::from_value(serde_json::json!({
             "strategy": "INTERNAL",
@@ -429,66 +376,6 @@ mod tests {
         let deadline = changed + ROLLOUT_PROGRESS_WINDOW;
         assert!(!history.should_apply(deadline - Duration::from_nanos(1), 5, 1, reconcile, false));
         assert!(history.should_apply(deadline, 5, 1, reconcile, false));
-    }
-
-    #[tokio::test]
-    async fn autoscaler_removes_rollout_history_and_cooldowns_before_name_reuse() {
-        use crate::catalog::CatalogEntry;
-
-        let state = AppState::new(crate::Config {
-            experimental_in_memory: true,
-            ..crate::Config::default()
-        })
-        .await
-        .unwrap();
-        let entry = CatalogEntry::new(
-            serde_json::from_value(serde_json::json!({
-                "name": "echo", "image": "unused", "executionMode": "DEPLOYMENT",
-                "scalingConfig": {"strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 5}
-            }))
-            .unwrap(),
-            None,
-        );
-        let register = || {
-            state.with_registry(|registry| {
-                registry
-                    .register_entry(entry.clone(), 1, 64 * 1024)
-                    .unwrap();
-                registry.generation("echo").unwrap()
-            })
-        };
-        let first = register();
-        let start = Instant::now();
-        let mut functions = HashMap::new();
-        evaluate(&state, &mut functions, start).await;
-        let history = functions
-            .get_mut(&first)
-            .expect("the worker sees the first registration");
-        assert!(!history.rollout_stuck(start, 4, 1));
-        assert!(!history.zero_window_elapsed(start, true));
-        let reused = start + ROLLOUT_PROGRESS_WINDOW;
-        assert!(history.rollout_stuck(reused, 4, 1));
-        assert!(history.zero_window_elapsed(reused, true));
-        history.applied(reused, true);
-        let grow = recommendation(3, false);
-        assert!(!history.should_apply(reused, 2, 2, grow, false));
-
-        state.with_registry(|registry| assert!(registry.detach("echo").is_some()));
-        evaluate(&state, &mut functions, start).await;
-        assert!(functions.is_empty());
-        let replacement = register();
-        assert_ne!(replacement, first);
-        evaluate(&state, &mut functions, start).await;
-        let history = functions
-            .get_mut(&replacement)
-            .expect("the worker sees the recreated function");
-        assert!(!history.rollout_stuck(reused, 4, 1));
-        assert!(!history.should_apply(reused, 2, 2, recommendation(0, true), false));
-        assert!(history.should_apply(reused, 2, 2, grow, false));
-        assert_eq!(functions.len(), 1);
-
-        state.begin_shutdown();
-        state.join_shutdown().await.unwrap();
     }
 
     #[test]

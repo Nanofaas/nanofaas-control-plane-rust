@@ -5,3 +5,5 @@ pub mod api;
 pub mod scaling_decision;
 #[path = "scaling_observation.rs"]
 pub mod scaling_observation;
+#[cfg(any(feature = "k8s-deployment-provider", feature = "container-deployment-provider"))]
+pub mod worker;

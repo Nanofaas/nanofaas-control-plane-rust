@@ -1,5 +1,4 @@
 [
-  {"side": "server", "module": "autoscaler", "host": "crates/control-plane/src/bootstrap/state.rs", "source": "platform/modules/autoscaler/src/worker.rs", "removal": "3.2", "when": [["container-deployment-provider"], ["k8s-deployment-provider"]]},
   {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/cli_container.rs", "removal": "3.3"},
   {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/container_cleanup.rs", "removal": "3.3"},
   {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/docker_engine.rs", "removal": "3.3"},

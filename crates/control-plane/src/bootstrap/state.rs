@@ -60,7 +60,7 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "../../../../platform/modules/autoscaler/src/worker.rs"]
+#[path = "../modules/autoscaler.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
