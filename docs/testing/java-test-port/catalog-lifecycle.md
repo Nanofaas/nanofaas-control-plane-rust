@@ -15,7 +15,7 @@
 | `concurrentDurableUpdatesAreBothPresentAfterReload` | Mutazioni concorrenti su nomi distinti sopravvivono entrambe al riavvio | Equivalente per l'esito durevole · `simultaneous_distinct_registrations_both_survive_restart` avvia due POST concorrenti, ferma il processo e verifica entrambe le funzioni nel nuovo processo. Il contatore di scritture del mock Java non è un vincolo dell'esito |
 
 [Lifecycle con provider simulato](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
-[Persistenza e riavvio](../../../crates/control-plane/tests/catalog_restart.rs) ·
+[Persistenza e riavvio](../../../platform/control-plane/app/tests/catalog_restart.rs) ·
 [Decisione D23](../../reviews/2026-12-03-kubernetes-partial-deprovision.md).
 
 Per Docker one-shot, `docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry`
@@ -46,8 +46,8 @@ completa la rimozione e il test conferma che il task è assente.
 | `moveFailureCleansTempFileAndPreservesOldCatalog` | Un rename fallito lascia intatto il target precedente ed elimina il temporaneo | Equivalente · `pre_rename_failure_preserves_the_existing_target_and_cleans_the_temporary` usa lo stesso caso di una directory non vuota al posto del file |
 | `savesPrivatePermissionsWhenPosixIsAvailable` | Il file e la directory creata hanno permessi 0600 e 0700 | Equivalente · `missing_parents_are_created_and_only_new_directories_are_hardened` verifica entrambi i permessi su Unix; `existing_parent_permissions_are_not_changed` preserva le directory già esistenti |
 
-[Prove del catalogo](../../../crates/control-plane/src/core/catalog/catalog.rs) ·
-[Binding delle risorse](../../../crates/control-plane/tests/catalog_resource_review.rs).
+[Prove del catalogo](../../../platform/control-plane/app/src/core/catalog/catalog.rs) ·
+[Binding delle risorse](../../../platform/control-plane/app/tests/catalog_resource_review.rs).
 
 ## Ripristino del control plane
 
@@ -116,9 +116,9 @@ verifica che il coordinatore elimini i task conclusi senza pulizia manuale.
 Il coordinatore Rust possiede una coda condivisa e non istanzia lock per nome.
 
 [Riproduzione delle differenze di scalabilità](resolver-scaling-difference.md) ·
-[Resolver](../../../crates/control-plane/src/core/catalog/resolve.rs) ·
+[Resolver](../../../platform/control-plane/app/src/core/catalog/resolve.rs) ·
 [Mutazioni gestite](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
-[Registrazione concorrente](../../../crates/control-plane/tests/registry_management.rs).
+[Registrazione concorrente](../../../platform/control-plane/app/tests/registry_management.rs).
 
 ## Servizio di gestione e capacità
 
