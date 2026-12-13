@@ -545,7 +545,7 @@ mod tests {
     use super::*;
 
     const WIRE: &str =
-        include_str!("../../../../../tools/java-oracles/p2p-node-information/wire.jsonl");
+        include_str!("../../../../tools/java-oracles/p2p-node-information/wire.jsonl");
 
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled NodeInformationTcpProbe classpath"]
