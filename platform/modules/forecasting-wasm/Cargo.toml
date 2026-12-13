@@ -11,12 +11,12 @@ path = "src/lib.rs"
 
 [features]
 default = []
-server = ["dep:nanofaas-core-api", "dep:wasmi"]
+server = ["dep:nanofaas-forecasting-math", "dep:wasmi"]
 cli = []
 test-support = ["server"]
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
 wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
 
 [dev-dependencies]

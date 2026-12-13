@@ -1351,6 +1351,7 @@ dependencies = [
  "nanofaas-core-api",
  "nanofaas-core-services",
  "nanofaas-execution-runtime",
+ "nanofaas-forecasting-math",
  "nanofaas-protocol",
  "nanofaas-scalecube-wire",
  "nanofaas-scheduler",
@@ -1393,6 +1394,10 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "nanofaas-forecasting-math"
+version = "0.1.0"
 
 [[package]]
 name = "nanofaas-protocol"

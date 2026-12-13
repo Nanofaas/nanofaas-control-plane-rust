@@ -14,7 +14,7 @@
 use nanofaas_protocol::FunctionSpec;
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
-use nanofaas_core_api::holt::HoltWeights;
+use nanofaas_forecasting_math::HoltWeights;
 
 use super::api;
 
@@ -1879,6 +1879,16 @@ mod tests {
         let after_reregister = latency_interval(&mut state, 102, 1020.0, 10000);
         assert_eq!(after_reregister.mean_latency_ms, 10.0);
         assert_eq!(after_reregister.throughput_rps, 2.0);
+    }
+
+    #[test]
+    fn holt_update_matches_shared_vector() {
+        let weights = HoltWeights {
+            level: 0.5,
+            trend: 0.25,
+            damping: 0.5,
+        };
+        assert_eq!(weights.update(10.0, 2.0, 15.0), (13.0, 1.5));
     }
 
     #[test]

@@ -253,7 +253,7 @@ impl Series {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nanofaas_core_api::holt::HoltWeights;
+    use nanofaas_forecasting_math::HoltWeights;
 
     fn seconds(value: i128) -> i128 {
         value * 1_000_000_000

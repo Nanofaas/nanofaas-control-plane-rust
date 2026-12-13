@@ -29,6 +29,13 @@ che usa tipi privati degli host, compresi alcuni adattatori server e CLI e i
 relativi test, resta compilato dagli host tramite `#[path]`. I test dei soli
 crate non coprono questi adattatori. Usare anche la verifica della ricetta.
 
+Forecasting, forecasting-wasm e concurrency-control condividono l’aggiornamento
+di Holt dalla [libreria di calcolo](../../platform/libs/forecasting). Il contratto
+pubblico del modulo forecasting espone `nanofaas_forecasting::api::HoltWeights`.
+Le conversioni CPU in millicore e la configurazione dell’ambiente dei container
+sono attivate dai provider tramite la feature `deployment` di execution-runtime.
+La validazione del catalogo applica le regole del contratto HTTP nel server base.
+
 ### Scheduler e target di test
 
 Il crate `nanofaas-scheduler` dipende da `nanofaas-core-api`,

@@ -24,8 +24,8 @@ autoscaler = []
 sync-queue = ["dep:nanofaas-scheduler"]
 concurrency-control = ["forecasting"]
 runtime-config = []
-forecasting = ["dep:jiff"]
-forecasting-wasm = ["dep:wasmi"]
+forecasting = ["dep:jiff", "dep:nanofaas-forecasting-math"]
+forecasting-wasm = ["dep:nanofaas-forecasting-math", "dep:wasmi"]
 # Explicit preview of the calibration upload endpoint. This does not select
 # the composed offload module.
 offload-profile-api = ["dep:aws-lc-rs"]
@@ -90,6 +90,7 @@ serde_json.workspace = true
 [dependencies]
 nanofaas-execution-runtime = { path = "../../platform/core/execution-runtime" }
 nanofaas-core-services = { path = "../../platform/core/core-services", features = ["bounded-json"] }
+nanofaas-forecasting-math = { path = "../../platform/libs/forecasting", optional = true }
 nanofaas-scheduler = { path = "../../platform/libs/scheduler", optional = true }
 nanofaas-core-api = { path = "../../platform/core/core-api" }
 nanofaas-protocol = { path = "../protocol" }

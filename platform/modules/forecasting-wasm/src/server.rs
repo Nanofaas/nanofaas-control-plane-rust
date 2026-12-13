@@ -1,7 +1,7 @@
 //! Own the bundled Holt guest and its Wasmi store. The forecasting service
 //! serializes calls to this owner. Native planning retains window ownership.
 
-pub use nanofaas_core_api::holt::HoltWeights;
+pub use nanofaas_forecasting_math::HoltWeights;
 use wasmi::{
     Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
 };

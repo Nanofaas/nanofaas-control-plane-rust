@@ -1531,6 +1531,55 @@ mod tests {
     use crate::catalog::DeploymentMetadata;
     use serde_json::json;
 
+    #[cfg(not(feature = "containerd-backend"))]
+    #[test]
+    fn catalog_hides_containerd_attempt_record_without_provider() {
+        use crate::catalog::{Catalog, CatalogLimits};
+
+        let path = std::env::temp_dir().join(format!(
+            "nanofaas-containerd-catalog-redaction-{}.json",
+            std::process::id()
+        ));
+        // A degraded deployment is externally routable even without its original provider.
+        std::fs::write(
+            &path,
+            br#"{
+                "schemaVersion": 1,
+                "functions": [{
+                    "spec": {"name": "echo", "image": "unused", "executionMode": "DEPLOYMENT"},
+                    "deploymentMetadata": {
+                        "requestedExecutionMode": "DEPLOYMENT",
+                        "effectiveExecutionMode": "EXTERNAL",
+                        "deploymentBackend": "containerd",
+                        "effectiveEndpointUrl": "http://external.invalid/invoke",
+                        "deploymentObjects": {
+                            "containerdAttemptRecord": "private ownership record",
+                            "container": "echo"
+                        }
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let limits = CatalogLimits {
+            max_functions: 1,
+            max_bytes: 1 << 20,
+        };
+        let loaded = Catalog::new(&path).load(limits);
+        std::fs::remove_file(path).unwrap();
+        let registry =
+            Registry::restore(loaded.unwrap(), limits.max_functions, limits.max_bytes).unwrap();
+        assert_eq!(
+            registry.catalog_entries()[0]
+                .deployment_metadata
+                .deployment_objects["containerdAttemptRecord"],
+            "private ownership record"
+        );
+        let response = serde_json::to_value(registry.get("echo").unwrap()).unwrap();
+        assert_eq!(response["deploymentBackend"], "containerd");
+        assert_eq!(response["deploymentObjects"], json!({"container": "echo"}));
+    }
+
     #[test]
     fn catalog_reload_and_reregistration_discard_pending_application_markers() {
         use crate::catalog::{Catalog, CatalogLimits};

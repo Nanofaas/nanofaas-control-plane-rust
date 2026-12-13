@@ -6,10 +6,10 @@ publish = false
 
 [features]
 default = []
-server = ["dep:nanofaas-core-api", "dep:tokio"]
+server = ["dep:nanofaas-forecasting-math", "dep:tokio"]
 cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
 nanofaas-protocol = { path = "../../../crates/protocol" }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }

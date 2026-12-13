@@ -1,4 +1,4 @@
-pub use nanofaas_core_api::holt::HoltWeights;
+pub use nanofaas_forecasting_math::HoltWeights;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ForecastStatus {

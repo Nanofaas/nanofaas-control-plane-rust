@@ -1,6 +1,16 @@
 use nanofaas_forecasting_wasm::server::{HoltWeights, WasmHolt};
 
 #[test]
+fn holt_update_matches_shared_vector() {
+    let weights = HoltWeights {
+        level: 0.5,
+        trend: 0.25,
+        damping: 0.5,
+    };
+    assert_eq!(weights.update(10.0, 2.0, 15.0), (13.0, 1.5));
+}
+
+#[test]
 fn bundled_model_forecasts_and_rejects_invalid_inputs() {
     let weights = HoltWeights {
         level: 0.4,

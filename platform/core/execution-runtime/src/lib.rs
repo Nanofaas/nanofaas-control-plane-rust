@@ -5,6 +5,7 @@ pub mod caffeine_expiry;
 pub mod child_process;
 #[cfg(feature = "bounded-command")]
 pub mod cli_command;
+#[cfg(feature = "deployment")]
 pub mod container_env;
 #[cfg(feature = "container-runtime")]
 pub mod container_one_shot;
@@ -12,6 +13,7 @@ pub mod container_one_shot;
 pub mod container_ports;
 #[cfg(feature = "container-runtime")]
 pub mod container_readiness;
+#[cfg(feature = "deployment")]
 pub mod cpu_quantity;
 #[cfg(feature = "deployment")]
 pub mod deployment;

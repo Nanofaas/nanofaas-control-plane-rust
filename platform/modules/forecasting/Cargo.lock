@@ -259,11 +259,16 @@ dependencies = [
  "http-body-util",
  "jiff",
  "nanofaas-core-api",
+ "nanofaas-forecasting-math",
  "serde",
  "serde_json",
  "tokio",
  "tower",
 ]
+
+[[package]]
+name = "nanofaas-forecasting-math"
+version = "0.1.0"
 
 [[package]]
 name = "percent-encoding"

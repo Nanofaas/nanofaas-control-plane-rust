@@ -286,6 +286,133 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn core_build() -> &'static (Vec<crate::ArtifactUnit>, String) {
+        use std::sync::OnceLock;
+
+        static BUILD: OnceLock<(Vec<crate::ArtifactUnit>, String)> = OnceLock::new();
+        BUILD.get_or_init(|| {
+            let repo = crate::modules::repository_root().unwrap();
+            let output = Command::new("cargo")
+                .current_dir(repo)
+                .args([
+                    "check",
+                    "--offline",
+                    "--locked",
+                    "-p",
+                    "nanofaas-control-plane",
+                    "--bin",
+                    "nanofaas-control-plane",
+                    "--no-default-features",
+                    "--message-format=json",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let units = crate::parse_artifact_json(&stdout).unwrap();
+            let artifacts: Vec<serde_json::Value> = stdout
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .filter(|message: &serde_json::Value| message["reason"] == "compiler-artifact")
+                .collect();
+            // Locate this invocation's dependency files via its own .rmeta outputs.
+            // Globbing the target directory would include other feature selections.
+            let mut sources = String::new();
+            for name in [
+                "nanofaas_core_api",
+                "nanofaas_execution_runtime",
+                "nanofaas_control_plane",
+            ] {
+                let metadata = artifacts
+                    .iter()
+                    .filter(|message| message["target"]["name"] == name)
+                    .flat_map(|message| message["filenames"].as_array().unwrap())
+                    .filter_map(serde_json::Value::as_str)
+                    .map(Path::new)
+                    .find(|path| path.extension().is_some_and(|ext| ext == "rmeta"))
+                    .unwrap_or_else(|| panic!("missing metadata for {name}"));
+                let stem = metadata.file_stem().unwrap().to_str().unwrap();
+                let stem = stem.strip_prefix("lib").unwrap();
+                let dep_info = metadata.with_file_name(format!("{stem}.d"));
+                sources.push_str(&fs::read_to_string(dep_info).unwrap());
+            }
+            (units, sources)
+        })
+    }
+
+    #[test]
+    fn core_excludes_forecasting_math() {
+        let (units, sources) = core_build();
+        assert!(
+            !units
+                .iter()
+                .any(|unit| unit.package == "nanofaas-forecasting-math")
+        );
+        assert!(!sources.contains("/holt.rs"), "core compiles Holt source");
+    }
+
+    #[test]
+    fn core_excludes_provider_helpers() {
+        let (_, sources) = core_build();
+        let included: Vec<_> = ["/container_env.rs", "/cpu_quantity.rs"]
+            .into_iter()
+            .filter(|file| sources.contains(file))
+            .collect();
+        assert!(included.is_empty(), "core compiles {included:?}");
+    }
+
+    #[test]
+    fn composed_forecasting_uses_shared_math() {
+        let repo = crate::modules::repository_root().unwrap();
+        let modules = [
+            "async-queue",
+            "concurrency-control",
+            "forecasting",
+            "forecasting-wasm",
+        ]
+        .map(String::from);
+        let workspace = Composition::prepare(&repo, &modules).unwrap();
+        let mut command = Command::new("cargo");
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            command.env("CARGO_TARGET_DIR", repo.join("target/isolation"));
+        }
+        let output = command
+            .current_dir(workspace.path())
+            .args([
+                "check",
+                "--offline",
+                "--locked",
+                "-p",
+                "nanofaas-control-plane",
+                "--no-default-features",
+                "--features",
+                &modules.join(","),
+                "--message-format=json-render-diagnostics",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let units = crate::parse_artifact_json(&String::from_utf8(output.stdout).unwrap()).unwrap();
+        workspace.verify_units(&units, "server").unwrap();
+        assert_eq!(
+            units
+                .iter()
+                .filter(|unit| unit.package == "nanofaas-forecasting-math")
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn external_queue_uses_one_shared_engine() {
         let repo = crate::modules::repository_root().unwrap();
