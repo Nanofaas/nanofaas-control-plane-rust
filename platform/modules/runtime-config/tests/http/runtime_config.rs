@@ -5,10 +5,16 @@ use serde_json::{Value, json};
 const ADMIN: &str = "/v1/admin/runtime-config";
 
 async fn call(server: &TestServer, method: &str, suffix: &str, value: Value) -> HttpResponse {
+    let path = format!("{ADMIN}{suffix}");
+    if method == "GET" {
+        // A GET handler can close the connection before a second write containing JSON null.
+        assert!(value.is_null());
+        return request(server.api_addr, method, &path, &[], &[]).await;
+    }
     request(
         server.api_addr,
         method,
-        &format!("{ADMIN}{suffix}"),
+        &path,
         &[("Content-Type".into(), "application/json".into())],
         &serde_json::to_vec(&value).unwrap(),
     )
@@ -1105,7 +1111,8 @@ async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_optio
     assert_eq!(forecast["available"], expected_providers);
     assert_eq!(forecast["persistence"], "restart");
 
-    let oracle = include_str!("../../../../../tools/java-oracles/forecasting-selection/results.tsv");
+    let oracle =
+        include_str!("../../../../../tools/java-oracles/forecasting-selection/results.tsv");
     assert_eq!(oracle.lines().count(), 11);
     for case in oracle.lines() {
         let mut columns = case.split('\t');

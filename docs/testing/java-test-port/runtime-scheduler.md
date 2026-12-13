@@ -267,3 +267,43 @@ al seller. [Prova offload](offload-dispatch.md#errori-da-una-replica-gestita) ·
 | `recordingADispatchAllocatesNothing` | Il percorso a caldo non alloca per ogni dispatch | Portato con misura isolata · `recording_a_warmed_function_stays_within_the_java_allocation_budget` verifica il contatore con un’allocazione nota, riscalda il nome, poi misura le richieste all’allocatore sul thread di un milione di campioni. Osservati 0 byte, con limite Java inferiore a 64 KiB. La prova misura il percorso dello stimatore e usa un proprio eseguibile. |
 | `concurrentRecordingAndEstimatingLoseNoDispatch` | Lettori e scrittori concorrenti conservano la contabilità | Portato · `concurrent_dispatch_and_maintenance_preserve_counts_and_state_cap` aggiunge una stima concorrente e verifica conteggio globale e per funzione al limite della tabella |
 | `aDispatchRacingTheRetirementOfItsIdleStateIsCountedExactlyOnce` | La manutenzione concorrente non perde né duplica il nuovo campione | Portato · `dispatch_racing_idle_reclamation_counts_the_new_sample_once` confronta i contatori a ogni confine delle 128 gare |
+
+## Evidenza locale Rust
+
+Confronto del 13 dicembre 2026 su `aarch64-apple-darwin` con Rust 1.100.1.
+La base `124cbcaf` è stata verificata con le correzioni alle fixture di
+`3c5d827`. I test del pool usano un orologio simulato con avanzamento
+esplicito mentre i socket loopback eseguono operazioni reali.
+
+| Ambito | Prova Rust | Risultato |
+| --- | --- | --- |
+| P1, prenotazioni | `pending_work` e `pending_work_root_review` | 20 + 1 casi, inclusi `claim_still_consumes_its_queue_reservation` e `legal_store_transitions_match_the_executed_java_oracle` |
+| P2, cambio di strategia | `scheduler_switch_tests` | 24 casi, inclusi cambio bidirezionale, claim durante lo switch, soglia 10.000/10.001, timeout e scadenza concorrente |
+| P3, worker | `scheduler_worker_tests` | 17 casi, inclusi `enqueue_wakes_an_empty_worker_loop` e `held_capacity_release_wakes_before_the_fallback_bound` |
+| P3, retry ed esito | `queued_attempt_model::seeded_scheduler_model_keeps_retries_and_terminal_outcomes_consistent` | 1 caso deterministico |
+
+Con `async-queue,sync-queue` il target `--lib` del control plane ha passato
+513 test sia in serie sia in parallelo. La prova TLS è esclusa dalla suite
+standard. Lo script `scripts/check_http_pool_tls_local.py` ha superato i
+cinque casi sul binario di test con entrambe le code in Linux ARM64
+(`rust:1.100.1-bookworm`). Su macOS la verifica nativa ha restituito
+`UnknownIssuer` anche nel caso trusted con la CA temporanea del processo.
+Non sono state modificate le autorità attendibili di sistema.
+
+Su `b67ac283` la suite `cargo test --locked --workspace --no-fail-fast`
+ha superato 934 prove. Delle tre escluse, due riguardano il processo reale
+della CLI e sono passate dopo la build del control plane. La terza è la
+prova TLS descritta sopra. Anche `xtask build --verify --profile dev`
+ha prodotto i quattro artefatti (core, async, sync, entrambe). Ogni manifest
+riporta i soli moduli richiesti, la stessa revisione e lo SHA-256 verificato
+del binario.
+
+Le suite API, server e CLI di
+ciascuna coda hanno eseguito un test per target. Vedi i
+[comandi di riproduzione](../../architecture/selected-modules.md#scheduler-e-target-di-test).
+
+Dopo l’estrazione Java in `438079349f8e0bde9fa51b879c7af21088ebb252`,
+`:scheduler:test` ha eseguito 161 casi e `:execution-runtime:test` 219.
+Il confronto per classe e metodo conserva i 379 casi precedenti e aggiunge
+`SchedulerArchitectureTest`. La corrispondenza riguarda gli effetti
+descritti nella matrice. I tempi delle due implementazioni non sono stati confrontati.

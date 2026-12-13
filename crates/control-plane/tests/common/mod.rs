@@ -192,10 +192,11 @@ async fn request_inner(
         request.push_str("\r\n");
     }
     request.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-    stream.write_all(request.as_bytes()).await?;
-    if !body.is_empty() {
-        stream.write_all(body).await?;
-    }
+    // Send the complete test request together. An early rejection (for example 413)
+    // can otherwise close the socket between the header and body writes.
+    let mut wire = request.into_bytes();
+    wire.extend_from_slice(body);
+    stream.write_all(&wire).await?;
     stream.flush().await?;
 
     let mut response = Vec::new();

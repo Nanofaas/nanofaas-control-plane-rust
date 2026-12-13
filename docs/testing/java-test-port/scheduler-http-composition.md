@@ -79,3 +79,38 @@ cargo test --locked --offline --no-default-features -p nanofaas-control-plane \
 cargo test --locked --offline --no-default-features --features sync-queue \
   -p nanofaas-control-plane --test m3_sync_queue estimated_wait_refusal_uses_the_shared_estimator
 ```
+
+## Evidenza locale Rust
+
+Prove loopback del 13 dicembre 2026 su `aarch64-apple-darwin` con Rust
+1.100.1. La base `124cbcaf` ha riprodotto reset HTTP durante alcune GET.
+Le fixture corrette in `3c5d827` omettono il corpo JSON nelle GET di
+runtime-config e inviano le altre richieste di test in un unico buffer.
+
+| Composizione | Prova | Risultato |
+| --- | --- | --- |
+| P4, core | `external_contract::m1_fixture_cases_pass` | 1 caso, compreso il rifiuto 501 dell’enqueue senza async |
+| P4, solo runtime-config | `scheduler_namespace_needs_a_built_queue` | 1 caso, namespace assente con 404 |
+| P4, runtime-config e una coda | `scheduler_publishes_only_the_strategy_of_a_single_queue_artifact` | 1 caso per coda, solo `per-function` o solo `shared-queue` |
+| P5, entrambe le code e runtime-config | `m3_async_queue`, `m3_sync_queue`, `runtime_config` | 25, 16 e 10 casi superati |
+
+```sh
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features --features async-queue,sync-queue,runtime-config --test runtime_config --test m3_async_queue --test m3_sync_queue -- --test-threads=1
+```
+
+Le cinque prove `scheduler_` di `runtime_config` hanno superato anche cinque
+ripetizioni consecutive. Coprono le due direzioni di cambio, richieste
+incomplete (400), conflitti di revisione (409), strategia nulla o sconosciuta
+(422), ammissione, attese sync, ticket async e invio singolo del lavoro pendente.
+
+A confronto, Java `43807934` ha superato i due casi di `CoreOnlyApiTest`
+nel profilo core. La composizione con entrambe le code ha superato
+`SchedulerCompositionTest` (4), `SchedulerSwitchHttpTest` (3),
+`SchedulerSwitchInvocationEquivalenceTest` (1), `EngineWorkloadMetricsTest` (3)
+e i due test di indipendenza della strategia. La matrice sopra descrive le
+differenze fra verifiche di componenti e prove sul contratto HTTP.
+
+La categoria di log è diversa. Rust continua a emettere
+`it.unimib.datai.nanofaas.execution.QueueObservation`, mentre Java usa
+`it.unimib.datai.nanofaas.scheduler.QueueObservation`. I raccoglitori
+devono selezionare la categoria della versione osservata.
