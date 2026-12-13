@@ -9,7 +9,7 @@ dello stato, superficie da mantenere e costo sulle build edge.
 | --- | --- | --- |
 | 1 | Compatibilità wire ScaleCube | Estratta nel crate privato `nanofaas-scalecube-wire`, con prove di interoperabilità Java. |
 | 2 | Solver di allocazione delle repliche | Calcolo LSP/LSPr, tipi di input e output, limiti di lavoro e memoria, clock monotono passato dal chiamante. Il solver alloca soltanto lo stato del calcolo. L’asta, la quantizzazione dei flussi, la scelta dei peer e l’attuazione restano nel control plane. Valutare l’estrazione quando serve un simulatore o uno strumento di analisi. |
-| 3 | Supporto Linux containerd | [`nanofaas-containerd-transport-probe`](../../tools/containerd-transport-probe/Cargo.toml) è già un crate usato in produzione dal provider. Può diventare un componente con un nome e una sede coerenti con il suo ruolo. Il [runner CNI](../../crates/control-plane/src/modules/deployment_provider/containerd/containerd_cni.rs) è un confine successivo per un secondo consumatore Linux. Il control plane possiede ancora identità, compensazione, catalogo e recupero. |
+| 3 | Supporto Linux containerd | [`nanofaas-containerd-transport-probe`](../../tools/containerd-transport-probe/Cargo.toml) è già un crate usato in produzione dal provider. Può diventare un componente con un nome e una sede coerenti con il suo ruolo. Il [runner CNI](../../platform/modules/containerd-deployment-provider/src/containerd_cni.rs) è un confine successivo per un secondo consumatore Linux. Il control plane possiede ancora identità, compensazione, catalogo e recupero. |
 
 ## Primo confine ScaleCube
 
@@ -17,12 +17,12 @@ Il crate [`nanofaas-scalecube-wire`](../../crates/scalecube-wire/README.md)
 incapsula il framing e il sottoinsieme dei messaggi ScaleCube **2.7.12** esercitato
 da NanoFaaS. I primitivi di deserializzazione Java sono privati e i decoder
 sono limitati ai tipi usati dal protocollo. La busta applicativa usa il codec
-per header e payload. L’[adattatore](../../crates/control-plane/src/p2p_application_envelope.rs)
+per header e payload. L’[adattatore](../../platform/modules/p2p-discovery/src/p2p_application_envelope.rs)
 nel control plane interpreta `p2p.req`, `p2p.res` e `p2p.msg`.
 
-Il [servizio di membership](../../crates/control-plane/src/p2p_membership_service.rs)
+Il [servizio di membership](../../platform/modules/p2p-discovery/src/p2p_membership_service.rs)
 possiede anche richieste e risposte applicative, limiti d’invio, partecipazione
-e pubblicazione dell’endpoint. Il [runtime](../../crates/control-plane/src/p2p_membership_runtime.rs)
+e pubblicazione dell’endpoint. Il [runtime](../../platform/control-plane/app/src/adapters/p2p_discovery/p2p_membership_runtime.rs)
 collega `AppState`, API amministrativa, persistenza, raccolta informazioni e
 selezione dei peer. Lasciarli nel control plane insieme a `send`, `broadcast`,
 inventario dei nodi e offload. Valutare trasporto TCP e membership come fasi

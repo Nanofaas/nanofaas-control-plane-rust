@@ -22,6 +22,8 @@ Per la struttura delle estensioni vedere [Moduli selezionati](selected-modules.m
 | Artefatti | Hash SHA-256 dei tre eseguibili CLI e dei server core, forecasting-wasm, p2p-discovery ed external-queue uguali ai rispettivi manifest. Le prime cinque ricette sono state controllate a `6c8ade3`, le ultime due a `77ce142`. |
 | Architettura | 2.117 profili Cargo controllati. Nessuna violazione statica rilevata. Il controllo lascia 16.056 riferimenti irrisolti. La copertura è parziale e va integrata con compilazione e prove di isolamento. |
 | Interoperabilità | I due round trip CLI normalmente ignorati sono stati eseguiti. Le CLI Java e Rust hanno elencato le funzioni registrate su ciascun server core. |
+| Workspace | 955 test superati. Dei tre ignorati, due sono i round trip CLI. Il terzo richiede il test TLS locale. |
+| TLS | I cinque casi del probe sono passati su Linux arm64 con Rust 1.100.1 in un container isolato. Sul Mac il certificato temporaneo genera `UnknownIssuer` nel caso trusted. La verifica non modifica i certificati del sistema. |
 
 La prova HTTP usa due funzioni EXTERNAL, senza code. L'endpoint di test risponde
 429 con `Retry-After: 1`. Per la prima funzione restituisce 200 al secondo
@@ -42,6 +44,7 @@ Per una verifica diretta di ogni modulo selezionato usare anche le istruzioni ne
 set -eu
 cargo fetch --locked
 cargo fetch --locked --manifest-path tools/architecture/Cargo.toml
+cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 cargo test --locked -p xtask
 cargo test --locked -p nanofaas-scheduler
 cargo build --locked -p nanofaas-control-plane --no-default-features
@@ -62,6 +65,10 @@ for name in cli-core cli-admin cli-offload core external-queue forecasting-wasm 
   test "$(shasum -a 256 "$output/$binary" | cut -d' ' -f1)" = "$(jq -er .binarySha256 "$output/artifact-manifest.json")"
 done
 ```
+
+Per eseguire il probe separato su Linux seguire le istruzioni della
+[prova TLS](../testing/http-pool-tls-progress.md). Il file di certificati
+temporaneo vale solo per il processo di test.
 
 La matrice Linux di [CI](../../.github/workflows/ci.yml) esegue i profili dei
 provider singoli e misti. Le righe miste assemblano anche le ricette

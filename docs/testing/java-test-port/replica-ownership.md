@@ -47,9 +47,9 @@
 | `aFailedListenerLeavesTheFunctionWaitingForTheNextRetry` | Fallita la pubblicazione, la funzione resta non disponibile fino al retry | Specifico Java per la catena di listener iniettata. Rust pubblica la capacità dopo il salvataggio e mantiene chiusi i record che il provider non applica, verificati da `startup_reconciles_saved_replica_target_and_retains_failed_sibling` |
 | `aDeleteThatCouldNotRebuildTheDeploymentIsLeftToTheOperator` | Se il rollback del DELETE non riesce, il record resta nascosto e non viene ricreato automaticamente | Equivalente · `failed_rollback_reconcile_keeps_managed_record_hidden` verifica lo stato non disponibile, la ritenzione del record e il successivo DELETE esplicito |
 
-[Osservazioni Kubernetes](../../../crates/control-plane/tests/support/kubernetes_provider.rs) ·
-[Lifecycle gestito](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
-[Lease e scadenza con Docker simulato](../../../crates/control-plane/tests/support/docker_lifecycle.rs).
+[Osservazioni Kubernetes](../../../platform/modules/k8s-deployment-provider/tests/support/kubernetes_provider.rs) ·
+[Lifecycle gestito](../../../platform/modules/k8s-deployment-provider/tests/support/managed_lifecycle.rs) ·
+[Lease e scadenza con Docker simulato](../../../platform/modules/container-deployment-provider/tests/support/docker_lifecycle.rs).
 
 ## Rifiuti HTTP con piano one-shot pubblicato
 

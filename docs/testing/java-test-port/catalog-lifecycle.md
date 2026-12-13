@@ -14,7 +14,7 @@
 | `removeProviderFailureLeavesTheExistingSnapshotWithoutRewritingIt` | Un guasto durante DELETE preserva il record durevole necessario al recupero | Deviazione approvata per la cancellazione parziale D23 · `restart_after_partial_delete_reconciles_the_saved_registration` conserva i byte del catalogo, blocca l'uso del record nel processo corrente e verifica il recupero al riavvio. `api_partial_delete_blocks_patch_and_invocation_until_delete_retry` prova la risposta 409 e il retry. Le prove simulano rimozioni parziali effettive |
 | `concurrentDurableUpdatesAreBothPresentAfterReload` | Mutazioni concorrenti su nomi distinti sopravvivono entrambe al riavvio | Equivalente per l'esito durevole · `simultaneous_distinct_registrations_both_survive_restart` avvia due POST concorrenti, ferma il processo e verifica entrambe le funzioni nel nuovo processo. Il contatore di scritture del mock Java non è un vincolo dell'esito |
 
-[Lifecycle con provider simulato](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
+[Lifecycle con provider simulato](../../../platform/modules/k8s-deployment-provider/tests/support/managed_lifecycle.rs) ·
 [Persistenza e riavvio](../../../platform/control-plane/app/tests/catalog_restart.rs) ·
 [Decisione D23](../../reviews/2026-12-03-kubernetes-partial-deprovision.md).
 
@@ -23,14 +23,14 @@ verifica che il GET pubblico risponda 500 dopo una scala fallita e ancora
 pendente. La risposta non espone conteggi e la lettura non contatta né il
 daemon Docker simulato né il runtime HTTP. Il retry e la pubblicazione
 del piano riaprono il dispatch. La prova riguarda lo stato transitorio
-one-shot. [Fixture Docker](../../../crates/control-plane/tests/support/docker_lifecycle.rs)
+one-shot. [Fixture Docker](../../../platform/modules/container-deployment-provider/tests/support/docker_lifecycle.rs)
 
 Per containerd, la prova nativa `verify_scaling` trattiene una ricevuta
 CNI e fa fallire la scala a zero. Il catalogo conserva il target zero e
 l’identità della replica in rimozione. Dopo il ripristino della ricevuta,
 il GET restituisce una replica ancora tracciata e zero pronte. Il retry
 completa la rimozione e il test conferma che il task è assente.
-[Fixture containerd](../../../crates/control-plane/tests/support/containerd_scaling.rs)
+[Fixture containerd](../../../platform/modules/containerd-deployment-provider/tests/support/containerd_scaling.rs)
 
 ## Formato del file e IO
 
@@ -117,7 +117,7 @@ Il coordinatore Rust possiede una coda condivisa e non istanzia lock per nome.
 
 [Riproduzione delle differenze di scalabilità](resolver-scaling-difference.md) ·
 [Resolver](../../../platform/control-plane/app/src/core/catalog/resolve.rs) ·
-[Mutazioni gestite](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
+[Mutazioni gestite](../../../platform/modules/k8s-deployment-provider/tests/support/managed_lifecycle.rs) ·
 [Registrazione concorrente](../../../platform/control-plane/app/tests/registry_management.rs).
 
 ## Servizio di gestione e capacità

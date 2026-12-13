@@ -177,7 +177,7 @@ Riferimenti. [Suite del registro](../../../platform/control-plane/app/tests/regi
 Le prove Rust esercitano il router reale e il provider Kubernetes contro
 un'API simulata su loopback. `binary_kubernetes_scale_zero_round_trip`
 copre uno scenario distinto in cui è l'autoscaler a richiedere lo zero.
-[Prove del provider](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
+[Prove del provider](../../../platform/modules/k8s-deployment-provider/tests/support/managed_lifecycle.rs) ·
 [Prove del processo](../../../platform/control-plane/app/tests/catalog_restart.rs).
 
 `ErasedResponseBodyHintsTest.everyRecordAccessorOfAnErasedBodyIsInvocableInANativeImage`
@@ -266,5 +266,5 @@ accessor Java rimane nella suite originale.
 | `asyncHttpArrivalsAreObservedAndForwardedArrivalsExcluded` | Enqueue osserva l'arrivo originale ed esclude quello inoltrato | Portato · la finestra enqueue verifica un arrivo su due richieste. La composizione forecasting con async-queue verifica anche entrambi i 202. Nel core senza coda la risposta è 501 |
 
 [Test del router](../../../platform/control-plane/app/src/core/http/api.rs) ·
-[Serie forecasting](../../../crates/control-plane/src/modules/forecasting/forecast_observations.rs) ·
+[Serie forecasting](../../../platform/modules/forecasting/src/forecast_observations.rs) ·
 [Retry](../../../platform/control-plane/app/tests/retry_scheduling.rs).
