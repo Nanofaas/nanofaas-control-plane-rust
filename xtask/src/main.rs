@@ -96,19 +96,14 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             let recipe = recipe::Recipe::load(&path)?;
             let output = output.ok_or("--output <directory> is required")?;
             let repo = repository_root()?;
-            let server_output = if recipe.cli {
-                xtask::preflight_output(&output)?;
-                output.join("control-plane")
-            } else {
-                output.clone()
-            };
-            let result =
-                run_selected_build(&recipe.modules, recipe.profile, &server_output, &repo)?;
-            println!("artifact manifest: {}", result.manifest_path.display());
             if recipe.cli {
-                let cli =
-                    run_selected_cli(&recipe.modules, recipe.profile, &output.join("cli"), &repo)?;
+                let (server, cli) =
+                    xtask::bundle::assemble(&recipe.modules, recipe.profile, &output, &repo)?;
+                println!("artifact manifest: {}", server.display());
                 println!("CLI artifact manifest: {}", cli.display());
+            } else {
+                let server = run_selected_build(&recipe.modules, recipe.profile, &output, &repo)?;
+                println!("artifact manifest: {}", server.manifest_path.display());
             }
         }
         RecipeCommand::Cli => {

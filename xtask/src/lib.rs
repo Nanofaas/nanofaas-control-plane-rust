@@ -5,6 +5,7 @@
 //! records the compiler-artifact facts and writes an artifact manifest. It
 //! never links into the control plane.
 
+pub mod bundle;
 mod composition;
 mod external;
 pub mod modules;
