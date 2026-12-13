@@ -124,7 +124,7 @@ fn external_path_to_unexported_library_is_rejected() {
         fs::write(
             &manifest,
             format!(
-                "{contents}\n[dependencies]\nmodule_dependency={{path='{}'}}\n",
+                "{contents}\n[dependencies]\nmodule_dependency={{path='{}', package='nanofaas-core-api'}}\n",
                 path.display()
             ),
         )

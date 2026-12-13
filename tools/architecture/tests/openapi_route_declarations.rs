@@ -216,7 +216,7 @@ fn scan_sources(source: &Path, fragments: &[Value]) -> (usize, Vec<String>) {
 fn declared_axum_operations_have_openapi_entries() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platform/control-plane/app/src");
     let platform = source.join("../../../modules");
-    let fragments: Vec<Value> = fs::read_dir(source.join("modules"))
+    let fragments: Vec<Value> = fs::read_dir(source.join("adapters"))
         .unwrap()
         .chain(fs::read_dir(&platform).unwrap())
         .map(|entry| entry.unwrap().path().join("openapi"))

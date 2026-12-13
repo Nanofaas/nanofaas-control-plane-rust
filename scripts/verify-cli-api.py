@@ -111,7 +111,7 @@ def run(args: argparse.Namespace) -> None:
     fragments = {}
     paths = [source / "openapi/core.json"]
     if any(name.endswith("-deployment-provider") for name in selected):
-        paths.append(source / "modules/deployment_provider/openapi/managed-deployment-provider.json")
+        paths.append(source / "adapters/deployment_provider/openapi/managed-deployment-provider.json")
     for module in sorted(selected):
         paths.extend(sorted((root / "platform/modules" / module / "openapi").glob("*.json")))
     for path in paths:
