@@ -1849,6 +1849,18 @@ mod tests {
         }
     }
 
+    // A paused Tokio clock auto-advances to the next deadline while the runtime
+    // is idle, even when a real loopback socket is about to become ready.
+    // Keep auto-advance inhibited until the sender drops. Explicit advance()
+    // still drives expiry, and the wall-clock bound lets a stuck test time out.
+    fn manual_clock() -> std::sync::mpsc::Sender<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        });
+        tx
+    }
+
     async fn advance_and_yield(duration: Duration) {
         tokio::time::advance(duration).await;
         yield_pool_tasks().await;
@@ -2505,6 +2517,8 @@ mod tests {
         let stalled = "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let live = listener.local_addr().unwrap();
+        // The second address is ready immediately, independent of OS scheduling.
+        let mut connected = Some(TcpStream::connect(live).await.unwrap());
         let started = Instant::now();
         let stream = connect_addresses_with(
             [stalled, live],
@@ -2513,7 +2527,8 @@ mod tests {
                 if address == stalled {
                     Box::pin(std::future::pending())
                 } else {
-                    Box::pin(TcpStream::connect(address))
+                    assert_eq!(address, live);
+                    Box::pin(std::future::ready(Ok(connected.take().unwrap())))
                 }
             },
         )
@@ -2565,7 +2580,6 @@ mod tests {
 
         let mut first = pool.acquire(&fixture.url("/a")).await.unwrap();
         let mut second = pool.acquire(&fixture.url("/b")).await.unwrap();
-        assert_eq!(fixture.accepts(), 2);
         let key = first.key().clone();
 
         let dropped = Arc::new(AtomicBool::new(false));
@@ -2583,6 +2597,8 @@ mod tests {
         )
         .await;
 
+        // Client connection completion does not imply the server has run accept().
+        assert_eq!(fixture.accepts(), 2);
         first.release().unwrap();
         second.release().unwrap();
         assert_eq!(pool.idle(&key), 2);
@@ -2608,6 +2624,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn expired_idle_is_skipped_without_sweep() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut lease = pool.acquire(&fixture.url("/one")).await.unwrap();
@@ -2642,6 +2659,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn idle_sweep_closes_peer_and_accounts_after_io_drop() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut lease = pool.acquire(&fixture.url("/sweep")).await.unwrap();
@@ -2683,6 +2701,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn lifetime_is_preserved_across_reuse() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 60_000, 100);
 
@@ -2731,6 +2750,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn long_active_exchange_survives_lifetime_and_closes_on_release() {
+        let _clock = manual_clock();
         let (release_tx, release_rx) = watch::channel(false);
         let fixture = Fixture::start(Mode::Hold(release_rx)).await;
         let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
@@ -2776,6 +2796,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn zero_max_lifetime_disables_expiry() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 0, 0);
 
@@ -2808,6 +2829,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn long_active_exchange_past_idle_duration_remains_reusable() {
+        let _clock = manual_clock();
         let (release_tx, release_rx) = watch::channel(false);
         let fixture = Fixture::start(Mode::Hold(release_rx)).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
@@ -2848,6 +2870,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn pending_waiter_gets_fresh_socket_after_expired_release() {
+        let _clock = manual_clock();
         let (release_tx, release_rx) = watch::channel(false);
         let fixture = Fixture::start(Mode::Hold(release_rx)).await;
         let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
@@ -2896,6 +2919,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn dropping_granted_permit_after_expired_release_reclaims_slot() {
+        let _clock = manual_clock();
         let (release_tx, release_rx) = watch::channel(false);
         let fixture = Fixture::start(Mode::Hold(release_rx)).await;
         let pool = pool_with_policy(1, 1, 1_000, 60_000, 10);
@@ -2955,6 +2979,7 @@ mod tests {
     // healthy idle siblings. Virtual elapsed time; actual distinct TCP sockets.
     #[tokio::test(start_paused = true)]
     async fn expiry_of_middle_idle_entry_preserves_survivor_fifo() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(3, 1, 1_000, 60_000, 10);
         let mut old = pool.acquire(&fixture.url("/old")).await.unwrap();
@@ -3023,6 +3048,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn maintenance_first_scan_waits_interval_and_cadences_are_independent() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut lease = pool.acquire(&fixture.url("/idle")).await.unwrap();
@@ -3073,6 +3099,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn inactive_empty_clock_starts_at_first_empty_scan() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut lease = pool.acquire(&fixture.url("/idle")).await.unwrap();
@@ -3109,6 +3136,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nonempty_scan_resets_empty_since() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
@@ -3163,6 +3191,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unseen_between_scan_activity_does_not_reset_empty_since() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let pool = pool_with_policy(1, 1, 1_000, 10, 0);
         let mut first = pool.acquire(&fixture.url("/first")).await.unwrap();
@@ -3212,6 +3241,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn inactive_address_grouping_retires_all_schemes_and_borrowed_lease_survives() {
+        let _clock = manual_clock();
         let fixture = Fixture::start(Mode::Normal).await;
         let other_fixture = Fixture::start(Mode::Normal).await;
         let pool = pool(1, 1, 1_000);
