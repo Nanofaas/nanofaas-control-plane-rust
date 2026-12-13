@@ -80,7 +80,10 @@ fn print_usage() {
     println!(
         "  --max-api-connections N    Inbound API sockets (default 1024); management has 8 separate slots."
     );
-    println!("  --metrics-profile PROFILE  basic (default) or soak; adds ownership gauges.");
+    println!("  --metrics-profile PROFILE  basic (default), advanced or soak.");
+    println!(
+        "  --nanofaas.queue-observation BOOL    Emit queue events at INFO (NANOFAAS_QUEUE_OBSERVATION, default false)."
+    );
     println!("  --nanofaas.log.format FORMAT  text (default) or json (NANOFAAS_LOG_FORMAT).");
     println!(
         "  --nanofaas.log.level LEVEL    minimum dispatch log level (NANOFAAS_LOG_LEVEL, default INFO)."
@@ -145,7 +148,7 @@ fn print_usage() {
     );
     println!("  --nanofaas.registry.path PATH      Catalog file (NANOFAAS_REGISTRY_PATH).");
     println!(
-        "  --nanofaas.metrics.profile P       basic or soak (NANOFAAS_METRICS_PROFILE); advanced is not implemented."
+        "  --nanofaas.metrics.profile P       basic, advanced or soak (NANOFAAS_METRICS_PROFILE)."
     );
     println!(
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."

@@ -209,6 +209,7 @@ async fn offload_local_and_neighbor_requests_queue_with_function_isolation() {
             initial_strategy: "shared-queue".into(),
             logging: LoggingConfig {
                 format: LogFormat::Json,
+                queue_observation: true,
                 ..LoggingConfig::default()
             },
             sync_queue: SyncQueueConfig {
@@ -361,7 +362,7 @@ fn offload_queue_logs_correlate_local_and_neighbor_attempts() {
     let events: Vec<serde_json::Value> = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|value| value["logger"] == "it.unimib.datai.nanofaas.execution.QueueObservation")
+        .filter(|value| value["logger"] == "it.unimib.datai.nanofaas.scheduler.QueueObservation")
         .collect();
     assert_eq!(events.len(), 12, "{stdout}");
     let mut pairs = BTreeMap::<(&str, i64), BTreeMap<&str, &serde_json::Value>>::new();

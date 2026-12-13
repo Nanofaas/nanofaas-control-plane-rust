@@ -65,6 +65,7 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
     ("nanofaas.log.format", "NANOFAAS_LOG_FORMAT"),
+    ("nanofaas.queue-observation", "NANOFAAS_QUEUE_OBSERVATION"),
     ("nanofaas.log.level", "NANOFAAS_LOG_LEVEL"),
     ("nanofaas.log.service", "NANOFAAS_LOG_SERVICE"),
     ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
@@ -1213,6 +1214,9 @@ fn apply_canonical_value(
                 _ => return Err(format!("{source} must be text or json")),
             };
         }
+        "nanofaas.queue-observation" => {
+            state.config.logging.queue_observation = parse_spring_bool(source, value)?;
+        }
         "nanofaas.log.level" => {
             state.config.logging.level = match value.to_ascii_uppercase().as_str() {
                 "ALL" | "TRACE" => LogLevel::Trace,
@@ -1740,13 +1744,6 @@ fn apply_forecasting(
 /// Spring Boot `StringToBooleanConverter` grammar used by the sync Binder:
 /// `trim()` (Java chars <= U+0020), then a case-insensitive `true/on/yes/1` or
 /// `false/off/no/0`. Empty and unknown text fail binding.
-#[cfg(any(
-    feature = "p2p-membership-preview",
-    feature = "sync-queue",
-    feature = "container-deployment-provider",
-    feature = "ordinary-offload-preview",
-    all(feature = "containerd-backend", target_os = "linux")
-))]
 fn parse_spring_bool(source: &str, value: &str) -> Result<bool, String> {
     let trimmed = value.trim_matches(|character: char| character <= '\u{0020}');
     let lowered = trimmed.to_ascii_lowercase();
@@ -2369,6 +2366,20 @@ mod tests {
     use crate::config::DEFAULT_CATALOG_PATH;
     #[cfg(feature = "sync-queue")]
     use crate::config::SyncQueueConfig;
+
+    #[test]
+    fn queue_observation_is_disabled_unless_requested() {
+        let flag = "--nanofaas.queue-observation";
+        let env = "NANOFAAS_QUEUE_OBSERVATION";
+        assert!(!parse_ok(&[], &[]).logging.queue_observation);
+        assert!(parse_ok(&[], &[(env, "true")]).logging.queue_observation);
+        assert!(
+            !parse_ok(&[flag, "false"], &[(env, "true")])
+                .logging
+                .queue_observation
+        );
+        assert!(parse_err(&[flag, "invalid"], &[]).contains("boolean"));
+    }
 
     fn parse_ok(args: &[&str], env: &[(&str, &str)]) -> Config {
         let args: Vec<String> = args.iter().map(|value| (*value).to_string()).collect();
