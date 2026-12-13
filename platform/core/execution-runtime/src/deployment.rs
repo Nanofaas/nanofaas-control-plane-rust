@@ -4,6 +4,10 @@ use nanofaas_core_api::java_text::java_is_blank;
 use nanofaas_protocol::ExecutionMode;
 use std::collections::BTreeMap;
 
+#[cfg(feature = "journaled-deployment")]
+#[path = "deployment_journal.rs"]
+pub mod journal;
+
 /// Provider outcome copied into the catalog by the mutation coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionResult {

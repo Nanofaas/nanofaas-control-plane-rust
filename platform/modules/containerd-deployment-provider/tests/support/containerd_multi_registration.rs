@@ -72,7 +72,7 @@ async fn shutdown(state: AppState) {
 }
 
 fn socket_fixture_config(directory: &Path) -> Arc<ContainerdConfig> {
-    use crate::{config::ContainerdDeploymentOverrides, containerd_lifecycle::from_settings};
+    use crate::{config::ContainerdDeploymentOverrides, state::configure_containerd};
     use std::time::Duration;
 
     let settings = ContainerdDeploymentOverrides {
@@ -86,7 +86,7 @@ fn socket_fixture_config(directory: &Path) -> Arc<ContainerdConfig> {
     }
     .resolve(None, None)
     .unwrap();
-    Arc::new(from_settings(settings).unwrap())
+    Arc::new(configure_containerd(settings).unwrap())
 }
 
 #[tokio::test]

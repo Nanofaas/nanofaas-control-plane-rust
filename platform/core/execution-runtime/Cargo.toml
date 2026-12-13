@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 deployment = []
+journaled-deployment = ["deployment"]
 child-process = ["dep:tokio", "tokio/process", "tokio/rt"]
 bounded-command = ["child-process", "tokio/io-util", "tokio/time"]
 container-runtime = ["dep:percent-encoding", "dep:reqwest", "dep:serde", "dep:tokio", "tokio/sync", "tokio/time"]

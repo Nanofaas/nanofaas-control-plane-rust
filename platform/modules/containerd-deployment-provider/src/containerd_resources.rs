@@ -10,10 +10,10 @@
 use nanofaas_containerd_transport_probe::OciResourceSettings;
 use nanofaas_protocol::ResourceSpec;
 
-use crate::cpu_quantity::{CpuQuantityError, millicores};
+use nanofaas_execution_runtime::cpu_quantity::{CpuQuantityError, millicores};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ContainerdResourceError {
+pub enum ContainerdResourceError {
     CpuQuantity(CpuQuantityError),
     NegativeCpu,
     NegativeMemory,
@@ -31,7 +31,7 @@ impl From<CpuQuantityError> for ContainerdResourceError {
 /// Omitted resource objects and omitted fields stay omitted. Memory requests
 /// remain present even when they equal the limit because containerd encodes a
 /// reservation and a limit as separate cgroup values.
-pub(crate) fn oci_resource_settings(
+pub fn oci_resource_settings(
     resources: Option<&ResourceSpec>,
 ) -> Result<OciResourceSettings, ContainerdResourceError> {
     let Some(resources) = resources else {

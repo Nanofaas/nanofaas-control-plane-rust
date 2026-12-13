@@ -1,12 +1,4 @@
 [
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni_attachment.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni_lifecycle.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_lifecycle.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_replica.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_resources.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "platform/modules/containerd-deployment-provider/src/containerd_lifecycle.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_scale.rs", "removal": "3.3"},
-  {"side": "server", "module": "containerd-deployment-provider", "host": "platform/modules/containerd-deployment-provider/src/containerd_lifecycle.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_startup.rs", "removal": "3.3"},
   {"side": "server", "module": "offload", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/offload/src/api.rs", "removal": "3.3"},
   {"side": "server", "module": "offload", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/offload/src/offload_actuation.rs", "removal": "3.3", "when": [["container-deployment-provider", "forecasting", "p2p-discovery"]]},
   {"side": "server", "module": "offload", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/offload/src/offload_configured_epoch.rs", "removal": "3.3", "when": [["container-deployment-provider", "forecasting", "p2p-discovery"]]},

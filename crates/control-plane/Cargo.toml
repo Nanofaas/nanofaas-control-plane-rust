@@ -78,7 +78,7 @@ containerd-deployment-provider = ["containerd-backend"]
 containerd-backend = [
     "dep:nanofaas-containerd-transport-probe",
     "dep:reqwest",
-    "nanofaas-execution-runtime/deployment",
+    "nanofaas-execution-runtime/journaled-deployment",
     "nanofaas-execution-runtime/bounded-command",
     "nanofaas-execution-runtime/container-runtime",
     "nanofaas-execution-runtime/managed-replica-drain",

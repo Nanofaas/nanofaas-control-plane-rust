@@ -39,36 +39,36 @@ use crate::containerd_cni_attachment::{
 };
 
 /// Caller-owned identity and settings for one attempt.
-pub(crate) struct NetworkRequest<'a> {
+pub struct NetworkRequest<'a> {
     /// Exact containerd daemon namespace for the attempt.
-    pub(crate) namespace: &'a str,
-    pub(crate) container_id: &'a str,
+    pub namespace: &'a str,
+    pub container_id: &'a str,
     /// Random 16-byte attempt token shared with the container metadata label.
-    pub(crate) token: [u8; 16],
+    pub token: [u8; 16],
     /// Private directory holding the attempt's namespace and scratch mount.
-    pub(crate) state_directory: &'a Path,
+    pub state_directory: &'a Path,
     /// Private recovery storage selected by the CNI cache setting.
-    pub(crate) receipt_directory: &'a Path,
+    pub receipt_directory: &'a Path,
     /// CNI plugin directory (`CNI_PATH`).
-    pub(crate) plugin_directory: &'a Path,
+    pub plugin_directory: &'a Path,
     /// Operator configuration directory used to select the original conflist.
-    pub(crate) config_directory: &'a Path,
-    pub(crate) network_name: &'a str,
-    pub(crate) interface: &'a str,
-    pub(crate) timeout: Duration,
-    pub(crate) max_conflist_bytes: usize,
-    pub(crate) max_receipt_bytes: usize,
+    pub config_directory: &'a Path,
+    pub network_name: &'a str,
+    pub interface: &'a str,
+    pub timeout: Duration,
+    pub max_conflist_bytes: usize,
+    pub max_receipt_bytes: usize,
 }
 
 /// The owned network state returned after a successful ADD.
 #[derive(Debug)]
-pub(crate) struct AttachedNetwork {
-    pub(crate) address: IpAddr,
-    pub(crate) namespace_path: PathBuf,
+pub struct AttachedNetwork {
+    pub address: IpAddr,
+    pub namespace_path: PathBuf,
 }
 
 #[derive(Debug)]
-pub(crate) enum NetworkError {
+pub enum NetworkError {
     InvalidRequest(&'static str),
     Target(CniError),
     Configuration(CniError),
@@ -90,12 +90,12 @@ pub(crate) enum NetworkError {
 
 impl<'a> NetworkRequest<'a> {
     /// The receipt key and metadata owner label for this attempt.
-    pub(crate) fn attempt_key(&self) -> String {
+    pub fn attempt_key(&self) -> String {
         format!("{:032x}", u128::from_be_bytes(self.token))
     }
 
     /// The attempt's private namespace path, derived from the same key.
-    pub(crate) fn namespace_path(&self) -> PathBuf {
+    pub fn namespace_path(&self) -> PathBuf {
         self.state_directory
             .join(format!("{}.netns", self.attempt_key()))
     }
@@ -136,7 +136,7 @@ impl<'a> NetworkRequest<'a> {
 ///
 /// The caller must not expose the task for dispatch until this returns and the
 /// final catalog commit succeeds.
-pub(crate) async fn attach(request: &NetworkRequest<'_>) -> Result<AttachedNetwork, NetworkError> {
+pub async fn attach(request: &NetworkRequest<'_>) -> Result<AttachedNetwork, NetworkError> {
     request.validate()?;
     if request.network_name.trim().is_empty() {
         return Err(NetworkError::InvalidRequest("network name is required"));
@@ -185,7 +185,7 @@ pub(crate) async fn attach(request: &NetworkRequest<'_>) -> Result<AttachedNetwo
 
 /// Read the address of an owned, existing attachment from its durable receipt.
 /// The operator's current network configuration is only needed for ADD.
-pub(crate) async fn recover_address(request: &NetworkRequest<'_>) -> Result<IpAddr, NetworkError> {
+pub async fn recover_address(request: &NetworkRequest<'_>) -> Result<IpAddr, NetworkError> {
     request.validate()?;
     let (record, _) = load_receipt(request).await?;
     let path = request.namespace_path();
@@ -205,7 +205,7 @@ pub(crate) async fn recover_address(request: &NetworkRequest<'_>) -> Result<IpAd
 
 /// Releases one attempt's network after the caller has confirmed its task is
 /// absent. The saved receipt is the only source for the DEL configuration.
-pub(crate) async fn release(request: &NetworkRequest<'_>) -> Result<(), NetworkError> {
+pub async fn release(request: &NetworkRequest<'_>) -> Result<(), NetworkError> {
     request.validate()?;
     let namespace_path = request.namespace_path();
 
@@ -314,7 +314,7 @@ async fn create_receipt(request: &NetworkRequest<'_>, conflist: Value) -> Result
     let namespace = request.namespace.to_owned();
     let container_id = request.container_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::atomic_file::create_private_dirs(&state_directory)
+        nanofaas_core_services::atomic_file::create_private_dirs(&state_directory)
             .map_err(CniAttachmentError::NotCommitted)?;
         store.create(&key, &namespace, &container_id, conflist)
     })

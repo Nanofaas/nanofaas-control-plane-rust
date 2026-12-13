@@ -261,18 +261,10 @@ pub(crate) trait ReplicaReleaseWait: ReplicaAdmission {
 }
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) enum JournalPreparationFailure {
-    ImagePull(String),
-    Catalog(String),
-    Provider,
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) struct PreparedJournal<P> {
-    pub(crate) deployment: P,
-    pub(crate) pending: BTreeMap<String, String>,
-    pub(crate) published: BTreeMap<String, String>,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::journal::{
+    JournalPreparationFailure, JournaledReplicaTarget, JournaledScale, JournaledScaleFailure,
+    PreparedJournal, RecoveredJournal, RecoveryAction,
+};
 
 /// A provider whose exact attempt identities must be saved before launch.
 /// The coordinator saves the pending journal before launch and the published
@@ -360,47 +352,4 @@ pub(crate) trait JournaledLifecycle: ReplicaObserver {
     where
         F: std::future::Future<Output = Result<(), E>> + Send,
         E: Send;
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) enum RecoveryAction {
-    Cleanup,
-    Restore,
-    Unavailable(&'static str),
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) struct RecoveredJournal<R> {
-    pub(crate) membership: R,
-    pub(crate) endpoint: Option<String>,
-    pub(crate) changed: bool,
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) struct JournaledReplicaTarget<'a> {
-    pub(crate) function: &'a str,
-    pub(crate) objects: &'a BTreeMap<String, String>,
-    pub(crate) max_bytes: usize,
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) struct JournaledScale<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) spec: &'a nanofaas_protocol::FunctionSpec,
-    pub(crate) desired: u32,
-    pub(crate) concurrency: i32,
-    pub(crate) durable_objects: BTreeMap<String, String>,
-    pub(crate) current_endpoint: Option<String>,
-    pub(crate) saved_desired: Option<u32>,
-    pub(crate) ownership_objects: &'a [BTreeMap<String, String>],
-    pub(crate) max_bytes: usize,
-}
-
-#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-pub(crate) enum JournaledScaleFailure<E> {
-    Persistence(E),
-    Catalog(String),
-    Unavailable(String),
-    Provider,
-    Closed,
 }

@@ -62,23 +62,55 @@ mod cli_container_tests;
 #[path = "core/config/config.rs"]
 pub mod config;
 #[cfg(all(unix, feature = "containerd-backend"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_cni.rs"]
 mod containerd_cni;
 #[cfg(all(unix, feature = "containerd-backend"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_cni_attachment.rs"]
 mod containerd_cni_attachment;
+#[cfg(all(
+    test,
+    feature = "containerd-backend",
+    target_os = "linux",
+    composed_modules
+))]
+use nanofaas_containerd_deployment_provider::containerd_cni_attachment;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_cni_lifecycle.rs"]
 mod containerd_cni_lifecycle;
+#[cfg(all(
+    test,
+    feature = "containerd-backend",
+    target_os = "linux",
+    composed_modules
+))]
+use nanofaas_containerd_deployment_provider::containerd_cni_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_lifecycle.rs"]
 mod containerd_lifecycle;
+#[cfg(all(feature = "containerd-backend", target_os = "linux", composed_modules))]
+use nanofaas_containerd_deployment_provider::containerd_lifecycle;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_replica.rs"]
 mod containerd_replica;
+#[cfg(all(
+    test,
+    feature = "containerd-backend",
+    target_os = "linux",
+    composed_modules
+))]
+use nanofaas_containerd_deployment_provider::containerd_replica;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/containerd-deployment-provider/src/containerd_resources.rs"]
 mod containerd_resources;
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+#[path = "modules/deployment_provider/containerd/traits.rs"]
+mod containerd_traits;
 #[path = "core/transport/delivery_body_cache.rs"]
 mod delivery_body_cache;
 #[cfg(all(feature = "containerd-backend", not(target_os = "linux")))]
@@ -674,6 +706,9 @@ mod containerd_catalog_intent_tests;
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 #[path = "../../../platform/modules/containerd-deployment-provider/tests/support/containerd_multi_registration.rs"]
 mod containerd_multi_registration_tests;
+#[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
+#[path = "../../../platform/modules/containerd-deployment-provider/tests/support/containerd_native_product.rs"]
+mod containerd_native_product_tests;
 #[cfg(all(test, feature = "containerd-backend", target_os = "linux"))]
 #[path = "../../../platform/modules/containerd-deployment-provider/tests/support/containerd_one_shot.rs"]
 mod containerd_one_shot_tests;

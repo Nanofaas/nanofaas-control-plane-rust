@@ -18,13 +18,15 @@ use nanofaas_containerd_transport_probe::{
 };
 use nanofaas_protocol::{FunctionSpec, ResourceSpec};
 
-use crate::container_env::runtime_environment;
-use crate::container_one_shot::{OneShotLease, OneShotReplica};
-use crate::container_ports::{FUNCTION_PORT, host_url};
-use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::{
-    CONTAINERD_ATTEMPT_RECORD_KEY, JournaledReplicaTarget, LifecycleOperationFailed,
-    RecoveredJournal, RecoveryAction, ReplicaStatus,
+use nanofaas_core_api::CONTAINERD_ATTEMPT_RECORD_KEY;
+use nanofaas_execution_runtime::container_env::runtime_environment;
+use nanofaas_execution_runtime::container_one_shot::{OneShotLease, OneShotReplica};
+use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url};
+use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
+use nanofaas_execution_runtime::deployment::ReplicaStatus;
+use nanofaas_execution_runtime::deployment::journal::{
+    JournalPreparationFailure, JournaledReplicaTarget, JournaledScale, JournaledScaleFailure,
+    PreparedJournal, RecoveredJournal, RecoveryAction,
 };
 
 use crate::containerd_cni_lifecycle::NetworkRequest;
@@ -36,45 +38,63 @@ use crate::containerd_replica::{
     AttemptError, CleanupRequest, LaunchRequest, StartedAttempt, begin_attempt, cleanup_attempt,
     observe_running_attempt,
 };
-use crate::managed_replica_pool::{
+use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 
 /// One-shot deployments use physical SDK receipts instead of ordinary leases.
-pub(crate) fn supports_ordinary_dispatch(spec: &FunctionSpec) -> bool {
-    !crate::container_one_shot::enabled_for(spec)
+pub fn supports_ordinary_dispatch(spec: &FunctionSpec) -> bool {
+    !nanofaas_execution_runtime::container_one_shot::enabled_for(spec)
 }
 
-#[cfg_attr(test, derive(Clone))]
-pub(crate) struct ContainerdConfig {
-    pub(crate) location: RecoveryLocation,
-    pub(crate) plugin_directory: PathBuf,
-    pub(crate) config_directory: PathBuf,
-    pub(crate) network_name: String,
-    pub(crate) cpuset: Option<String>,
+/// Host-validated startup inputs for the containerd provider.
+pub struct ContainerdSettings {
+    pub socket_path: PathBuf,
+    pub namespace: String,
+    pub runtime_binary: String,
+    pub network_name: String,
+    pub cni_plugin_directory: PathBuf,
+    pub cni_config_directory: PathBuf,
+    pub cni_cache_directory: PathBuf,
+    pub state_directory: PathBuf,
+    pub registry_hosts_directory: Option<PathBuf>,
+    pub cni_plugin_timeout: Duration,
+    pub stop_timeout: Duration,
+    pub availability_timeout: Duration,
+    pub systemd_cgroup: bool,
+    pub cgroups_path: String,
+    pub cpuset: Option<String>,
+    pub readiness_timeout: Duration,
+    pub readiness_poll_interval: Duration,
+}
+
+#[derive(Clone)]
+pub struct ContainerdConfig {
+    pub location: RecoveryLocation,
+    pub plugin_directory: PathBuf,
+    pub config_directory: PathBuf,
+    pub network_name: String,
+    pub cpuset: Option<String>,
     /// Bounded RPC and management observation timeout.
-    pub(crate) timeout: Duration,
+    pub timeout: Duration,
     /// Java provider selection probes availability before registration.
-    pub(crate) availability_timeout: Option<Duration>,
-    pub(crate) stop_timeout: Duration,
-    pub(crate) cni_plugin_timeout: Duration,
-    pub(crate) readiness_timeout: Duration,
-    pub(crate) readiness_poll_interval: Duration,
-    pub(crate) max_conflist_bytes: usize,
-    pub(crate) max_receipt_bytes: usize,
-    pub(crate) max_account_bytes: usize,
-    pub(crate) max_blob_bytes: usize,
-    pub(crate) registry_hosts: Option<PathBuf>,
-    pub(crate) platform: Platform,
-    pub(crate) runtime: RuntimeOptions,
+    pub availability_timeout: Option<Duration>,
+    pub stop_timeout: Duration,
+    pub cni_plugin_timeout: Duration,
+    pub readiness_timeout: Duration,
+    pub readiness_poll_interval: Duration,
+    pub max_conflist_bytes: usize,
+    pub max_receipt_bytes: usize,
+    pub max_account_bytes: usize,
+    pub max_blob_bytes: usize,
+    pub registry_hosts: Option<PathBuf>,
+    pub platform: Platform,
+    pub runtime: RuntimeOptions,
     /// Configured cgroupfs parent or systemd slice. Each attempt owns a distinct child.
-    pub(crate) cgroups_path: Option<String>,
+    pub cgroups_path: Option<String>,
 }
 
-pub(crate) fn from_settings(
-    settings: crate::config::ContainerdDeploymentConfig,
-) -> Result<ContainerdConfig, String> {
-    settings.validate().map_err(|error| error.to_string())?;
+pub fn from_settings(settings: ContainerdSettings) -> Result<ContainerdConfig, String> {
     let namespace = settings.namespace;
     if !namespace.bytes().all(|byte| matches!(byte, 0x20..=0x7e)) {
         return Err("nanofaas.containerd.namespace requires an ASCII metadata value".to_owned());
@@ -146,7 +166,7 @@ pub(crate) fn from_settings(
 }
 
 impl ContainerdConfig {
-    pub(crate) async fn probe_availability(&self) -> Result<(), LifecycleError> {
+    pub async fn probe_availability(&self) -> Result<(), LifecycleError> {
         let Some(timeout) = self.availability_timeout else {
             return Ok(());
         };
@@ -211,7 +231,7 @@ impl ContainerdConfig {
 }
 
 #[derive(Debug)]
-pub(crate) enum LifecycleError {
+pub enum LifecycleError {
     Record(RecordError),
     MissingRecord,
     PendingRecord,
@@ -264,24 +284,24 @@ impl std::error::Error for LifecycleError {
 }
 
 impl LifecycleError {
-    pub(crate) fn is_connection_failure(&self) -> bool {
+    pub fn is_connection_failure(&self) -> bool {
         matches!(self, Self::Connect(_))
     }
 
     /// A failed Transfer RPC, after local request construction succeeded.
-    pub(crate) fn is_image_pull_failure(&self) -> bool {
+    pub fn is_image_pull_failure(&self) -> bool {
         matches!(self, Self::Transfer(TransferError::Rpc(_)))
     }
 
     /// A catalog byte-budget rejection must be reported as a save failure, not
     /// as a runtime/provider failure. Other record errors still fence the
     /// registration before any per-attempt RPC.
-    pub(crate) fn is_catalog_size_limit(&self) -> bool {
+    pub fn is_catalog_size_limit(&self) -> bool {
         matches!(self, Self::Record(RecordError::TooLarge))
     }
 }
 
-pub(crate) struct PreparedAttempt {
+pub struct PreparedAttempt {
     record: AttemptRecord,
     image_reference: String,
     image_process: Arc<ImageProcess>,
@@ -289,7 +309,7 @@ pub(crate) struct PreparedAttempt {
 
 /// Pull and unpack into the shared image cache, without creating any
 /// per-attempt resources. Save the returned record before calling launch.
-pub(crate) async fn prepare(
+pub async fn prepare(
     config: &ContainerdConfig,
     image_reference: &str,
 ) -> Result<PreparedAttempt, LifecycleError> {
@@ -359,52 +379,46 @@ mod scale;
 #[path = "containerd_startup.rs"]
 mod startup;
 
-use startup::{StartupRestore, classify_startup, plan_startup_restore};
+use self::startup::{classify_startup, plan_startup_restore};
 
-pub(crate) struct ContainerdDriver<'a> {
-    pub(crate) config: &'a ContainerdConfig,
-    pub(crate) admission: Option<&'a Arc<ContainerdAdmission>>,
+pub struct ContainerdDriver<'a> {
+    pub config: &'a ContainerdConfig,
+    pub admission: Option<&'a Arc<ContainerdAdmission>>,
 }
 
-pub(crate) struct ObservedReplicaStatus {
+/// Verified readiness plus the optional batch whose identities must be saved
+/// before launch. The catalog remains the owner of the saved count and phases.
+pub struct StartupRestore {
+    members: BTreeMap<u32, RecoveredReplica>,
+    replacement: Option<PreparedDeployment>,
+    changed: bool,
+}
+
+pub struct ObservedReplicaStatus {
     status: ReplicaStatus,
     tracked: Vec<String>,
 }
 
-impl crate::deployment_result::ReplicaObserver for ContainerdDriver<'_> {
-    type Target<'a> = JournaledReplicaTarget<'a>;
-    type Snapshot = ObservedReplicaStatus;
-
-    async fn observe_replicas(
+impl ContainerdDriver<'_> {
+    pub async fn observe_status(
         &self,
-        target: Self::Target<'_>,
-    ) -> Result<Self::Snapshot, LifecycleOperationFailed> {
-        let admission = self.admission.ok_or(LifecycleOperationFailed)?;
+        target: JournaledReplicaTarget<'_>,
+    ) -> Option<ObservedReplicaStatus> {
+        let admission = self.admission?;
         let tracked = admission.tracked_attempts(target.function);
         let status =
             observe_tracked_replicas(self.config, target.objects, &tracked, target.max_bytes)
                 .await
-                .map_err(|_| LifecycleOperationFailed)?;
-        Ok(ObservedReplicaStatus { status, tracked })
+                .ok()?;
+        Some(ObservedReplicaStatus { status, tracked })
     }
-}
 
-impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
-    type Prepared = PreparedDeployment;
-    type Ready = ReadyMembership;
-    type Recovery = StartupRestore;
-
-    async fn prepare(
+    pub async fn prepare_journal(
         &self,
         image: &str,
         desired: std::num::NonZeroU32,
         max_bytes: usize,
-    ) -> Result<
-        crate::deployment_result::PreparedJournal<Self::Prepared>,
-        crate::deployment_result::JournalPreparationFailure,
-    > {
-        use crate::deployment_result::{JournalPreparationFailure, PreparedJournal};
-
+    ) -> Result<PreparedJournal<PreparedDeployment>, JournalPreparationFailure> {
         let deployment = prepare_many(self.config, image, desired.get(), max_bytes)
             .await
             .map_err(|error| {
@@ -430,15 +444,14 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         })
     }
 
-    async fn launch(
+    pub async fn launch_prepared(
         &self,
-        deployment: &Self::Prepared,
+        deployment: &PreparedDeployment,
         spec: &FunctionSpec,
-    ) -> Result<(Self::Ready, String), crate::deployment_result::LifecycleOperationFailed> {
+    ) -> Result<(ReadyMembership, String), LifecycleError> {
         let membership = deployment
             .launch_for_registration(self.config, spec, self.admission)
-            .await
-            .map_err(|_| crate::deployment_result::LifecycleOperationFailed)?;
+            .await?;
         let endpoint = membership
             .endpoint()
             .expect("positive desired count")
@@ -446,11 +459,16 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         Ok((membership, endpoint))
     }
 
-    fn publish(&self, membership: Self::Ready, name: &str, concurrency: Option<i32>) -> bool {
+    pub fn publish_ready(
+        &self,
+        membership: ReadyMembership,
+        name: &str,
+        concurrency: Option<i32>,
+    ) -> bool {
         membership.publish(self.admission, name, concurrency, self.config)
     }
 
-    async fn prepare_removal(
+    pub async fn prepare_retirement(
         &self,
         function: &str,
         spec: &FunctionSpec,
@@ -474,7 +492,7 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         prepare_catalog_cleanup(self.config, objects, max_bytes).map_err(|error| error.to_string())
     }
 
-    async fn stop_admission(&self, function: &str, deadline: tokio::time::Instant) {
+    pub async fn close_admission(&self, function: &str, deadline: tokio::time::Instant) {
         if let Some(admission) = self.admission
             && let Some(drain) = admission.close_and_take(function)
         {
@@ -482,7 +500,7 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         }
     }
 
-    async fn cleanup_saved_removal(
+    pub async fn cleanup_retirement(
         &self,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
@@ -492,7 +510,7 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
             .map_err(|error| error.to_string())
     }
 
-    fn recovery_actions<'a>(
+    pub fn classify_recovery<'a>(
         &self,
         objects: impl Iterator<Item = &'a BTreeMap<String, String>>,
         max_bytes: usize,
@@ -500,25 +518,25 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         classify_startup(self.config, objects, max_bytes).map_err(|error| error.to_string())
     }
 
-    async fn prepare_recovery(
+    pub async fn plan_recovery(
         &self,
         spec: &FunctionSpec,
         objects: &mut BTreeMap<String, String>,
         desired: u32,
         max_bytes: usize,
-    ) -> Result<(Self::Recovery, bool), String> {
+    ) -> Result<(StartupRestore, bool), String> {
         let plan = plan_startup_restore(self.config, spec, objects, desired, max_bytes).await?;
         let must_save = plan.must_save_before_launch();
         Ok((plan, must_save))
     }
 
-    async fn finish_recovery(
+    pub async fn complete_recovery(
         &self,
-        prepared: Self::Recovery,
+        prepared: StartupRestore,
         spec: &FunctionSpec,
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
-    ) -> Result<RecoveredJournal<Self::Ready>, String> {
+    ) -> Result<RecoveredJournal<ReadyMembership>, String> {
         let (ready, changed) = prepared
             .finish(self.config, spec, objects, max_bytes)
             .await?;
@@ -539,20 +557,20 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
         })
     }
 
-    fn confirm_replica_status(
+    pub fn confirm_observation(
         &self,
         function: &str,
-        observed: Self::Snapshot,
+        observed: ObservedReplicaStatus,
     ) -> Option<ReplicaStatus> {
         let admission = self.admission?;
         (admission.tracked_attempts(function) == observed.tracked).then_some(observed.status)
     }
 
-    async fn scale<F, E>(
+    pub async fn scale_journaled<F, E>(
         &self,
-        request: crate::deployment_result::JournaledScale<'_>,
+        request: JournaledScale<'_>,
         persist: impl FnMut(BTreeMap<String, String>, Option<String>) -> F + Send,
-    ) -> Result<(), crate::deployment_result::JournaledScaleFailure<E>>
+    ) -> Result<(), JournaledScaleFailure<E>>
     where
         F: std::future::Future<Output = Result<(), E>> + Send,
         E: Send,
@@ -565,14 +583,14 @@ impl crate::deployment_result::JournaledLifecycle for ContainerdDriver<'_> {
 /// deployment. `prepare_many` resolves and unpacks the image once, then builds
 /// attempts one at a time so an untrusted desired count is bounded by the
 /// catalog byte budget rather than preallocated.
-pub(crate) struct PreparedDeployment {
+pub struct PreparedDeployment {
     image_reference: String,
     image_process: Arc<ImageProcess>,
     record: AttemptsRecord,
 }
 
 /// Admission prepared outside locks and published only after the Desired save.
-pub(crate) enum ReadyMembership {
+pub enum ReadyMembership {
     Ordinary(Vec<RecoveredReplica>),
     OneShot {
         endpoint: String,
@@ -588,14 +606,14 @@ impl From<Vec<RecoveredReplica>> for ReadyMembership {
 }
 
 impl ReadyMembership {
-    pub(crate) fn endpoint(&self) -> Option<&str> {
+    pub fn endpoint(&self) -> Option<&str> {
         match self {
             Self::Ordinary(members) => members.first().map(|member| member.endpoint.as_str()),
             Self::OneShot { endpoint, .. } => Some(endpoint),
         }
     }
 
-    pub(crate) fn publish(
+    pub fn publish(
         self,
         admission: Option<&Arc<ContainerdAdmission>>,
         function: &str,
@@ -616,7 +634,7 @@ impl ReadyMembership {
     }
 
     /// Publish growth after the new exact attempts have been saved.
-    pub(crate) fn add(
+    pub fn add(
         self,
         admission: Option<&Arc<ContainerdAdmission>>,
         function: &str,
@@ -636,7 +654,7 @@ impl ReadyMembership {
     }
 }
 
-pub(crate) async fn prove_one_shot_membership(
+pub async fn prove_one_shot_membership(
     members: Vec<RecoveredReplica>,
     admission: &ContainerdAdmission,
 ) -> Result<ReadyMembership, LifecycleError> {
@@ -673,14 +691,14 @@ pub(crate) async fn prove_one_shot_membership(
 }
 
 impl PreparedDeployment {
-    pub(crate) async fn launch_for_registration(
+    pub async fn launch_for_registration(
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
         admission: Option<&Arc<ContainerdAdmission>>,
     ) -> Result<ReadyMembership, LifecycleError> {
         let members = self.launch_ready(config, spec).await?;
-        if crate::container_one_shot::enabled_for(spec) {
+        if nanofaas_execution_runtime::container_one_shot::enabled_for(spec) {
             let admission = admission.ok_or(LifecycleError::Unready)?;
             return prove_one_shot_membership(members, admission).await;
         }
@@ -688,7 +706,7 @@ impl PreparedDeployment {
     }
 
     /// Launch each saved identity using the image metadata shared by the batch.
-    pub(crate) async fn launch_ready(
+    pub async fn launch_ready(
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
@@ -709,7 +727,7 @@ impl PreparedDeployment {
     /// Encode every exact attempt under the function-level Cleanup intent. This
     /// is the durable identity that must precede any CNI, lease, snapshot or
     /// task RPC.
-    pub(crate) fn store_pending(
+    pub fn store_pending(
         &self,
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
@@ -720,7 +738,7 @@ impl PreparedDeployment {
 
     /// Publish one Desired entry with every requested replica marked Published.
     /// The caller saves this only after all launches and readiness checks pass.
-    pub(crate) fn published_objects(
+    pub fn published_objects(
         &self,
         max_bytes: usize,
     ) -> Result<BTreeMap<String, String>, LifecycleError> {
@@ -797,7 +815,7 @@ fn attempt_entry_budget(
 /// byte budget before building the map. All generated attempt payloads here
 /// have the same encoded length. Longer indices and commas only add bytes,
 /// and the final serialization still enforces the complete catalog budget.
-pub(crate) async fn prepare_many(
+pub async fn prepare_many(
     config: &ContainerdConfig,
     image_reference: &str,
     desired: u32,
@@ -827,9 +845,7 @@ pub(crate) async fn prepare_many(
 
 /// The durable final state for a deployment whose resolved desired count is
 /// zero. It has no attempts and therefore needs no daemon or image call.
-pub(crate) fn empty_desired_objects(
-    max_bytes: usize,
-) -> Result<BTreeMap<String, String>, LifecycleError> {
+pub fn empty_desired_objects(max_bytes: usize) -> Result<BTreeMap<String, String>, LifecycleError> {
     let mut objects = BTreeMap::new();
     crate::containerd_recovery::store(
         &mut objects,
@@ -843,7 +859,7 @@ pub(crate) fn empty_desired_objects(
 /// A validated attempt collection interpreted for one live scale. The catalog
 /// owns the durable record; this value never becomes a second desired-count or
 /// ownership authority.
-pub(crate) struct ScaleAttempts {
+pub struct ScaleAttempts {
     record: AttemptsRecord,
     image: Option<PreparedAttempt>,
 }
@@ -851,7 +867,7 @@ pub(crate) struct ScaleAttempts {
 /// Read and validate the target function's durable record. A Cleanup
 /// intent, a Pending attempt or a mismatched recovery location fences the
 /// operation before any runtime call.
-pub(crate) fn load_scale_attempts(
+pub fn load_scale_attempts(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -878,7 +894,7 @@ pub(crate) fn load_scale_attempts(
 impl ScaleAttempts {
     /// True only when the record contains exactly indexes 1..=desired, each
     /// Published. A missing, Replacing or excess index is never converged.
-    pub(crate) fn is_converged(&self, desired: u32) -> bool {
+    pub fn is_converged(&self, desired: u32) -> bool {
         self.record.attempts.len() == desired as usize
             && (1..=desired).all(|index| {
                 self.record
@@ -888,7 +904,7 @@ impl ScaleAttempts {
             })
     }
 
-    pub(crate) async fn drain_one_shot_departures(
+    pub async fn drain_one_shot_departures(
         &self,
         config: &ContainerdConfig,
         function: &str,
@@ -910,7 +926,7 @@ impl ScaleAttempts {
 
     /// Exact departing indexes, highest first, as the original local provider
     /// removes them.
-    pub(crate) fn departing_indices(&self, desired: u32) -> Vec<u32> {
+    pub fn departing_indices(&self, desired: u32) -> Vec<u32> {
         self.record
             .attempts
             .keys()
@@ -923,7 +939,7 @@ impl ScaleAttempts {
     /// Replacing indexes within the desired range that still need a launch. A
     /// missing index was reserved by `prepare_growth`; an existing Replacing
     /// index is the retry of an interrupted launch.
-    pub(crate) fn launch_indices(&self, desired: u32) -> Vec<u32> {
+    pub fn launch_indices(&self, desired: u32) -> Vec<u32> {
         self.record
             .attempts
             .iter()
@@ -934,7 +950,7 @@ impl ScaleAttempts {
             .collect()
     }
 
-    pub(crate) fn published_indices(&self) -> Vec<u32> {
+    pub fn published_indices(&self) -> Vec<u32> {
         self.record
             .attempts
             .iter()
@@ -943,14 +959,14 @@ impl ScaleAttempts {
             .collect()
     }
 
-    pub(crate) fn attempt_id(&self, index: u32) -> Option<&str> {
+    pub fn attempt_id(&self, index: u32) -> Option<&str> {
         self.record
             .attempts
             .get(&index)
             .map(|attempt| attempt.identity.container_id.as_str())
     }
 
-    pub(crate) fn mark_published(&mut self, index: u32) -> Result<(), LifecycleError> {
+    pub fn mark_published(&mut self, index: u32) -> Result<(), LifecycleError> {
         let attempt = self
             .record
             .attempts
@@ -960,7 +976,7 @@ impl ScaleAttempts {
         Ok(())
     }
 
-    pub(crate) fn mark_retiring(&mut self, index: u32) -> Result<bool, LifecycleError> {
+    pub fn mark_retiring(&mut self, index: u32) -> Result<bool, LifecycleError> {
         let attempt = self
             .record
             .attempts
@@ -971,12 +987,12 @@ impl ScaleAttempts {
         Ok(changed)
     }
 
-    pub(crate) fn remove(&mut self, index: u32) {
+    pub fn remove(&mut self, index: u32) {
         self.record.attempts.remove(&index);
     }
 
     /// Persist this exact collection under the function-level Desired intent.
-    pub(crate) fn store(
+    pub fn store(
         &self,
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
@@ -987,7 +1003,7 @@ impl ScaleAttempts {
 
     /// Launch one saved attempt using the image metadata resolved by
     /// `prepare_growth`. The exact identity comes from the durable record.
-    pub(crate) async fn launch(
+    pub async fn launch(
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
@@ -1015,7 +1031,7 @@ impl ScaleAttempts {
     /// Retry cleanup against the exact saved identity. This is safe on an
     /// attempt that never reached the daemon because cleanup confirms each
     /// stage before removing an ownership record.
-    pub(crate) async fn cleanup_index(
+    pub async fn cleanup_index(
         &self,
         config: &ContainerdConfig,
         index: u32,
@@ -1035,7 +1051,7 @@ impl ScaleAttempts {
 /// calling `launch`; the identity map is bounded by the entry byte budget
 /// before it is built, so an untrusted desired count cannot allocate an
 /// unbounded map.
-pub(crate) async fn prepare_growth(
+pub async fn prepare_growth(
     config: &ContainerdConfig,
     image_reference: &str,
     objects: &BTreeMap<String, String>,
@@ -1072,14 +1088,14 @@ pub(crate) async fn prepare_growth(
 }
 
 impl PreparedAttempt {
-    pub(crate) fn record(&self) -> &AttemptRecord {
+    pub fn record(&self) -> &AttemptRecord {
         &self.record
     }
 
     /// Encode the PENDING attempt into the catalog's deployment objects map.
     /// This is the narrow facade the coordinator uses; it never imports the
     /// private recovery codec directly.
-    pub(crate) fn store_attempt(
+    pub fn store_attempt(
         &self,
         objects: &mut BTreeMap<String, String>,
         max_bytes: usize,
@@ -1121,7 +1137,7 @@ impl PreparedAttempt {
         }
     }
 
-    pub(crate) fn ready_member(&self, endpoint: String) -> RecoveredReplica {
+    pub fn ready_member(&self, endpoint: String) -> RecoveredReplica {
         RecoveredReplica {
             attempt_id: self.record.identity.container_id.clone(),
             endpoint,
@@ -1129,7 +1145,7 @@ impl PreparedAttempt {
     }
 
     /// Starts one task and returns its invocation endpoint after HTTP readiness.
-    pub(crate) async fn launch_ready(
+    pub async fn launch_ready(
         &self,
         config: &ContainerdConfig,
         spec: &FunctionSpec,
@@ -1155,7 +1171,7 @@ impl PreparedAttempt {
         ready_endpoint(config, started).await
     }
 
-    pub(crate) async fn launch(
+    pub async fn launch(
         &self,
         config: &ContainerdConfig,
         overrides: OciProcessOverrides<'_>,
@@ -1200,7 +1216,8 @@ fn owned_process_overrides<'a>(
     configured_cpuset: Option<&'a str>,
 ) -> OciProcessOverrides<'a> {
     overrides.cgroups_path = cgroups_path;
-    if let Some(cpuset) = configured_cpuset.filter(|value| !crate::java_text::java_is_blank(value))
+    if let Some(cpuset) =
+        configured_cpuset.filter(|value| !nanofaas_core_api::java_text::java_is_blank(value))
     {
         overrides.cpuset_cpus = Some(cpuset);
     }
@@ -1319,13 +1336,13 @@ fn containerd_systemd_scopes_are_distinct_and_survive_catalog_reload() {
 
 /// One exact owned replica recovered for ordinary admission. The immutable
 /// attempt ID, never the address, is the pool key.
-pub(crate) struct RecoveredReplica {
+pub struct RecoveredReplica {
     attempt_id: String,
-    pub(crate) endpoint: String,
+    pub endpoint: String,
 }
 
 impl RecoveredReplica {
-    pub(crate) fn attempt_id(&self) -> &str {
+    pub fn attempt_id(&self) -> &str {
         &self.attempt_id
     }
 }
@@ -1333,7 +1350,7 @@ impl RecoveredReplica {
 /// Observe every attempt of a desired multi-replica deployment. A failed or
 /// unknown observation fails the whole membership; it never authorizes a
 /// replacement or cleanup. Observations run before any admission lock.
-pub(crate) async fn recover_desired_membership(
+pub async fn recover_desired_membership(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     desired: u32,
@@ -1380,7 +1397,7 @@ enum ObserverLifecycle {
 /// Derived membership for the private containerd composition. The catalog
 /// owns durable attempts. One-shot slots share the observer's buffered wake.
 #[derive(Default)]
-pub(crate) struct ContainerdAdmission {
+pub struct ContainerdAdmission {
     functions: Mutex<BTreeMap<String, FunctionMembership>>,
     wake: Arc<Notify>,
     slot_changed: Arc<Notify>,
@@ -1413,38 +1430,11 @@ impl FunctionMembership {
     }
 }
 
-impl crate::deployment_result::ReplicaAdmission for ContainerdAdmission {
-    type Lease = ContainerdLease;
-
-    fn try_acquire_replica(
-        &self,
-        attempt: crate::deployment_result::ReplicaAttempt<'_>,
-    ) -> Option<Self::Lease> {
-        self.acquire(attempt.function, attempt.execution_id, attempt.attempt)
-    }
-}
-
-impl crate::deployment_result::ReplicaReleaseWait for ContainerdAdmission {
-    async fn wait_for_releasing_replica(
-        &self,
-        attempt: crate::deployment_result::ReplicaAttempt<'_>,
-        deadline: tokio::time::Instant,
-    ) -> Option<Self::Lease> {
-        self.acquire_releasing_one_shot(
-            attempt.function,
-            attempt.execution_id,
-            attempt.attempt,
-            deadline,
-        )
-        .await
-    }
-}
-
 impl ContainerdAdmission {
     /// The single buffered wake shared by this composition's one-shot slots.
     /// A slot built for this admission uses this handle so
     /// a sent dispatch wakes the bounded observer.
-    pub(crate) fn one_shot_wake(&self) -> Arc<Notify> {
+    pub fn one_shot_wake(&self) -> Arc<Notify> {
         Arc::clone(&self.wake)
     }
 
@@ -1503,7 +1493,7 @@ impl ContainerdAdmission {
 
     /// Fence one-shot slots and abort receipt I/O. Installation and shutdown
     /// take the observer mutex before the membership mutex.
-    pub(crate) fn begin_shutdown(&self) {
+    pub fn begin_shutdown(&self) {
         let mut lifecycle = self
             .observer
             .lock()
@@ -1534,7 +1524,7 @@ impl ContainerdAdmission {
     }
 
     /// Keep the join handle owned by the admission if awaiting it is cancelled.
-    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+    pub async fn join_shutdown(&self) -> Result<(), String> {
         self.begin_shutdown();
         let observer = {
             let lifecycle = self
@@ -1559,7 +1549,7 @@ impl ContainerdAdmission {
         }
     }
 
-    pub(crate) fn can_grow_one_shot(
+    pub fn can_grow_one_shot(
         &self,
         function: &str,
         attempts: &ScaleAttempts,
@@ -1664,7 +1654,7 @@ impl ContainerdAdmission {
 
     /// The one-shot drain precedes the durable cleanup intent; the ordinary
     /// drain remains after the save. Both memberships leave admission here.
-    pub(crate) fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
+    pub fn close_and_take(&self, function: &str) -> Option<ContainerdDrain> {
         let membership = self
             .functions
             .lock()
@@ -1684,7 +1674,7 @@ impl ContainerdAdmission {
 
     /// Replace one function's derived membership. Callers observe first and
     /// hold no catalog, registry or admission lock across runtime I/O.
-    pub(crate) fn replace(
+    pub fn replace(
         &self,
         function: &str,
         members: Vec<RecoveredReplica>,
@@ -1723,7 +1713,7 @@ impl ContainerdAdmission {
     /// Publish newly ready members while preserving every surviving slot. The
     /// caller persists Published identities first; this only mirrors derived
     /// membership and performs no I/O.
-    pub(crate) fn add_members(
+    pub fn add_members(
         &self,
         function: &str,
         members: Vec<RecoveredReplica>,
@@ -1759,7 +1749,7 @@ impl ContainerdAdmission {
 
     /// Withdraw exactly the departing attempt identities after their durable
     /// cleanup was saved. Surviving slots keep their admission state.
-    pub(crate) fn remove_members(
+    pub fn remove_members(
         &self,
         function: &str,
         attempt_ids: &[String],
@@ -1803,7 +1793,7 @@ impl ContainerdAdmission {
 
     /// Fence the exact slot and wait for its physical leases through the
     /// existing pool drain, with no membership mutex held across the wait.
-    pub(crate) async fn drain(&self, function: &str, attempt_id: &str, budget: Duration) -> bool {
+    pub async fn drain(&self, function: &str, attempt_id: &str, budget: Duration) -> bool {
         let pool = {
             let functions = self
                 .functions
@@ -1828,7 +1818,7 @@ impl ContainerdAdmission {
 
     /// Observed endpoint for one exact attempt ID, never inferred from a
     /// runtime prefix.
-    pub(crate) fn endpoint_for(&self, function: &str, attempt_id: &str) -> Option<String> {
+    pub fn endpoint_for(&self, function: &str, attempt_id: &str) -> Option<String> {
         let functions = self
             .functions
             .lock()
@@ -1841,7 +1831,7 @@ impl ContainerdAdmission {
         }
     }
 
-    pub(crate) fn tracked_attempts(&self, function: &str) -> Vec<String> {
+    pub fn tracked_attempts(&self, function: &str) -> Vec<String> {
         self.functions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1866,7 +1856,7 @@ impl ContainerdAdmission {
     /// function-wide duplicate-execution check with the reservation, so an
     /// execution that already owns a slot cannot claim another attempt or
     /// replica before its receipt releases the original slot.
-    pub(crate) fn acquire(
+    pub fn acquire(
         &self,
         function: &str,
         execution_id: &str,
@@ -1896,7 +1886,7 @@ impl ContainerdAdmission {
 
     /// Wait only for slots in the original membership. Holding an Arc keeps
     /// identity stable, but reservation still requires membership under lock.
-    pub(crate) async fn acquire_releasing_one_shot(
+    pub async fn acquire_releasing_one_shot(
         &self,
         function: &str,
         execution_id: &str,
@@ -1944,7 +1934,7 @@ impl ContainerdAdmission {
 
     /// Install verified one-shot slots after the catalog has saved ownership.
     /// Slots share the admission's wake and the single receipt observer.
-    pub(crate) fn install_one_shot(
+    pub fn install_one_shot(
         self: &Arc<Self>,
         function: &str,
         slots: Vec<Arc<OneShotReplica>>,
@@ -1985,11 +1975,11 @@ impl ContainerdAdmission {
 mod one_shot_observer_tests;
 
 /// Membership detached from the admission lock for an explicit drain.
-pub(crate) struct ContainerdDrain(OrdinaryMembership);
+pub struct ContainerdDrain(OrdinaryMembership);
 
 impl ContainerdDrain {
     /// A timeout ends draining and leaves the caller free to remove resources.
-    pub(crate) async fn wait(&self, deadline: tokio::time::Instant) {
+    pub async fn wait(&self, deadline: tokio::time::Instant) {
         for backend in self.0.endpoints.keys() {
             if !self.0.pool.wait_drained(backend, deadline).await {
                 break;
@@ -1998,7 +1988,7 @@ impl ContainerdDrain {
     }
 }
 
-pub(crate) enum ContainerdLease {
+pub enum ContainerdLease {
     Ordinary {
         lease: ManagedReplicaLease,
         endpoint: String,
@@ -2006,25 +1996,15 @@ pub(crate) enum ContainerdLease {
     OneShot(OneShotLease),
 }
 
-impl crate::deployment_result::DispatchReplica for ContainerdLease {
-    fn endpoint_url(&self) -> String {
-        Self::endpoint_url(self)
-    }
-
-    fn mark_dispatched(&mut self) -> bool {
-        Self::mark_dispatched(self)
-    }
-}
-
 impl ContainerdLease {
-    pub(crate) fn endpoint_url(&self) -> String {
+    pub fn endpoint_url(&self) -> String {
         match self {
             Self::Ordinary { endpoint, .. } => endpoint.clone(),
             Self::OneShot(lease) => lease.endpoint_url(),
         }
     }
 
-    pub(crate) fn mark_dispatched(&mut self) -> bool {
+    pub fn mark_dispatched(&mut self) -> bool {
         match self {
             Self::Ordinary { lease, .. } => lease.mark_dispatched(),
             Self::OneShot(lease) => lease.mark_dispatched(),
@@ -2032,8 +2012,7 @@ impl ContainerdLease {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn recover_ready_endpoint(
+pub async fn recover_ready_endpoint(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -2045,7 +2024,7 @@ pub(crate) async fn recover_ready_endpoint(
 
 /// Observe a published or replacing attempt without mutating runtime state.
 /// A verified absent, created or stopped task returns `None`.
-pub(crate) async fn recover_single_member(
+pub async fn recover_single_member(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -2163,7 +2142,7 @@ async fn observe_ready_member(
 }
 
 /// Remove the exact single attempt owned by a replacement record.
-pub(crate) async fn cleanup_catalog_attempt(
+pub async fn cleanup_catalog_attempt(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -2175,7 +2154,7 @@ pub(crate) async fn cleanup_catalog_attempt(
 
 /// A saved Cleanup intent can be replayed as soon as the process restarts.
 /// Establish drain evidence before writing it for a live one-shot deployment.
-pub(crate) async fn drain_one_shot_before_removal(
+pub async fn drain_one_shot_before_removal(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -2239,7 +2218,7 @@ async fn drain_one_shot_attempts(
 
 /// Remove all owned attempts of a saved cleanup intent. Validate all locations
 /// before any RPC, then report only the identities still needing cleanup.
-pub(crate) async fn cleanup_catalog_removal(
+pub async fn cleanup_catalog_removal(
     config: &ContainerdConfig,
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -2264,7 +2243,7 @@ pub(crate) async fn cleanup_catalog_removal(
 
 /// Prepare the durable cleanup intent before retiring any live resources.
 /// A pending record is reserved for cleanup at startup, even if its task is healthy.
-pub(crate) fn prepare_catalog_cleanup(
+pub fn prepare_catalog_cleanup(
     config: &ContainerdConfig,
     objects: &mut BTreeMap<String, String>,
     max_bytes: usize,
@@ -2340,7 +2319,7 @@ fn containerd_brackets_ipv6_endpoint_from_a_cni_result() {
 }
 
 /// Retry cleanup from the persisted identity after checking the exact location.
-pub(crate) async fn cleanup(
+pub async fn cleanup(
     config: &ContainerdConfig,
     record: &AttemptRecord,
 ) -> Result<(), LifecycleError> {

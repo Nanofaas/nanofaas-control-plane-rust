@@ -8,7 +8,8 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdAdmission, ContainerdConfig, ContainerdDriver, from_settings as configure_containerd,
+    ContainerdAdmission, ContainerdConfig, ContainerdDriver, ContainerdSettings,
+    from_settings as build_containerd_config,
 };
 #[cfg(test)]
 use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
@@ -62,6 +63,32 @@ use tokio::task::JoinHandle;
 ))]
 #[path = "../modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) fn configure_containerd(
+    settings: crate::config::ContainerdDeploymentConfig,
+) -> Result<ContainerdConfig, String> {
+    settings.validate().map_err(|error| error.to_string())?;
+    build_containerd_config(ContainerdSettings {
+        socket_path: settings.socket_path,
+        namespace: settings.namespace,
+        runtime_binary: settings.runtime_binary,
+        network_name: settings.network_name,
+        cni_plugin_directory: settings.cni_plugin_directory,
+        cni_config_directory: settings.cni_config_directory,
+        cni_cache_directory: settings.cni_cache_directory,
+        state_directory: settings.state_directory,
+        registry_hosts_directory: settings.registry_hosts_directory,
+        cni_plugin_timeout: settings.cni_plugin_timeout,
+        stop_timeout: settings.stop_timeout,
+        availability_timeout: settings.availability_timeout,
+        systemd_cgroup: settings.systemd_cgroup,
+        cgroups_path: settings.cgroups_path,
+        cpuset: settings.cpuset,
+        readiness_timeout: settings.readiness_timeout,
+        readiness_poll_interval: settings.readiness_poll_interval,
+    })
+}
 
 /// Startup failure. A catalog load/validation failure is reported before any
 /// listener is bound.
