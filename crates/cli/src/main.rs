@@ -2,8 +2,16 @@
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.cli-checks.rs"));
 
 mod admin;
-#[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-#[path = "../../../platform/modules/async-queue/cli/command.rs"]
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "async-queue"),
+    composed_modules
+))]
+use nanofaas_async_queue::cli as async_queue;
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "async-queue"),
+    not(composed_modules)
+))]
+#[path = "../../../platform/modules/async-queue/cli/mod.rs"]
 mod async_queue;
 mod client;
 mod config;
@@ -12,20 +20,29 @@ mod execution;
 mod function_management;
 mod function_test;
 mod input;
-#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-#[path = "../../../platform/modules/runtime-config/cli/command.rs"]
-mod runtime_config;
 #[cfg(all(
     any(not(feature = "recipe"), feature = "runtime-config"),
     composed_modules
 ))]
-use nanofaas_runtime_config::cli as runtime_config_shared_cli;
+use nanofaas_runtime_config::cli as runtime_config;
 #[cfg(all(
     any(not(feature = "recipe"), feature = "runtime-config"),
     not(composed_modules)
 ))]
 #[path = "../../../platform/modules/runtime-config/cli/mod.rs"]
-mod runtime_config_shared_cli;
+mod runtime_config;
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "build-metadata"),
+    composed_modules
+))]
+use nanofaas_build_metadata::cli as build_metadata;
+#[cfg(all(
+    any(not(feature = "recipe"), feature = "build-metadata"),
+    not(composed_modules)
+))]
+#[path = "../../../platform/modules/build-metadata/cli/mod.rs"]
+#[cfg_attr(not(feature = "build-metadata"), allow(dead_code, unused_imports))]
+mod build_metadata;
 mod spec;
 
 use client::{ClientError, ControlPlaneClient};
@@ -419,7 +436,29 @@ fn run() -> Result<i32, CliError> {
             idempotency_key,
             options,
         } => run_http(&globals, |client| async move {
-            async_queue::run(client, name, data, trace_id, idempotency_key, options).await
+            let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
+            let response = async_queue::run(
+                capabilities.async_invocation,
+                || input::read_json_input(&data),
+                async |input| {
+                    client
+                        .enqueue(
+                            &name,
+                            input,
+                            options,
+                            idempotency_key.as_deref(),
+                            trace_id.as_deref(),
+                        )
+                        .await
+                        .map_err(ClientError::into_cli)
+                },
+                |error| CliError::Runtime(error.into()),
+            )
+            .await?;
+            let json = serde_json::to_string(&response)
+                .map_err(|error| CliError::Runtime(format!("Failed to serialize JSON: {error}")))?;
+            println!("{json}");
+            Ok(0)
         }),
         Command::ExecGet {
             execution_id,
@@ -457,9 +496,35 @@ fn run() -> Result<i32, CliError> {
             Ok(0)
         }),
         #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-        Command::RuntimeConfig(command) => {
-            run_http(&globals, |client| runtime_config::run(client, command))
-        }
+        Command::RuntimeConfig(command) => run_http(&globals, |client| async move {
+            let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
+            let response = runtime_config::run(
+                command,
+                capabilities.runtime_config,
+                |file| {
+                    input::read_file_capped(
+                        file,
+                        input::MAX_INPUT_BYTES,
+                        format!("Failed to read runtime config: {}", file.display()),
+                        format!(
+                            "Runtime config exceeds {}-byte limit",
+                            input::MAX_INPUT_BYTES
+                        ),
+                    )
+                },
+                input::encode_path_segment,
+                async |request| {
+                    client
+                        .runtime_config(request)
+                        .await
+                        .map_err(ClientError::into_cli)
+                },
+                CliError::Runtime,
+            )
+            .await?;
+            println!("{response}");
+            Ok(0)
+        }),
     }
 }
 

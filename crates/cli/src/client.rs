@@ -12,17 +12,12 @@ use std::time::Duration;
 const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
-#[path = "../../../platform/modules/build-metadata/cli/client.rs"]
-mod build_metadata;
-
-#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-#[path = "../../../platform/modules/runtime-config/cli/client.rs"]
-mod runtime_config;
-
 #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-#[path = "../../../platform/modules/async-queue/cli/client.rs"]
-mod async_queue;
+use crate::async_queue;
+#[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+use crate::build_metadata;
+#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+use crate::runtime_config;
 
 #[cfg(all(not(composed_modules), feature = "sync-queue"))]
 #[path = "../../../platform/modules/sync-queue/cli/mod.rs"]
@@ -79,9 +74,9 @@ struct Response {
 pub(crate) struct Capabilities {
     function_update: bool,
     replicas: bool,
-    async_invocation: bool,
+    pub(crate) async_invocation: bool,
     pub(crate) build_metadata: bool,
-    runtime_config: bool,
+    pub(crate) runtime_config: bool,
 }
 
 impl Capabilities {
@@ -235,6 +230,65 @@ impl ControlPlaneClient {
         }
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+    pub(crate) async fn build_metadata(
+        &self,
+    ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
+        use build_metadata::ResponseKind;
+
+        let url = self.endpoint(build_metadata::REQUEST_PATH)?;
+        let response = self
+            .send(Method::GET, url.clone(), None, &[], MANAGEMENT_TIMEOUT)
+            .await?;
+        match build_metadata::response_kind(response.status) {
+            ResponseKind::Missing => Ok(None),
+            ResponseKind::Document => serde_json::from_slice(&response.body)
+                .map_err(|_| ClientError::Parse("Failed to parse build metadata JSON")),
+            ResponseKind::Error => Err(http_error(
+                response.status,
+                "get build metadata",
+                &url,
+                &response.body,
+            )),
+        }
+    }
+
+    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+    pub(crate) async fn runtime_config(
+        &self,
+        request: runtime_config::Request,
+    ) -> Result<Value, ClientError> {
+        let method = match request.method {
+            runtime_config::Method::Get => Method::GET,
+            runtime_config::Method::Post => Method::POST,
+            runtime_config::Method::Patch => Method::PATCH,
+        };
+        let url = self.endpoint(&request.path)?;
+        let body = request
+            .body
+            .map(|body| serde_json::to_vec(&body))
+            .transpose()
+            .map_err(|_| ClientError::Parse("Failed to serialize runtime config JSON"))?;
+        let response = self
+            .send(method, url.clone(), body, &[], MANAGEMENT_TIMEOUT)
+            .await?;
+        runtime_config::response(response.status, &response.body).map_err(|error| match error {
+            runtime_config::ResponseError::Json => {
+                ClientError::Parse("Failed to parse runtime config JSON")
+            }
+            runtime_config::ResponseError::Http(Some(message)) => ClientError::Http {
+                status: response.status,
+                message,
+            },
+            runtime_config::ResponseError::Http(None) => http_error(
+                response.status,
+                "administer runtime config",
+                &url,
+                &response.body,
+            ),
+        })
+    }
+
     pub(crate) async fn update_function(
         &self,
         name: &str,
@@ -362,6 +416,32 @@ impl ControlPlaneClient {
         })
     }
 
+    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+    pub(crate) async fn enqueue(
+        &self,
+        name: &str,
+        input: Value,
+        options: InvocationOptions,
+        idempotency_key: Option<&str>,
+        trace_id: Option<&str>,
+    ) -> Result<InvocationResponse, ClientError> {
+        let (url, response) = self
+            .post_invocation(
+                name,
+                input,
+                options,
+                idempotency_key,
+                trace_id,
+                InvocationMode::Enqueue,
+            )
+            .await?;
+        if let Some(action) = async_queue::response_error(response.status) {
+            return Err(http_error(response.status, action, &url, &response.body));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| ClientError::Parse("Failed to parse JSON"))
+    }
+
     async fn post_invocation(
         &self,
         name: &str,
@@ -371,15 +451,23 @@ impl ControlPlaneClient {
         trace_id: Option<&str>,
         mode: InvocationMode,
     ) -> Result<(Url, Response), ClientError> {
-        let (operation, request_timeout, timeout_ms) = match mode {
-            InvocationMode::Sync(timeout) => ("invoke", INVOKE_TIMEOUT, timeout),
+        let name = encode_path_segment(name);
+        let (path, request_timeout, timeout_ms, _operation) = match mode {
+            InvocationMode::Sync(timeout) => (
+                format!("v1/functions/{name}:invoke"),
+                INVOKE_TIMEOUT,
+                timeout,
+                "invoke",
+            ),
             #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-            InvocationMode::Enqueue => ("enqueue", MANAGEMENT_TIMEOUT, None),
+            InvocationMode::Enqueue => (
+                async_queue::request_path(&name),
+                MANAGEMENT_TIMEOUT,
+                None,
+                async_queue::OPERATION,
+            ),
         };
-        let url = self.endpoint(&format!(
-            "v1/functions/{}:{operation}",
-            encode_path_segment(name)
-        ))?;
+        let url = self.endpoint(&path)?;
         let request = InvocationRequest {
             input,
             metadata: (!options.metadata.is_empty()).then_some(options.metadata),
@@ -418,7 +506,7 @@ impl ControlPlaneClient {
         if response.status == 429 {
             show("Retry-After");
             #[cfg(feature = "sync-queue")]
-            sync_queue::rejected(operation, show);
+            sync_queue::rejected(_operation, show);
         }
         Ok((url, response))
     }

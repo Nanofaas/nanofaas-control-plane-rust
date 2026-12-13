@@ -1,3 +1,7 @@
+mod command;
+
+pub use command::{COMMAND, Replacement, Request, USAGE, request};
+
 pub const PATH: &str = "v1/admin/forecasting/trace";
 #[derive(Debug, PartialEq)]
 pub enum Trace<'a> {

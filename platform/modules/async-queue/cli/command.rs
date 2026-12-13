@@ -1,37 +1,17 @@
-use crate::{CliError, ClientError, ControlPlaneClient, client::InvocationOptions, input};
-#[cfg(not(composed_modules))]
-#[path = "mod.rs"]
-mod help;
-#[cfg(not(composed_modules))]
-pub(crate) use help::HELP_ENQUEUE;
-#[cfg(composed_modules)]
-pub(crate) use nanofaas_async_queue::cli::HELP_ENQUEUE;
+pub fn check_available(available: bool) -> Result<(), &'static str> {
+    if available {
+        Ok(())
+    } else {
+        Err("Asynchronous invocation is not supported by this control-plane build")
+    }
+}
 
-pub(crate) async fn run(
-    client: ControlPlaneClient,
-    name: String,
-    data: String,
-    trace_id: Option<String>,
-    idempotency_key: Option<String>,
-    options: InvocationOptions,
-) -> Result<i32, CliError> {
-    client
-        .require_async_invocation()
-        .await
-        .map_err(ClientError::into_cli)?;
-    let input = input::read_json_input(&data)?;
-    let response = client
-        .enqueue(
-            &name,
-            input,
-            options,
-            idempotency_key.as_deref(),
-            trace_id.as_deref(),
-        )
-        .await
-        .map_err(ClientError::into_cli)?;
-    let json = serde_json::to_string(&response)
-        .map_err(|error| CliError::Runtime(format!("Failed to serialize JSON: {error}")))?;
-    println!("{json}");
-    Ok(0)
+pub async fn run<Input, Reply, Error>(
+    available: bool,
+    read: impl FnOnce() -> Result<Input, Error>,
+    enqueue: impl AsyncFnOnce(Input) -> Result<Reply, Error>,
+    unavailable: impl FnOnce(&'static str) -> Error,
+) -> Result<Reply, Error> {
+    check_available(available).map_err(unavailable)?;
+    enqueue(read()?).await
 }

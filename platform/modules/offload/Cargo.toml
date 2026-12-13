@@ -7,9 +7,11 @@ publish = false
 [features]
 default = []
 server = ["dep:nanofaas-core-api","dep:url"]
-cli = []
+cli = ["dep:ring", "dep:serde_json"]
 
 [dependencies]
+ring = { version = "0.17", optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
 nanofaas-core-api = { path = "../../core/core-api", optional = true }
 url = { version = "2", optional = true }
 

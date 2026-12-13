@@ -1,13 +1,4 @@
 [
-  {"side": "cli", "module": "async-queue", "host": "crates/cli/src/client.rs", "source": "platform/modules/async-queue/cli/client.rs", "removal": "3.4"},
-  {"side": "cli", "module": "async-queue", "host": "crates/cli/src/main.rs", "source": "platform/modules/async-queue/cli/command.rs", "removal": "3.4"},
-  {"side": "cli", "module": "build-metadata", "host": "crates/cli/src/admin.rs", "source": "platform/modules/build-metadata/cli/command.rs", "removal": "3.4"},
-  {"side": "cli", "module": "build-metadata", "host": "crates/cli/src/client.rs", "source": "platform/modules/build-metadata/cli/client.rs", "removal": "3.4"},
-  {"side": "cli", "module": "forecasting", "host": "crates/cli/src/admin.rs", "source": "platform/modules/forecasting/cli/command.rs", "removal": "3.4"},
-  {"side": "cli", "module": "offload", "host": "crates/cli/src/admin.rs", "source": "platform/modules/offload/cli/command.rs", "removal": "3.4"},
-  {"side": "cli", "module": "p2p-discovery", "host": "crates/cli/src/admin.rs", "source": "platform/modules/p2p-discovery/cli/host_command.rs", "removal": "3.4"},
-  {"side": "cli", "module": "runtime-config", "host": "crates/cli/src/client.rs", "source": "platform/modules/runtime-config/cli/client.rs", "removal": "3.4"},
-  {"side": "cli", "module": "runtime-config", "host": "crates/cli/src/main.rs", "source": "platform/modules/runtime-config/cli/command.rs", "removal": "3.4"},
   {"side": "server", "module": "autoscaler", "host": "crates/control-plane/src/bootstrap/state.rs", "source": "platform/modules/autoscaler/src/worker.rs", "removal": "3.2", "when": [["container-deployment-provider"], ["k8s-deployment-provider"]]},
   {"side": "server", "module": "concurrency-control", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/concurrency-control/src/governor.rs", "removal": "3.2"},
   {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/cli_container.rs", "removal": "3.3"},
