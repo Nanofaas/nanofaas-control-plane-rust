@@ -581,7 +581,7 @@ mod tests {
     use super::*;
 
     fn corpus() -> serde_json::Value {
-        let contents = include_str!("../../../../tests/contracts/text-charsets.json");
+        let contents = include_str!("../../../../../tests/contracts/text-charsets.json");
         serde_json::from_str(contents).expect("parse executed charset corpus")
     }
 
