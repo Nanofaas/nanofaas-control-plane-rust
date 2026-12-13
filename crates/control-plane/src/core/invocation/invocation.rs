@@ -6,6 +6,13 @@
 //! admission permits and retained input bytes stay owned by that dispatch until
 //! it finishes.
 
+#[path = "retry_publication.rs"]
+mod retry_publication;
+#[path = "retry_state.rs"]
+mod retry_state;
+
+use self::retry_state::retry_fits_lifetime;
+
 // Preserve the existing public path while capacity owns the admission kind.
 pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
@@ -803,18 +810,6 @@ enum RetryStart {
     /// it as EXECUTION_EXPIRED rather than converting it to the old failure.
     Expired,
     Changed,
-}
-
-/// Java `AttemptCompletion.startsBeforeExpiry`: a retry due at or after the
-/// execution's administrative expiry is never scheduled (equality loses).
-fn retry_fits_lifetime(due: Option<Instant>, admitted_at: Instant, lifetime: Duration) -> bool {
-    let Some(due) = due else {
-        return false;
-    };
-    match admitted_at.checked_add(lifetime) {
-        Some(deadline) => due < deadline,
-        None => true,
-    }
 }
 
 #[derive(Debug)]
@@ -2161,17 +2156,6 @@ impl InvocationShared {
         }
     }
 
-    /// The pending retry's attempt and monotonic due time, if the invocation
-    /// has not settled.
-    fn pending_retry(&self, execution_id: &str) -> Option<(i32, Instant)> {
-        let inner = self.lock_inner();
-        let record = inner.live.get(execution_id)?;
-        if record.completed {
-            return None;
-        }
-        record.retry_due.map(|due| (record.attempt, due))
-    }
-
     /// Whether the live invocation has reached its monotonic lifetime boundary.
     fn lifetime_expired(&self, execution_id: &str) -> bool {
         let inner = self.lock_inner();
@@ -2194,144 +2178,6 @@ impl InvocationShared {
 
     fn generation_is_current(&self, name: &str, generation: u64) -> bool {
         self.gate.is_current(name, generation)
-    }
-
-    /// Whether the compiled admission profile owns a retry scheduler that
-    /// refuses publication. The core no-feature binary has no engine and keeps
-    /// its accepted direct retry scheduling.
-    fn retry_refused_by_profile(&self) -> bool {
-        #[cfg(feature = "sync-queue")]
-        {
-            // With the sync module compiled, SYNC_QUEUE retries delegate to its
-            // gateway; only DIRECT has no retry scheduler.
-            self.config.admission_profile == crate::config::AdmissionProfile::Direct
-        }
-        #[cfg(all(not(feature = "sync-queue"), queue_runtime))]
-        {
-            // The async-only artifact has no sync gateway, so SYNC_QUEUE
-            // retries have nowhere to go.
-            self.config.admission_profile != crate::config::AdmissionProfile::FunctionQueue
-        }
-        #[cfg(not(queue_runtime))]
-        {
-            false
-        }
-    }
-
-    /// Transitions a due retry into a physical attempt. Returns `Started` only
-    /// when the record still expects this attempt; `Refused` when the function
-    /// generation no longer matches; `Changed` when another path (callback or
-    /// terminal selection) won the record.
-    fn begin_retry(&self, execution_id: &str, expected_attempt: i32) -> RetryStart {
-        if self.closed.load(Ordering::SeqCst) {
-            // A failed-closed catalog or shutdown must not admit a retry from
-            // the old registry.
-            return RetryStart::Refused;
-        }
-        let mut guard = self.lock_inner();
-        let inner = &mut *guard;
-        let Some(record) = inner.live.get_mut(execution_id) else {
-            return RetryStart::Changed;
-        };
-        if record.completed || record.attempt != expected_attempt || record.retry_due.is_none() {
-            return RetryStart::Changed;
-        }
-        // Preparation-time eligibility does not authorize dispatch after the
-        // execution's lifetime: a late timer must not start I/O. It also must
-        // not become the previous attempt's failure; maintenance owns the
-        // EXECUTION_EXPIRED conclusion.
-        if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
-            return RetryStart::Expired;
-        }
-        if !self.gate.is_current(&record.name, record.generation) {
-            return RetryStart::Refused;
-        }
-        record.retry_due = None;
-        record.retry_answer = None;
-        // `begin_attempt` marks the record running only after the physical
-        // reader is acquired, matching Java's open-before-markRunning order.
-        inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
-        RetryStart::Started
-    }
-
-    /// Concludes a retry that could not acquire physical capacity or whose
-    /// function generation changed, with the failed answer that triggered it.
-    /// This mirrors `AttemptCompletion.concludeExhaustedRetry`: the original
-    /// error/status/headers are preserved, no new capacity error is invented.
-    fn refuse_retry(
-        &self,
-        execution_id: &str,
-        expected_attempt: i32,
-    ) -> Option<(Arc<TerminalAnswer>, Waiters)> {
-        let (answer, waiters, wake, name, generation, timing) = {
-            let mut guard = self.lock_inner();
-            let inner = &mut *guard;
-            let record = inner.live.get_mut(execution_id)?;
-            if record.completed || record.attempt != expected_attempt {
-                return None;
-            }
-            // An expired execution is concluded by maintenance as
-            // EXECUTION_EXPIRED, never with the previous attempt's answer.
-            if lifetime_elapsed(record.admitted_at, Instant::now(), self.config.max_lifetime) {
-                return None;
-            }
-            let answer = without_cold_start(record.retry_answer.take()?);
-            record.retry_due.take()?;
-            record.completed = true;
-            if let Some(guard) = record.retry_queued_input.take() {
-                // Leaf-safe under the invocation lock.
-                drop(guard);
-            }
-            let readable = record.readable;
-            let name = record.name.clone();
-            let generation = record.generation;
-            let admitted_at = record.admitted_at;
-            let kind = record.kind;
-            let logical_released = Arc::clone(&record.logical_released);
-            let input_references = Arc::clone(&record.input_references);
-            let started_at = record.started_at;
-            let idempotency_key = record.idempotency_key.clone();
-            let waiters = std::mem::take(&mut record.waiters);
-            let wake = Arc::clone(&record.retry_wake);
-            inner.retry_jobs = inner.retry_jobs.saturating_sub(1);
-            let settled_at = Instant::now();
-            let finished_at = SystemTime::now();
-            let timing = publish_terminal(
-                inner,
-                &self.config,
-                execution_id,
-                &name,
-                idempotency_key.as_deref(),
-                readable,
-                &logical_released,
-                &input_references,
-                &answer,
-                started_at,
-                admitted_at,
-                kind,
-                settled_at,
-                finished_at,
-            );
-            // Keep the completed record until the coordinator drains every
-            // transport; shutdown uses its task handle to abort an undrained
-            // attempt after a logical settlement.
-            (answer, waiters, wake, name, generation, timing)
-        };
-        // A refused retry is `concludeExhaustedRetry`: error only, no attempt
-        // timing/start counter; terminal e2e/completion still fire.
-        self.record_terminal_observation(TerminalObservation {
-            name,
-            generation,
-            completion: Some(CompletionObservation {
-                success: false,
-                start: None,
-            }),
-            timing,
-            active: ActiveTiming::NoAttempt,
-        });
-        wake.notify_one();
-        self.idempotency_wake.notify_waiters();
-        Some((answer, waiters))
     }
 
     /// Publishes a queued admission's key claim after the engine accepted the
@@ -2395,107 +2241,6 @@ impl InvocationShared {
             grant_tx: record.grant_tx.clone()?,
         };
         Some(prepared)
-    }
-
-    /// Publishes one prepared queued retry with its `not_before` instant, as
-    /// Java's `AttemptCompletion.publishRetry` does after releasing the record
-    /// monitor. A refusal releases the queued reader and concludes with the
-    /// triggering answer, never an invented capacity error.
-    #[cfg(queue_runtime)]
-    fn publish_prepared_retry(&self, execution_id: &str) -> Option<(Arc<TerminalAnswer>, Waiters)> {
-        let prepared = self.take_prepared_retry(execution_id)?;
-        let Some(runtime) = self.queue.get().and_then(Weak::upgrade) else {
-            drop(prepared.guard);
-            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
-        };
-        let Some(ownership) = prepared.ownership.upgrade() else {
-            drop(prepared.guard);
-            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
-        };
-        let Ok(generation) = FunctionGeneration::new(&prepared.name, prepared.generation) else {
-            drop(prepared.guard);
-            return self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer);
-        };
-        let ticket = crate::queue::QueuedTicket::new(prepared.guard, ownership, prepared.grant_tx);
-        let cap = prepared.queue_size.max(1) as usize;
-        #[cfg(test)]
-        {
-            let before_enqueue = self.before_retry_enqueue.lock().unwrap().take();
-            if let Some(before_enqueue) = before_enqueue {
-                before_enqueue();
-            }
-        }
-        // SYNC_QUEUE retries delegate to the sync gateway, which applies the
-        // fresh deadline, depth/estimate gate and delayed-retry TIMEOUT refusal.
-        // The immutable profile is the gate; the mutable enabled flag is not
-        // consulted. FUNCTION_QUEUE keeps the existing engine admission.
-        #[cfg(feature = "sync-queue")]
-        let (published, policy_rejection): (bool, bool) =
-            if self.config.admission_profile == crate::config::AdmissionProfile::SyncQueue {
-                match runtime.sync_enqueue_retry(
-                    execution_id,
-                    prepared.attempt,
-                    &prepared.name,
-                    prepared.queue_size,
-                    prepared.generation,
-                    prepared.due,
-                    ticket,
-                ) {
-                    Ok(()) => (true, false),
-                    // A source rejection is a policy false return; an
-                    // arithmetic/identity failure is generic and counts nowhere.
-                    Err(crate::queue::SyncEnqueueError::Rejected(_)) => (false, true),
-                    Err(crate::queue::SyncEnqueueError::Refused) => (false, false),
-                }
-            } else {
-                match runtime.enqueue(
-                    execution_id,
-                    prepared.attempt,
-                    generation,
-                    prepared.due,
-                    ticket,
-                    cap,
-                ) {
-                    Ok(()) => (true, false),
-                    Err(_) => (false, true),
-                }
-            };
-        #[cfg(not(feature = "sync-queue"))]
-        let (published, policy_rejection): (bool, bool) = match runtime.enqueue(
-            execution_id,
-            prepared.attempt,
-            generation,
-            prepared.due,
-            ticket,
-            cap,
-        ) {
-            Ok(()) => (true, false),
-            Err(_) => (false, true),
-        };
-        if published {
-            // Java's retry publication success counts `enqueue` after the
-            // prepared `retried` notification.
-            self.capacity.record_application_metric(
-                &prepared.name,
-                crate::capacity::ApplicationMetric::Enqueue,
-            );
-            // The engine clock callback may have advanced or terminated the
-            // record while this ticket was being admitted. A ticket for a
-            // superseded attempt must not occupy a queue slot next to the
-            // newer attempt's ticket.
-            if !self.retry_publication_is_current(execution_id, prepared.attempt) {
-                runtime.remove_ticket(execution_id, prepared.attempt);
-            }
-            None
-        } else {
-            if policy_rejection {
-                self.capacity.record_application_metric(
-                    &prepared.name,
-                    crate::capacity::ApplicationMetric::QueueRejected,
-                );
-            }
-            self.conclude_retry_refusal(execution_id, prepared.attempt, &prepared.answer)
-        }
     }
 
     #[cfg(queue_runtime)]
@@ -7221,6 +6966,150 @@ mod tests {
         assert_eq!(counters.cold_start, 0);
         assert_eq!(counters.warm_start, 0);
         drop(ownership);
+    }
+
+    #[test]
+    fn retry_profile_matrix() {
+        #[cfg(queue_runtime)]
+        use crate::config::AdmissionProfile;
+
+        #[cfg(not(queue_runtime))]
+        let cases = [("DIRECT", true)];
+        #[cfg(queue_runtime)]
+        let cases = [
+            (AdmissionProfile::Direct, false),
+            (AdmissionProfile::FunctionQueue, true),
+            (AdmissionProfile::SyncQueue, cfg!(feature = "sync-queue")),
+        ];
+        for (profile, allows_retry) in cases {
+            let shared = InvocationShared::new(Config {
+                experimental_in_memory: true,
+                #[cfg(queue_runtime)]
+                admission_profile: profile,
+                retry_initial_backoff: Duration::from_secs(1),
+                retry_max_backoff: Duration::from_secs(1),
+                ..Config::default()
+            })
+            .unwrap();
+            let capacity = shared.capacity();
+            let generation = capacity.register("fn", 1).unwrap();
+            let owner = shared.admit_execution("fn", generation.id, 0).unwrap();
+            let (waiter, _result) = oneshot::channel();
+            let id = "retry-profile";
+            assert!(shared.publish_live(
+                id,
+                "fn",
+                generation.id,
+                1,
+                SystemTime::now(),
+                owner.logical_released(),
+                Arc::new(Notify::new()),
+                waiter,
+            ));
+
+            let failure = Arc::new(TerminalAnswer::error("FIRST", "retry".into(), Some(503)));
+            let waiters = shared.complete_callback(id, Some(1), &failure);
+            assert_eq!(
+                shared.pending_retry(id).map(|(attempt, _)| attempt),
+                allows_retry.then_some(2),
+                "{profile:?}"
+            );
+            assert_eq!(waiters.len(), usize::from(!allows_retry), "{profile:?}");
+            let counters = capacity.application_metric_snapshot()["fn"];
+            assert_eq!(counters.retry, 1, "{profile:?}");
+            assert_eq!(counters.enqueue, u64::from(allows_retry), "{profile:?}");
+            assert_eq!(
+                counters.queue_rejected,
+                u64::from(!allows_retry),
+                "{profile:?}"
+            );
+        }
+    }
+
+    #[cfg(queue_runtime)]
+    #[tokio::test]
+    async fn retry_callback_supersedes_publication() {
+        use crate::{config::AdmissionProfile, queue::QueueRuntime};
+
+        let config = Config {
+            experimental_in_memory: true,
+            admission_profile: AdmissionProfile::FunctionQueue,
+            retry_initial_backoff: Duration::from_secs(4),
+            retry_max_backoff: Duration::from_secs(4),
+            ..Config::default()
+        };
+        let shared = InvocationShared::new(config.clone()).unwrap();
+        let capacity = shared.capacity();
+        let generation = capacity.register("fn", 1).unwrap();
+        let owner = Arc::new(shared.admit_execution("fn", generation.id, 16).unwrap());
+        let runtime = QueueRuntime::start(&shared, Arc::clone(capacity), &config).unwrap();
+        let (grants, mut dispatch) = mpsc::channel(1);
+        let (waiter, mut result) = oneshot::channel();
+        let id = "callback-wins-retry";
+        shared
+            .insert_live_queued(
+                id,
+                "fn",
+                generation.id,
+                1,
+                SystemTime::now(),
+                owner.logical_released(),
+                owner.input_references(),
+                Arc::new(Notify::new()),
+                Some(waiter),
+                true,
+                None,
+                None,
+                Arc::downgrade(&owner),
+                grants,
+                1,
+                InvocationKind::Sync,
+            )
+            .unwrap();
+        let AttemptStart::Started(reader) = shared.begin_attempt(id, 1) else {
+            panic!("initial attempt must start");
+        };
+
+        let success = Arc::new(TerminalAnswer::success());
+        let callback_shared = Arc::downgrade(&shared);
+        let callback_answer = Arc::clone(&success);
+        *shared.before_retry_enqueue.lock().unwrap() = Some(Box::new(move || {
+            let shared = callback_shared.upgrade().unwrap();
+            let waiters = shared.complete_callback(id, Some(2), &callback_answer);
+            assert_eq!(waiters.len(), 1);
+            for waiter in waiters {
+                waiter.send(Arc::clone(&callback_answer)).unwrap();
+            }
+        }));
+        let failure = Arc::new(TerminalAnswer::error("FIRST", "retry".into(), Some(503)));
+        assert!(shared.complete_callback(id, Some(1), &failure).is_empty());
+
+        let counters = capacity.application_metric_snapshot()["fn"];
+        assert_eq!(
+            (
+                runtime.snapshot().pending,
+                counters.dispatch,
+                counters.success
+            ),
+            (0, 0, 1)
+        );
+        assert_eq!(shared.lock_inner().outcomes.len(), 1);
+        assert!(runtime.reserved_counts().is_empty());
+        assert!(shared.pending_retry(id).is_none());
+        assert!(matches!(
+            dispatch.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(Arc::ptr_eq(&result.try_recv().unwrap(), &success));
+        assert!(shared.complete_callback(id, Some(2), &failure).is_empty());
+        assert_eq!(capacity.application_metric_snapshot()["fn"].success, 1);
+
+        drop(reader);
+        shared.begin_shutdown();
+        runtime.dispose();
+        runtime.close().await.unwrap();
+        drop(owner);
+        assert_eq!(shared.snapshot().input_references, 0);
     }
 
     #[cfg(queue_runtime)]

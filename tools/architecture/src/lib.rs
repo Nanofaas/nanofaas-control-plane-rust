@@ -456,6 +456,7 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
                 )
                 | (
                     Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"
+                        | "core/invocation/retry_publication.rs"
                         | "modules/p2p_discovery/p2p_node_collector.rs" | "modules/concurrency_control/concurrency_governor.rs"
                         | "modules/runtime_config/runtime_config.rs"),
                     Some("modules/execution_runtime/queue.rs")
@@ -1204,6 +1205,18 @@ mod ownership_tests {
         ));
         assert!(allows(
             "core/http/api.rs",
+            "modules/execution_runtime/queue.rs"
+        ));
+        assert!(allows(
+            "core/invocation/invocation.rs",
+            "modules/execution_runtime/queue.rs"
+        ));
+        assert!(allows(
+            "core/invocation/retry_publication.rs",
+            "modules/execution_runtime/queue.rs"
+        ));
+        assert!(!allows(
+            "core/invocation/retry_state.rs",
             "modules/execution_runtime/queue.rs"
         ));
     }
