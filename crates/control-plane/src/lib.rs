@@ -155,7 +155,7 @@ mod concurrency_control;
 use nanofaas_concurrency_control as concurrency_control;
 
 #[cfg(feature = "concurrency-control")]
-#[path = "../../../platform/modules/concurrency-control/src/governor.rs"]
+#[path = "modules/concurrency_governor.rs"]
 mod concurrency_governor;
 
 #[path = "core/invocation/admission.rs"]

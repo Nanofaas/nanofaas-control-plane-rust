@@ -1,39 +1,67 @@
 //! Serial concurrency governor. It samples registry, timers and reservations,
 //! then publishes decisions through the generation-owned capacity registry.
 
-use nanofaas_protocol::ConcurrencyControlMode;
-
-use crate::capacity::CapacityRegistry;
-use crate::concurrency_control::allocate;
-use crate::concurrency_control::api::Demand;
-use crate::queue::QueueRuntime;
-use crate::registry::{ControlSnapshot, Registry};
+use super::{allocate, api::Demand};
+use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::{MissedTickBehavior, timeout};
+
+/// Compact per-cycle governor input. It deliberately carries only the
+/// generation, name, capacity values and optional control block; the governor
+/// never clones a function's environment, command or resource spec per tick.
+#[derive(Debug, Clone)]
+pub struct ControlSnapshot {
+    pub generation: u64,
+    pub name: String,
+    pub managed: bool,
+    pub concurrency: i32,
+    pub queue_size: i32,
+    pub control: Option<ConcurrencyControlConfig>,
+}
+
+pub trait Catalog: Send + Sync + 'static {
+    fn snapshots(&self) -> Vec<ControlSnapshot>;
+    fn now_millis(&self) -> i64;
+}
+pub trait Reservations: Send + Sync + 'static {
+    fn counts(&self) -> HashMap<String, usize>;
+}
+
+/// All writes are fenced by the observed generation. A true result
+/// indicates that admission was reopened and the queue must be woken.
+pub trait Capacity: Send + Sync + 'static {
+    fn fixed(&self, s: &ControlSnapshot) -> Option<bool>;
+    fn per_pod(&self, s: &ControlSnapshot, ready: i32) -> Option<bool>;
+    fn adaptive(&self, s: &ControlSnapshot, ready: i32, target: i32, now: i64) -> Option<bool>;
+    fn demand(&self, s: &ControlSnapshot, now: i64) -> Option<Demand>;
+    fn sojourn(&self, s: &ControlSnapshot, depth: i32, now: i64) -> Option<bool>;
+    fn grant(&self, name: &str, generation: u64, grant: i32) -> Option<bool>;
+    fn notify_capacity_available(&self, name: &str);
+}
 
 const MAX_REPLICA_OBSERVATIONS: usize = 8;
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// One serial fixed-rate governor owner. The task holds only registry,
 /// capacity and queue leaves plus a bounded replica observation callback.
-pub(crate) struct ConcurrencyGovernor {
+pub struct ConcurrencyGovernor {
     handle: TokioMutex<Option<JoinHandle<()>>>,
     abort_handle: AbortHandle,
     closed: Arc<AtomicBool>,
 }
 
 impl ConcurrencyGovernor {
-    pub(crate) fn start<F>(
-        registry: Arc<Mutex<Registry>>,
-        capacity: Arc<CapacityRegistry>,
-        queue: Arc<QueueRuntime>,
+    pub fn start<F>(
+        registry: Arc<impl Catalog>,
+        capacity: Arc<impl Capacity>,
+        queue: Arc<impl Reservations>,
         poll_interval: Duration,
         default_target: i32,
         total_budget: i32,
@@ -72,7 +100,7 @@ impl ConcurrencyGovernor {
 
     /// Stops future cycles without awaiting. The handle remains owned for a
     /// later cancellation-safe close/join.
-    pub(crate) fn abort(&self) {
+    pub fn abort(&self) {
         self.closed.store(true, Ordering::Release);
         self.abort_handle.abort();
     }
@@ -80,7 +108,7 @@ impl ConcurrencyGovernor {
     /// Cancellation-safe close: the JoinHandle remains in the mutex until the
     /// await has actually completed. A cancelled close therefore leaves the
     /// same owner reachable through the AppState field.
-    pub(crate) async fn close(&self) -> Result<(), String> {
+    pub async fn close(&self) -> Result<(), String> {
         self.closed.store(true, Ordering::Release);
         let mut handle = self.handle.lock().await;
         let Some(join) = handle.as_mut() else {
@@ -104,9 +132,9 @@ impl Drop for ConcurrencyGovernor {
 }
 
 async fn run_governor<F>(
-    registry: Arc<Mutex<Registry>>,
-    capacity: Arc<CapacityRegistry>,
-    queue: Arc<QueueRuntime>,
+    registry: Arc<impl Catalog>,
+    capacity: Arc<impl Capacity>,
+    queue: Arc<impl Reservations>,
     interval: Duration,
     default_target: i32,
     total_budget: i32,
@@ -133,10 +161,7 @@ async fn run_governor<F>(
         if closed.load(Ordering::Acquire) {
             break;
         }
-        let snapshots = registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .control_snapshot();
+        let snapshots = registry.snapshots();
         let mut targets = snapshots
             .iter()
             .filter(|snapshot| needs_replica_observation(snapshot));
@@ -165,11 +190,11 @@ async fn run_governor<F>(
             govern_once(
                 snapshots,
                 observations,
-                &capacity,
-                &queue,
+                capacity.as_ref(),
+                queue.as_ref(),
                 default_target,
                 total_budget,
-                crate::timer::wall_clock_millis,
+                || registry.now_millis(),
             );
         }));
     }
@@ -193,18 +218,18 @@ fn needs_replica_observation(snapshot: &ControlSnapshot) -> bool {
         )
 }
 
-pub(super) fn govern_once(
+pub fn govern_once(
     snapshots: Vec<ControlSnapshot>,
     observations: HashMap<u64, i32>,
-    capacity: &CapacityRegistry,
-    queue: &QueueRuntime,
+    capacity: &impl Capacity,
+    queue: &impl Reservations,
     default_target: i32,
     total_budget: i32,
     clock_millis: impl FnOnce() -> i64,
 ) {
     // One maintained engine reservation map per cycle, not a per-function
     // backlog scan. queueDepth includes pending, claimed and submitting.
-    let reserved = queue.reserved_counts();
+    let reserved = queue.counts();
     let now_epoch_ms = clock_millis();
     let mut budgeted: Vec<(String, u64, Demand)> = Vec::new();
 
@@ -218,91 +243,28 @@ pub(super) fn govern_once(
         } else {
             1
         };
-        let control = snapshot.control.as_ref();
-        match mode {
-            ConcurrencyControlMode::Fixed => {
-                if let Some(opened) = capacity.controller_fixed(
-                    &snapshot.name,
-                    snapshot.generation,
-                    snapshot.concurrency,
-                ) {
-                    notify_if_opened(capacity, &snapshot.name, opened);
-                }
-            }
-            ConcurrencyControlMode::StaticPerPod => {
-                if let Some(opened) = capacity.controller_static(
-                    &snapshot.name,
-                    snapshot.generation,
-                    snapshot.concurrency,
-                    control,
-                    ready_replicas,
-                ) {
-                    notify_if_opened(capacity, &snapshot.name, opened);
-                }
-            }
+        let opened = match mode {
+            ConcurrencyControlMode::Fixed => capacity.fixed(&snapshot),
+            ConcurrencyControlMode::StaticPerPod => capacity.per_pod(&snapshot, ready_replicas),
             ConcurrencyControlMode::AdaptivePerPod => {
-                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
-                else {
-                    continue;
-                };
-                if let Some(opened) = capacity.controller_adaptive(
-                    &snapshot.name,
-                    snapshot.generation,
-                    snapshot.concurrency,
-                    control,
-                    default_target,
-                    ready_replicas,
-                    metric.service.count as i64,
-                    metric.service.total_millis,
-                    now_epoch_ms,
-                ) {
-                    notify_if_opened(capacity, &snapshot.name, opened);
-                }
+                capacity.adaptive(&snapshot, ready_replicas, default_target, now_epoch_ms)
             }
             ConcurrencyControlMode::Budgeted => {
-                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
-                else {
-                    continue;
-                };
-                if let Some(demand) = capacity.controller_budgeted_demand(
-                    &snapshot.name,
-                    snapshot.generation,
-                    snapshot.concurrency,
-                    control,
-                    metric.in_flight,
-                    metric.service.count as i64,
-                    metric.service.total_millis,
-                    now_epoch_ms,
-                ) {
+                if let Some(demand) = capacity.demand(&snapshot, now_epoch_ms) {
                     budgeted.push((snapshot.name, snapshot.generation, demand));
                 }
+                continue;
             }
             ConcurrencyControlMode::Sojourn => {
-                let Some(metric) = capacity.metric_snapshot(&snapshot.name, snapshot.generation)
-                else {
-                    continue;
-                };
-                let queue_depth = reserved
+                let depth = reserved
                     .get(&snapshot.name)
                     .copied()
                     .map_or(0, |depth| i32::try_from(depth).unwrap_or(i32::MAX));
-                if let Some(opened) = capacity.controller_sojourn(
-                    &snapshot.name,
-                    snapshot.generation,
-                    snapshot.concurrency,
-                    control,
-                    snapshot.queue_size,
-                    metric.in_flight,
-                    metric.end_to_end.count as i64,
-                    metric.end_to_end.total_millis,
-                    metric.service.count as i64,
-                    metric.service.total_millis,
-                    queue_depth,
-                    now_epoch_ms,
-                ) {
-                    notify_if_opened(capacity, &snapshot.name, opened);
-                }
+                capacity.sojourn(&snapshot, depth, now_epoch_ms)
             }
+        };
+        if let Some(opened) = opened {
+            notify_if_opened(capacity, &snapshot.name, opened);
         }
     }
 
@@ -312,13 +274,13 @@ pub(super) fn govern_once(
     let demands: Vec<Demand> = budgeted.iter().map(|(_, _, demand)| *demand).collect();
     let grants = allocate(&demands, total_budget);
     for ((name, generation, _), grant) in budgeted.iter().zip(grants) {
-        if let Some(opened) = capacity.controller_budgeted_grant(name, *generation, grant) {
+        if let Some(opened) = capacity.grant(name, *generation, grant) {
             notify_if_opened(capacity, name, opened);
         }
     }
 }
 
-fn notify_if_opened(capacity: &CapacityRegistry, function: &str, opened: bool) {
+fn notify_if_opened(capacity: &impl Capacity, function: &str, opened: bool) {
     if opened {
         capacity.notify_capacity_available(function);
     }
