@@ -476,10 +476,25 @@ impl QueueRuntime {
         }
         let observation = QueueObservation::new(&config.logging);
         #[cfg(feature = "sync-queue")]
-        let sync = Some(
-            SyncQueueModule::new(config, config.admission_profile)
+        let sync = {
+            let settings = config.sync_queue;
+            Some(
+                SyncQueueModule::new(
+                    crate::sync_queue_api::SyncQueueRuntimeSettings {
+                        enabled: settings.enabled,
+                        admission_enabled: settings.admission_enabled,
+                        max_estimated_wait_nanos: settings.max_estimated_wait_nanos,
+                        max_queue_wait_nanos: settings.max_queue_wait_nanos,
+                        retry_after_seconds: settings.retry_after_seconds,
+                    },
+                    settings.max_depth,
+                    settings.throughput_window_nanos,
+                    settings.per_function_min_samples,
+                    config.admission_profile == AdmissionProfile::SyncQueue,
+                )
                 .map_err(|error| QueueError::Sync(error.to_string()))?,
-        );
+            )
+        };
         let control: Arc<OnceLock<Arc<WorkerControl>>> = Arc::new(OnceLock::new());
         // Only the immutable `SYNC_QUEUE` profile has a production estimator
         // writer and reader; FUNCTION_QUEUE and DIRECT tickets never sample.

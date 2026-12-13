@@ -1,7 +1,10 @@
 #![cfg(feature = "sync-queue")]
 //! Dedicated test executable so allocation instrumentation stays out of the
-//! control plane and other test binaries. Compile the private estimator as-is.
+//! control plane and other test binaries. Measure the estimator used in this build.
 
+#[cfg(composed_modules)]
+use nanofaas_sync_queue::sync_wait_estimator;
+#[cfg(not(composed_modules))]
 #[allow(dead_code)]
 #[path = "../../../platform/modules/sync-queue/src/sync_wait_estimator.rs"]
 mod sync_wait_estimator;

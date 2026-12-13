@@ -98,7 +98,5 @@
   {"side": "server", "module": "p2p-discovery", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/p2p-discovery/src/p2p_settings.rs", "removal": "3.3"},
   {"side": "server", "module": "p2p-discovery", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/p2p-discovery/src/p2p_transport.rs", "removal": "3.3"},
   {"side": "server", "module": "p2p-discovery", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/p2p-discovery/src/p2p_vivaldi.rs", "removal": "3.3"},
-  {"side": "server", "module": "runtime-config", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/runtime-config/src/runtime_config.rs", "removal": "3.2"},
-  {"side": "server", "module": "sync-queue", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/sync-queue/src/sync_queue.rs", "removal": "3.2"},
-  {"side": "server", "module": "sync-queue", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/sync-queue/src/sync_wait_estimator.rs", "removal": "3.2"}
+  {"side": "server", "module": "runtime-config", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/runtime-config/src/runtime_config.rs", "removal": "3.2"}
 ]

@@ -1,8 +1,8 @@
-//! Private bounded sync wait estimator foundation (Task 5, D19 approved).
+//! Bounded wait estimator owned by the sync queue.
 //!
 //! Compiled for the sync-queue feature and for unit tests. The sync module owns
 //! maintenance; the queue dispatch adapter records samples at submit settlement.
-//! This component has no independent task or public API.
+//! This component owns no background tasks.
 //!
 //! # Source semantics
 //!
@@ -28,17 +28,17 @@ const BUCKETS: i64 = 30;
 /// Java `WaitEstimator.SLOTS`: `BUCKETS + 1`.
 const SLOTS: usize = 31;
 /// Java `WaitEstimator.DEFAULT_MAX_FUNCTION_STATES`.
-pub(crate) const DEFAULT_MAX_FUNCTION_STATES: usize = 8_192;
+pub const DEFAULT_MAX_FUNCTION_STATES: usize = 8_192;
 /// Java `WaitEstimator.MAX_NANOS`: instants are clamped to `Long.MAX_VALUE / 2`.
-pub(crate) const MAX_NANOS: i64 = i64::MAX / 2;
+pub const MAX_NANOS: i64 = i64::MAX / 2;
 /// Java `MAX_NANOS / 1_000_000_000L`, the epoch-second clamp boundary.
-pub(crate) const MAX_SECONDS: i64 = MAX_NANOS / 1_000_000_000;
+pub const MAX_SECONDS: i64 = MAX_NANOS / 1_000_000_000;
 
 /// The only constructor failure the original constructor has: a nonpositive
 /// configurable state cap. The original estimator does not validate
 /// `perFunctionMinSamples`; that belongs to future configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitEstimatorError {
+pub enum WaitEstimatorError {
     NonPositiveStateCap,
 }
 
@@ -54,13 +54,13 @@ impl std::error::Error for WaitEstimatorError {}
 /// Java's `advance(Instant)` observes. It permits deterministic oracle
 /// timestamps and a future `SystemTime` adapter without shifting bucket origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EpochTime {
-    pub(crate) seconds: i64,
-    pub(crate) nanos: u32,
+pub struct EpochTime {
+    pub seconds: i64,
+    pub nanos: u32,
 }
 
 impl EpochTime {
-    pub(crate) fn new(seconds: i64, nanos: u32) -> Self {
+    pub fn new(seconds: i64, nanos: u32) -> Self {
         debug_assert!(nanos < 1_000_000_000, "Instant nanos are normalized");
         Self { seconds, nanos }
     }
@@ -68,7 +68,7 @@ impl EpochTime {
     /// Builds the normalized seconds/nanos pair from a signed total. This is a
     /// convenience for tests and a future `SystemTime` adapter; it does not
     /// shift the estimator's epoch origin.
-    pub(crate) fn from_epoch_nanos(nanos: i128) -> Self {
+    pub fn from_epoch_nanos(nanos: i128) -> Self {
         let seconds = nanos.div_euclid(1_000_000_000);
         let subsecond = nanos.rem_euclid(1_000_000_000) as u32;
         Self::new(
@@ -79,22 +79,22 @@ impl EpochTime {
 }
 
 /// Diagnostic counts matching Java's `RetentionSnapshot`, saturated to `i32`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct RetentionSnapshot {
-    pub(crate) function_states: i32,
-    pub(crate) global_samples: i32,
-    pub(crate) per_function_samples: i32,
+pub struct RetentionSnapshot {
+    pub function_states: i32,
+    pub global_samples: i32,
+    pub per_function_samples: i32,
 }
 
 /// Exact in-memory sizes of the fixed structures. HashMap buckets, String names
 /// and allocator overhead are intentionally separate; no RSS claim is made.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LayoutReport {
-    pub(crate) slot_bytes: usize,
-    pub(crate) ring_bytes: usize,
-    pub(crate) state_bytes: usize,
+pub struct LayoutReport {
+    pub slot_bytes: usize,
+    pub ring_bytes: usize,
+    pub state_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -254,14 +254,14 @@ fn ceil_div(left: i64, right: i64) -> i64 {
     left.div_euclid(right) + i64::from(left.rem_euclid(right) != 0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn saturate_i32(value: u64) -> i32 {
     value.min(i32::MAX as u64) as i32
 }
 
 /// Bounded wait estimator. One mutex owns the global ring, the bounded
 /// per-function map and the monotonic timestamp.
-pub(crate) struct WaitEstimator {
+pub struct WaitEstimator {
     window_nanos: i64,
     bucket_nanos: i64,
     divisor_seconds: f64,
@@ -271,8 +271,8 @@ pub(crate) struct WaitEstimator {
 }
 
 impl WaitEstimator {
-    #[cfg(test)]
-    pub(crate) fn new(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(
         window_nanos: i128,
         per_function_min_samples: i32,
     ) -> Result<Self, WaitEstimatorError> {
@@ -287,7 +287,7 @@ impl WaitEstimator {
     /// `boot_duration::ParsedDuration::Nanos`; no second duration parser exists
     /// here. The original constructor's only validation is the positive state
     /// cap.
-    pub(crate) fn with_max_states(
+    pub fn with_max_states(
         window_nanos: i128,
         per_function_min_samples: i32,
         max_function_states: usize,
@@ -326,7 +326,7 @@ impl WaitEstimator {
     /// Java `recordDispatch`: advance time, add to the global ring, then add to
     /// the function ring, lazily creating a bounded state. A full table of live
     /// states counts globally only.
-    pub(crate) fn record_dispatch(&self, function: &str, now: EpochTime) {
+    pub fn record_dispatch(&self, function: &str, now: EpochTime) {
         let mut state = self.lock_state();
         let now_nanos = state.advance(now);
         let bucket = floor_div(now_nanos, self.bucket_nanos);
@@ -346,7 +346,7 @@ impl WaitEstimator {
     /// Java `estimateWaitSeconds`: depth <= 0 is zero; the function lower-window
     /// count must reach the threshold, otherwise the global upper-window count
     /// is used. A full table of live states refuses an unknown name.
-    pub(crate) fn estimate_wait_seconds(&self, function: &str, depth: i32, now: EpochTime) -> f64 {
+    pub fn estimate_wait_seconds(&self, function: &str, depth: i32, now: EpochTime) -> f64 {
         let mut state = self.lock_state();
         let now_nanos = state.advance(now);
         if depth <= 0 {
@@ -380,13 +380,13 @@ impl WaitEstimator {
 
     /// Java `removeFunctionState`: removes the per-function ring only; global
     /// historical samples remain.
-    pub(crate) fn remove_function_state(&self, function: &str) {
+    pub fn remove_function_state(&self, function: &str) {
         self.lock_state().per_function.remove(function);
     }
 
     /// Java `maintain`: advances time and drops per-function rings with no
     /// sample left in the overlapping window. The global ring is untouched.
-    pub(crate) fn maintain(&self, now: EpochTime) {
+    pub fn maintain(&self, now: EpochTime) {
         let mut state = self.lock_state();
         let now_nanos = state.advance(now);
         let window = Window::new(now_nanos, self.window_nanos, self.bucket_nanos);
@@ -396,8 +396,8 @@ impl WaitEstimator {
     }
 
     /// Diagnostic counts matching Java `retentionSnapshot`, saturated to i32.
-    #[cfg(test)]
-    pub(crate) fn retention_snapshot(&self) -> RetentionSnapshot {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retention_snapshot(&self) -> RetentionSnapshot {
         let state = self.lock_state();
         let function_states = saturate_i32(state.per_function.len() as u64);
         if state.latest_nanos == i64::MIN {
@@ -429,8 +429,8 @@ impl WaitEstimator {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn layout_report() -> LayoutReport {
+#[cfg(any(test, feature = "test-support"))]
+pub fn layout_report() -> LayoutReport {
     LayoutReport {
         slot_bytes: std::mem::size_of::<Slot>(),
         ring_bytes: std::mem::size_of::<Ring>(),

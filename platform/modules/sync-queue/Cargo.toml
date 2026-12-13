@@ -6,9 +6,15 @@ publish = false
 
 [features]
 default = []
-server = ["dep:nanofaas-core-api"]
+server = ["dep:nanofaas-core-api", "dep:tokio"]
+test-support = ["server"]
 cli = []
 runtime-config = []
 
 [dependencies]
 nanofaas-core-api = { path = "../../core/core-api", optional = true }
+
+tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }

@@ -31,3 +31,12 @@ fn registered_strategy_preserves_order_and_rejects_duplicate_tickets() {
     assert_eq!(order, [0, 1, 2, 3]);
     assert_eq!(index.size(), 0);
 }
+
+#[test]
+fn estimator_counts_only_observed_dispatches() {
+    use nanofaas_sync_queue::sync_wait_estimator::{EpochTime, WaitEstimator};
+    let now = EpochTime::new(0, 0);
+    let estimator = WaitEstimator::with_max_states(30_000_000_000, 1, 1).unwrap();
+    estimator.record_dispatch("function", now);
+    assert_eq!(estimator.estimate_wait_seconds("function", 1, now), 30.0);
+}

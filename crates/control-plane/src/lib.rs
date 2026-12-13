@@ -769,9 +769,11 @@ mod sync_queue_api;
 #[cfg(all(composed_modules, feature = "sync-queue"))]
 use nanofaas_sync_queue::api as sync_queue_api;
 
-#[cfg(feature = "sync-queue")]
+#[cfg(all(feature = "sync-queue", not(composed_modules)))]
 #[path = "../../../platform/modules/sync-queue/src/sync_queue.rs"]
 mod sync_queue;
+#[cfg(all(feature = "sync-queue", composed_modules))]
+use nanofaas_sync_queue::sync_queue;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
 #[path = "../../../platform/core/scheduler/tests/support/scheduler_switch.rs"]
@@ -811,9 +813,11 @@ mod scheduler_engine_root_review;
 
 // Private Task 5 wait-estimator foundation. Compiled into production only with
 // the sync-queue module; the test build always includes it.
-#[cfg(feature = "sync-queue")]
+#[cfg(all(feature = "sync-queue", not(composed_modules)))]
 #[path = "../../../platform/modules/sync-queue/src/sync_wait_estimator.rs"]
 mod sync_wait_estimator;
+#[cfg(all(feature = "sync-queue", composed_modules, test))]
+use nanofaas_sync_queue::sync_wait_estimator;
 
 #[cfg(all(test, feature = "sync-queue"))]
 #[path = "../../../platform/modules/sync-queue/tests/support/sync_wait_estimator.rs"]

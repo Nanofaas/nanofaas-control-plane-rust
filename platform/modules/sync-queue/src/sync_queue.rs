@@ -17,13 +17,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::task::JoinHandle;
 
-use crate::config::{AdmissionProfile, Config};
 use crate::sync_wait_estimator::{
     DEFAULT_MAX_FUNCTION_STATES, EpochTime, WaitEstimator, WaitEstimatorError,
 };
 
 /// How often the source's single daemon timer calls `WaitEstimator.maintain`.
-pub(crate) const ESTIMATOR_MAINTENANCE_PERIOD_MS: u64 = 500;
+pub const ESTIMATOR_MAINTENANCE_PERIOD_MS: u64 = 500;
 
 use crate::sync_queue_api::SyncQueueRejectReason;
 use crate::sync_queue_api::{SyncQueueConfiguration, SyncQueueRuntimeSettings};
@@ -34,13 +33,13 @@ const JAVA_INSTANT_MIN_SECONDS: i64 = -31_557_014_167_219_200;
 const JAVA_INSTANT_MAX_SECONDS: i64 = 31_556_889_864_403_199;
 
 /// The sync module state owned by `QueueRuntime`.
-pub(crate) struct SyncQueueModule {
+pub struct SyncQueueModule {
     /// Immutable admission depth; the throughput window and minimum samples
     /// are consumed once by the estimator constructor.
     max_depth: i32,
     runtime: Mutex<SyncQueueRuntimeSettings>,
     estimator: WaitEstimator,
-    profile: AdmissionProfile,
+    sync_profile: bool,
     maintenance: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -49,7 +48,7 @@ impl std::fmt::Debug for SyncQueueModule {
         formatter
             .debug_struct("SyncQueueModule")
             .field("max_depth", &self.max_depth)
-            .field("profile", &self.profile)
+            .field("sync_profile", &self.sync_profile)
             .finish_non_exhaustive()
     }
 }
@@ -73,34 +72,30 @@ impl SyncQueueConfiguration for SyncQueueModule {
 }
 
 impl SyncQueueModule {
-    pub(crate) fn new(
-        config: &Config,
-        profile: AdmissionProfile,
+    pub fn new(
+        runtime: SyncQueueRuntimeSettings,
+        max_depth: i32,
+        throughput_window_nanos: i128,
+        per_function_min_samples: i32,
+        sync_profile: bool,
     ) -> Result<Arc<Self>, WaitEstimatorError> {
-        let sync = config.sync_queue;
         let estimator = WaitEstimator::with_max_states(
-            sync.throughput_window_nanos,
-            sync.per_function_min_samples,
+            throughput_window_nanos,
+            per_function_min_samples,
             DEFAULT_MAX_FUNCTION_STATES,
         )?;
         let module = Arc::new(Self {
-            max_depth: sync.max_depth,
-            runtime: Mutex::new(SyncQueueRuntimeSettings {
-                enabled: sync.enabled,
-                admission_enabled: sync.admission_enabled,
-                max_estimated_wait_nanos: sync.max_estimated_wait_nanos,
-                max_queue_wait_nanos: sync.max_queue_wait_nanos,
-                retry_after_seconds: sync.retry_after_seconds,
-            }),
+            max_depth,
+            runtime: Mutex::new(runtime),
             estimator,
-            profile,
+            sync_profile,
             maintenance: tokio::sync::Mutex::new(None),
         });
         // The immutable SYNC_QUEUE profile is the only one in which the
         // estimator has a production writer or reader. Do not gate this on the
         // mutable enabled flag: disabled initial-direct invocations can still
         // retry through the gateway, and admitted work drains while disabled.
-        if profile == AdmissionProfile::SyncQueue {
+        if sync_profile {
             let weak = Arc::downgrade(&module);
             let handle = tokio::spawn(async move {
                 // Java schedules the first maintenance 500 ms after start, then
@@ -129,18 +124,18 @@ impl SyncQueueModule {
 
     /// Whether the mutable flag currently routes fresh sync admissions through
     /// this gateway. The immutable profile is a separate gate.
-    pub(crate) fn enabled(&self) -> bool {
-        self.profile == AdmissionProfile::SyncQueue && self.runtime_snapshot().enabled
+    pub fn enabled(&self) -> bool {
+        self.sync_profile && self.runtime_snapshot().enabled
     }
 
-    pub(crate) fn retry_after_seconds(&self) -> i32 {
+    pub fn retry_after_seconds(&self) -> i32 {
         self.runtime_snapshot().retry_after_seconds
     }
 
     /// Java `SyncQueueAdmissionController.evaluate`: depth first, then the
     /// estimated wait with sub-second precision and strict greater-than. A
     /// zero maximum rejects whenever the filter is enabled.
-    pub(crate) fn evaluate(
+    pub fn evaluate(
         &self,
         function: &str,
         depth: usize,
@@ -162,17 +157,17 @@ impl SyncQueueModule {
     }
 
     /// The engine adapter's submit-settlement sample.
-    pub(crate) fn record_dispatched(&self, function: &str, now: EpochTime) {
+    pub fn record_dispatched(&self, function: &str, now: EpochTime) {
         self.estimator.record_dispatch(function, now);
     }
 
-    pub(crate) fn remove_function_state(&self, function: &str) {
+    pub fn remove_function_state(&self, function: &str) {
         self.estimator.remove_function_state(function);
     }
 
     /// Cancellation-safe close of the owned maintenance task. The handle stays
     /// in the slot until the await completes, so a cancelled close can retry.
-    pub(crate) async fn close(&self) -> Result<(), String> {
+    pub async fn close(&self) -> Result<(), String> {
         let mut slot = self.maintenance.lock().await;
         let Some(handle) = slot.as_mut() else {
             return Ok(());
@@ -199,7 +194,7 @@ impl Drop for SyncQueueModule {
 }
 
 /// The normalized epoch instant Java's `Clock.systemUTC()` would observe.
-pub(crate) fn epoch_now() -> EpochTime {
+pub fn epoch_now() -> EpochTime {
     let nanos = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_nanos() as i128,
         Err(error) => -(error.duration().as_nanos() as i128),
@@ -209,7 +204,7 @@ pub(crate) fn epoch_now() -> EpochTime {
 
 /// Java `Duration.getSeconds() + getNano() / 1e9`, preserving the normalized
 /// signed seconds-plus-nanoseconds representation.
-pub(crate) fn nanos_seconds_f64(nanos: i128) -> f64 {
+pub fn nanos_seconds_f64(nanos: i128) -> f64 {
     let seconds = nanos.div_euclid(1_000_000_000);
     let subsecond = nanos.rem_euclid(1_000_000_000);
     seconds as f64 + subsecond as f64 / 1_000_000_000.0
@@ -218,7 +213,7 @@ pub(crate) fn nanos_seconds_f64(nanos: i128) -> f64 {
 /// Fresh `now.plus(sync-queue.max-queue-wait)` with the Java `Instant` range
 /// checked explicitly. `None` is a generic arithmetic failure, never a sync
 /// rejection and never a silent clamp.
-pub(crate) fn queue_deadline(now: Instant, wait_nanos: i128) -> Option<Instant> {
+pub fn queue_deadline(now: Instant, wait_nanos: i128) -> Option<Instant> {
     let epoch_now_nanos = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_nanos() as i128,
         Err(error) => -(error.duration().as_nanos() as i128),
@@ -255,29 +250,26 @@ fn std_duration(nanos: i128) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SyncQueueConfig;
 
     fn make_module(
         admission_enabled: bool,
         max_estimated_wait_nanos: i128,
         max_depth: i32,
     ) -> Arc<SyncQueueModule> {
-        let config = Config {
-            sync_queue: SyncQueueConfig {
+        SyncQueueModule::new(
+            SyncQueueRuntimeSettings {
                 enabled: true,
                 admission_enabled,
-                max_depth,
                 max_estimated_wait_nanos,
                 max_queue_wait_nanos: 2_000_000_000,
                 retry_after_seconds: 2,
-                throughput_window_nanos: 30_000_000_000,
-                per_function_min_samples: 1,
             },
-            ..Config::default()
-        };
-        // FunctionQueue avoids starting the owned maintenance task outside a
-        // Tokio runtime; admission evaluation is profile-independent.
-        SyncQueueModule::new(&config, AdmissionProfile::FunctionQueue).expect("valid module")
+            max_depth,
+            30_000_000_000,
+            1,
+            false,
+        )
+        .expect("valid module")
     }
 
     #[test]
