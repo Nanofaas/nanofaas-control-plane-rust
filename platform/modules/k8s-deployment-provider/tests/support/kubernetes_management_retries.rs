@@ -309,13 +309,11 @@ async fn post_500_429_and_closed_connection_replay_identical_bytes() {
         fixture.push("POST", POST_PATH, Reply::Json(200, json!({"ok": true})));
         let client = management(base_config(fixture.addr));
 
-        tokio::time::pause();
         let text = client
             .client()
             .request_text(post_request(POST_PATH, &body))
             .await
             .expect("POST is replayed");
-        tokio::time::resume();
 
         assert_eq!(text, r#"{"ok":true}"#);
         let requests = fixture.requests();
@@ -344,13 +342,11 @@ async fn all_5xx_statuses_are_retried() {
         fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
         let client = management(base_config(fixture.addr));
 
-        tokio::time::pause();
         let text = client
             .client()
             .request_text(get_request(DEPLOYMENT_PATH))
             .await
             .expect("5xx is retried");
-        tokio::time::resume();
 
         assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
         assert_eq!(fixture.requests().len(), 2, "status {code}");
@@ -943,12 +939,10 @@ async fn resource_manager_operation_uses_management_facade() {
     let client = management(base_config(fixture.addr));
     let manager = KubernetesResourceManager::new(client.client(), NAMESPACE);
 
-    tokio::time::pause();
     let status = manager
         .replica_status(FUNCTION)
         .await
         .expect("manager operation retries");
-    tokio::time::resume();
 
     assert_eq!(
         status,
