@@ -1,5 +1,8 @@
 # Comporre e verificare i moduli Rust
 
+Per migrare i percorsi e ripetere i controlli sui binari, vedere
+[Verifica dei confini del control plane](control-plane-verification.md).
+
 Ogni directory in [platform/modules](../../platform/modules) contiene un crate.
 Il nome della directory è l’ID ufficiale usato nelle ricette. Per esempio,
 [async-queue](../../platform/modules/async-queue) possiede la strategia
