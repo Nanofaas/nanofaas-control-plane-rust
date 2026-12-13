@@ -124,18 +124,21 @@ jobs:
   providers:
     name: ${{ matrix.provider }} composition
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       # Provider configurations are mutually exclusive in the public artifact.
       matrix:
         include:
           - provider: Docker
+            recipe: docker-one-shot
             features: build-metadata,runtime-config,async-queue,sync-queue,concurrency-control,autoscaler,p2p-discovery,container-deployment-provider,forecasting,forecasting-wasm,offload
           - provider: Kubernetes
+            recipe: kubernetes-autoscaler
             features: k8s-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
             test_filter: kubernetes
           - provider: containerd
+            recipe: containerd
             features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
             test_filter: containerd
     steps:
@@ -166,3 +169,13 @@ jobs:
         run: >-
           cargo test --locked -p nanofaas-control-plane --no-default-features
           --features "$NANOFAAS_CI_FEATURES" --lib "$NANOFAAS_CI_TEST_FILTER"
+      - name: Assemble and verify the published provider recipe
+        env:
+          RECIPE: ${{ matrix.recipe }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo fetch --locked
+          output="target/verified-$RECIPE"
+          cargo run --locked -p xtask -- recipe assemble --recipe "recipes/$RECIPE.yaml" --output "$output"
+          digest=$(jq -er '.binarySha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$output/artifact-manifest.json")
+          printf '%s  %s\n' "$digest" "$output/nanofaas-control-plane" | sha256sum -c -
