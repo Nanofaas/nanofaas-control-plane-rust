@@ -1,0 +1,76 @@
+name: Java CLI contract
+
+on:
+  workflow_call:
+    inputs:
+      java-sha:
+        description: Fixed Java reference commit for regular CI
+        required: true
+        type: string
+  workflow_dispatch:
+  schedule:
+    - cron: '21 5 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  cli-api:
+    name: Verify the three Rust CLI recipes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve Java CLI reference
+        id: java
+        env:
+          PINNED_JAVA_SHA: ${{ inputs.java-sha }}
+        run: |
+          sha="$PINNED_JAVA_SHA"
+          if [[ -z "$sha" ]]; then
+            ref="$(git ls-remote --exit-code https://github.com/Nanofaas/nanofaas.git refs/heads/main)"
+            read -r sha _ <<< "$ref"
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve a full Java reference SHA" >&2
+            exit 1
+          fi
+          echo "Java CLI reference: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Checkout resolved Java CLI oracle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Nanofaas/nanofaas
+          ref: ${{ steps.java.outputs.sha }}
+          path: target/java-reference
+          persist-credentials: false
+      - name: Install probe dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: Test Java reference and OpenAPI drift diagnostics
+        run: python3 -m unittest discover -s scripts -p 'test_cli_reference.py'
+      - name: Fetch locked build dependencies
+        run: cargo fetch --locked
+      - name: Test CLI with all features
+        run: cargo test --locked -p nanofaas-cli --all-features
+      - name: Build Rust CLI recipes
+        run: |
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-core.yaml --output target/cli-bin/cli-core
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-admin.yaml --output target/cli-bin/cli-admin
+          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-bin/cli-offload
+      - name: Probe the shared OpenAPI CLI contract
+        env:
+          EXPECTED_JAVA_SHA: ${{ steps.java.outputs.sha }}
+        run: >-
+          python3 scripts/verify-cli-api.py
+          --java-root target/java-reference
+          --bin-root target/cli-bin
+          --expected-java-sha "$EXPECTED_JAVA_SHA"
