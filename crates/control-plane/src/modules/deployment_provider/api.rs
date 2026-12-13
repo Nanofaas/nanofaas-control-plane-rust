@@ -80,18 +80,6 @@ pub(crate) use nanofaas_execution_runtime::deployment::ImageInventoryKind;
 
 #[cfg(all(
     unix,
-    any(
-        test,
-        all(
-            feature = "p2p-membership-preview",
-            feature = "container-deployment-provider"
-        )
-    )
-))]
-pub(crate) const DOCKER_IMAGE_INVENTORY_BYTES: usize = 300 * 1024;
-
-#[cfg(all(
-    unix,
     feature = "container-deployment-provider",
     any(test, feature = "p2p-membership-preview")
 ))]

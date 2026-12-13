@@ -1,9 +1,9 @@
 use super::{FakeDocker, ResponseSpec, version_response};
+use crate::container_module::docker_engine::DockerEngineClient;
+use crate::container_module::docker_provider::{DockerPlacement, DockerProviderError};
 use crate::container_names::container_prefix;
 use crate::container_readiness::ReadinessProbe;
-use crate::docker_engine::DockerEngineClient;
 use crate::docker_lifecycle::DockerLifecycle;
-use crate::docker_provider::{DockerPlacement, DockerProviderError};
 use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
@@ -225,14 +225,14 @@ async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
         ..ContainerLocalConfig::default()
     };
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::Identity(_))
     ));
 
     settings.namespace = None;
     settings.readiness_timeout = Duration::MAX;
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::InvalidSpec(message)) if message.contains("readiness-timeout")
     ));
     settings.readiness_timeout = Duration::from_secs(20);
@@ -243,13 +243,13 @@ async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
         OsStr::from_bytes(b"unix:///tmp/\xff.sock"),
     ] {
         assert!(matches!(
-            DockerLifecycle::from_config(&settings, Some(bad_host)).await,
+            crate::docker_lifecycle::from_config(&settings, Some(bad_host)).await,
             Err(DockerProviderError::InvalidSpec(message)) if message.contains("DOCKER_HOST")
         ));
     }
     settings.runtime_adapter = "/nonexistent/nanofaas-docker-test".to_owned();
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::InvalidSpec(message)) if message.contains("named network requires docker-java")
     ));
     assert!(fake.requests().is_empty());
@@ -9144,7 +9144,7 @@ async fn docker_only_provisioned_one_shot_functions_issue_admission_tokens() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
-    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+    use crate::container_module::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -9226,7 +9226,7 @@ async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
-    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+    use crate::container_module::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -9264,7 +9264,7 @@ async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_invalidates_in_flight_ready_observation() {
-    use crate::docker_provider::ResumeAdmission::RequireIdle;
+    use crate::container_module::docker_provider::ResumeAdmission::RequireIdle;
     use crate::kubernetes_http_fixture::Gate;
     use std::{sync::Arc, time::Duration};
 
@@ -9610,7 +9610,7 @@ impl OriginalSdkWorker {
         use std::time::Duration;
         use tokio::time::timeout;
 
-        let crate::docker_lifecycle::DockerLease::OneShot(mut lease) = self
+        let crate::container_module::docker_lifecycle::DockerLease::OneShot(mut lease) = self
             .lifecycle
             .acquire("echo", id, 1)
             .expect("the same slot is available")
@@ -10054,7 +10054,7 @@ async fn terminal_cloud_errors_require_correlated_execution_evidence_on_replay()
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 #[tokio::test]
 async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
-    use crate::docker_lifecycle::DockerLease;
+    use crate::container_module::docker_lifecycle::DockerLease;
     use axum::{
         body::{Body, to_bytes},
         http::Request,

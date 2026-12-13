@@ -42,32 +42,32 @@ use std::time::Duration;
 
 use nanofaas_protocol::ResourceSpec;
 
-use crate::cli_command::{CommandError, CommandSpec, run};
-use crate::container_env::inspected_timeout_ms;
-use crate::container_names::{
+use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
-use crate::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
-use crate::cpu_quantity::millicores as shared_millicores;
+use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
+use nanofaas_execution_runtime::container_env::inspected_timeout_ms;
+use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
+use nanofaas_execution_runtime::cpu_quantity::millicores as shared_millicores;
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
 
-pub(crate) struct CliContainerRuntime {
+pub struct CliContainerRuntime {
     executable: OsString,
-    pub(crate) stream_limit: usize,
-    pub(crate) timeout: Duration,
+    pub stream_limit: usize,
+    pub timeout: Duration,
 }
 
 impl CliContainerRuntime {
-    pub(crate) fn new(executable: impl Into<OsString>) -> Self {
+    pub fn new(executable: impl Into<OsString>) -> Self {
         Self {
             executable: executable.into(),
-            stream_limit: crate::cli_command::DEFAULT_STREAM_LIMIT,
-            timeout: crate::cli_command::DEFAULT_TIMEOUT,
+            stream_limit: nanofaas_execution_runtime::cli_command::DEFAULT_STREAM_LIMIT,
+            timeout: nanofaas_execution_runtime::cli_command::DEFAULT_TIMEOUT,
         }
     }
 
-    pub(crate) fn executable(&self) -> &OsStr {
+    pub fn executable(&self) -> &OsStr {
         &self.executable
     }
 
@@ -81,24 +81,21 @@ impl CliContainerRuntime {
     /// Java `isAvailable` invokes bare `[executable, version]` and only checks
     /// the exit status. No Docker-only format template is used, so Podman and
     /// nerdctl-compatible executables remain usable.
-    pub(crate) async fn version(&self) -> Result<(), CliError> {
+    pub async fn version(&self) -> Result<(), CliError> {
         self.run_success("version", vec![OsString::from("version")])
             .await?;
         Ok(())
     }
 
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) async fn image_inventory(
+    pub async fn image_inventory(
         &self,
         timeout: Duration,
         max_entries: usize,
     ) -> Result<
-        Vec<crate::deployment_result::NodeImage>,
-        crate::deployment_result::ImageInventoryError,
+        Vec<nanofaas_execution_runtime::deployment::NodeImage>,
+        nanofaas_execution_runtime::deployment::ImageInventoryError,
     > {
-        use crate::deployment_result::{
-            DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError, NodeImage,
-        };
+        use nanofaas_execution_runtime::deployment::{ImageInventoryError, NodeImage};
 
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -111,7 +108,9 @@ impl CliContainerRuntime {
         }
 
         fn available(value: Option<String>) -> Option<String> {
-            value.filter(|value| value != "<none>" && !crate::java_text::java_is_blank(value))
+            value.filter(|value| {
+                value != "<none>" && !nanofaas_core_api::java_text::java_is_blank(value)
+            })
         }
 
         if timeout.is_zero() {
@@ -132,7 +131,9 @@ impl CliContainerRuntime {
             .collect(),
         );
         command.timeout = command.timeout.min(timeout);
-        command.stream_limit = command.stream_limit.min(DOCKER_IMAGE_INVENTORY_BYTES);
+        command.stream_limit = command
+            .stream_limit
+            .min(super::docker_runtime::DOCKER_IMAGE_INVENTORY_BYTES);
         let output = run(&command).await.map_err(|error| match error {
             CommandError::Timeout => ImageInventoryError::Timeout,
             CommandError::StreamLimit => ImageInventoryError::LimitExceeded,
@@ -146,7 +147,7 @@ impl CliContainerRuntime {
         let mut entries = Vec::new();
         for line in stdout
             .lines()
-            .filter(|line| !crate::java_text::java_is_blank(line))
+            .filter(|line| !nanofaas_core_api::java_text::java_is_blank(line))
         {
             if entries.len() == max_entries {
                 return Err(ImageInventoryError::LimitExceeded);
@@ -171,7 +172,7 @@ impl CliContainerRuntime {
 
     /// A bare lowercase `sha256:` digest is inspected exactly and never pulled.
     /// Every other reference, including `repository@sha256:...`, is pulled.
-    pub(crate) async fn ensure_image(&self, image: &str) -> Result<(), CliError> {
+    pub async fn ensure_image(&self, image: &str) -> Result<(), CliError> {
         validate_operand("image", image)?;
         if is_immutable(image) {
             let args = vec![
@@ -203,10 +204,7 @@ impl CliContainerRuntime {
 
     /// Return the immutable ID before starting the container so a later start
     /// failure can be reconciled or rolled back by that ID.
-    pub(crate) async fn create_container(
-        &self,
-        spec: &CliRunSpec,
-    ) -> Result<ContainerHandle, CliError> {
+    pub async fn create_container(&self, spec: &CliRunSpec) -> Result<ContainerHandle, CliError> {
         validate_operand("name", &spec.name)?;
         validate_operand("image", &spec.image)?;
         let replica_index = replica_index(&spec.saved_prefix, &spec.name)
@@ -252,14 +250,14 @@ impl CliContainerRuntime {
         })
     }
 
-    pub(crate) async fn start_container(&self, id: &str) -> Result<(), CliError> {
+    pub async fn start_container(&self, id: &str) -> Result<(), CliError> {
         validate_container_id(id)?;
         self.run_success("start", vec![OsString::from("start"), OsString::from(id)])
             .await?;
         Ok(())
     }
 
-    pub(crate) async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, CliError> {
+    pub async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, CliError> {
         validate_container_id(id)?;
         let output = self
             .run_success(
@@ -286,7 +284,7 @@ impl CliContainerRuntime {
     /// is an error rather than a silently dropped cleanup target. With
     /// `--no-trunc`, `.Names` may include comma-separated legacy aliases; the
     /// owned name is selected by saved prefix and canonical replica index.
-    pub(crate) async fn list_owned(
+    pub async fn list_owned(
         &self,
         function_label: &str,
         saved_prefix: &str,
@@ -376,7 +374,7 @@ impl CliContainerRuntime {
     /// allowed. A wrong, broad or missing host yields `None`, retaining the
     /// replica by its Engine ID. Malformed nonempty output is an error, never a
     /// successful discovery.
-    pub(crate) async fn published_port(
+    pub async fn published_port(
         &self,
         engine_id: &str,
         bind_ip: IpAddr,
@@ -411,7 +409,7 @@ impl CliContainerRuntime {
     /// Immutable-ID cleanup matching the tested Engine contract and avoiding
     /// name-only teardown. Absence is proven only by a successful, untruncated
     /// ID inventory.
-    pub(crate) async fn remove_container(&self, engine_id: &str) -> Result<(), CliError> {
+    pub async fn remove_container(&self, engine_id: &str) -> Result<(), CliError> {
         validate_container_id(engine_id)?;
         let output = run(&self.command(vec![
             OsString::from("rm"),
@@ -448,7 +446,7 @@ impl CliContainerRuntime {
         &self,
         operation: &'static str,
         args: Vec<OsString>,
-    ) -> Result<crate::cli_command::CommandOutput, CliError> {
+    ) -> Result<nanofaas_execution_runtime::cli_command::CommandOutput, CliError> {
         let output = run(&self.command(args)).await.map_err(CliError::Command)?;
         if !output.status.success() {
             return Err(CliError::Status {
@@ -461,23 +459,23 @@ impl CliContainerRuntime {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CliRunSpec {
-    pub(crate) saved_prefix: String,
-    pub(crate) name: String,
-    pub(crate) image: String,
-    pub(crate) command: Vec<String>,
-    pub(crate) env: BTreeMap<String, String>,
-    pub(crate) labels: BTreeMap<String, String>,
-    pub(crate) resources: Option<ResourceSpec>,
-    pub(crate) bind_host: Option<String>,
-    pub(crate) host_port: u16,
+pub struct CliRunSpec {
+    pub saved_prefix: String,
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
+    pub resources: Option<ResourceSpec>,
+    pub bind_host: Option<String>,
+    pub host_port: u16,
     /// Java CLI strict memory: requires a positive limit and pins swap to it.
-    pub(crate) strict_memory: bool,
-    pub(crate) cpuset: Option<String>,
+    pub strict_memory: bool,
+    pub cpuset: Option<String>,
 }
 
 #[derive(Debug)]
-pub(crate) enum CliError {
+pub enum CliError {
     Command(CommandError),
     /// CLI diagnostics are intentionally not carried here: they can contain
     /// environment values. Only the operation and exit status are exposed.

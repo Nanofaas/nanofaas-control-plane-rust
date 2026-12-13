@@ -10,61 +10,49 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(feature = "container-deployment-provider")]
+
 use std::{ffi::OsStr, path::PathBuf};
 
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 
-#[cfg(feature = "container-deployment-provider")]
-use crate::cli_container::CliContainerRuntime;
-#[cfg(feature = "container-deployment-provider")]
-use crate::config::ContainerLocalConfig;
-use crate::container_names::{ContainerIdentity, container_prefix, validate_namespace};
-use crate::container_one_shot::{OneShotLease, enabled_for};
-#[cfg(feature = "container-deployment-provider")]
-use crate::container_ports::HostPortAllocator;
-use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::{ProvisionResult, ReplicaStatus};
-#[cfg(feature = "container-deployment-provider")]
-use crate::docker_engine::DockerEngineClient;
-#[cfg(any(offload_one_shot, test))]
-use crate::docker_provider::{AdmissionPause, ResumeAdmission};
-use crate::docker_provider::{
+use super::cli_container::CliContainerRuntime;
+
+use super::container_names::{ContainerIdentity, container_prefix, validate_namespace};
+use nanofaas_execution_runtime::container_one_shot::{OneShotLease, enabled_for};
+
+use nanofaas_execution_runtime::container_ports::HostPortAllocator;
+use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
+use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus};
+
+use super::docker_engine::DockerEngineClient;
+
+use super::docker_provider::{AdmissionPause, ResumeAdmission};
+use super::docker_provider::{
     BACKEND_ID, DockerPlacement, DockerProvider, DockerProviderError, OrdinaryLease,
 };
-use crate::docker_runtime::DockerRuntime;
-use crate::java_text::java_is_blank;
+use super::docker_runtime::DockerRuntime;
+use nanofaas_core_api::java_text::java_is_blank;
 
 /// Facade-owned durable keys and error type. Consumers of the lifecycle do not
 /// import provider internals; they use these concrete lifecycle-level values.
-pub(crate) const DEPLOYMENT_PREFIX_KEY: &str = crate::docker_provider::DEPLOYMENT_PREFIX_KEY;
-pub(crate) const RUNTIME_ADAPTER_KEY: &str = "containerRuntimeAdapter";
-pub(crate) type DockerLifecycleError = DockerProviderError;
+pub const DEPLOYMENT_PREFIX_KEY: &str = super::docker_provider::DEPLOYMENT_PREFIX_KEY;
+pub const RUNTIME_ADAPTER_KEY: &str = "containerRuntimeAdapter";
+pub type DockerLifecycleError = DockerProviderError;
 
-pub(crate) enum DockerLease {
+pub enum DockerLease {
     Ordinary(OrdinaryLease),
     OneShot(OneShotLease),
 }
 
-impl crate::deployment_result::DispatchReplica for DockerLease {
-    fn endpoint_url(&self) -> String {
-        Self::endpoint_url(self)
-    }
-
-    fn mark_dispatched(&mut self) -> bool {
-        Self::mark_dispatched(self)
-    }
-}
-
 impl DockerLease {
-    pub(crate) fn endpoint_url(&self) -> String {
+    pub fn endpoint_url(&self) -> String {
         match self {
             Self::Ordinary(lease) => lease.endpoint_url().to_owned(),
             Self::OneShot(lease) => lease.endpoint_url(),
         }
     }
 
-    pub(crate) fn mark_dispatched(&mut self) -> bool {
+    pub fn mark_dispatched(&mut self) -> bool {
         match self {
             Self::Ordinary(lease) => lease.mark_dispatched(),
             Self::OneShot(lease) => lease.mark_dispatched(),
@@ -72,7 +60,7 @@ impl DockerLease {
     }
 }
 
-pub(crate) struct DockerLifecycle {
+pub struct DockerLifecycle {
     runtime: DockerRuntime,
     placement: DockerPlacement,
     namespace: Option<String>,
@@ -84,69 +72,21 @@ pub(crate) struct DockerLifecycle {
     providers: Mutex<BTreeMap<String, Arc<DockerProvider>>>,
 }
 
-#[cfg(any(test, feature = "p2p-membership-preview"))]
-impl crate::deployment_result::ImageInventorySource for DockerLifecycle {
-    fn inventory_backend(&self) -> &'static str {
-        self.backend_id()
-    }
-
-    async fn node_image_inventory(
-        &self,
-        timeout: std::time::Duration,
-        limit: usize,
-    ) -> Result<
-        crate::deployment_result::ImageInventorySnapshot,
-        crate::deployment_result::ImageInventoryError,
-    > {
-        self.runtime.image_inventory(timeout, limit).await
-    }
-}
-
-impl crate::deployment_result::ReplicaObserver for DockerLifecycle {
-    type Target<'a> = (&'a str, i32);
-    type Snapshot = ReplicaStatus;
-
-    async fn observe_replicas(
-        &self,
-        target: Self::Target<'_>,
-    ) -> Result<Self::Snapshot, crate::deployment_result::LifecycleOperationFailed> {
-        use crate::deployment_result::LifecycleOperationFailed;
-
-        self.replica_status(target.0, target.1)
-            .await
-            .ok_or(LifecycleOperationFailed)
-    }
-}
-
-impl crate::deployment_result::ReplicaAdmission for DockerLifecycle {
-    type Lease = DockerLease;
-
-    fn try_acquire_replica(
-        &self,
-        attempt: crate::deployment_result::ReplicaAttempt<'_>,
-    ) -> Option<Self::Lease> {
-        self.acquire(attempt.function, attempt.execution_id, attempt.attempt)
-    }
-}
-
-impl crate::deployment_result::ReplicaReleaseWait for DockerLifecycle {
-    async fn wait_for_releasing_replica(
-        &self,
-        attempt: crate::deployment_result::ReplicaAttempt<'_>,
-        deadline: tokio::time::Instant,
-    ) -> Option<Self::Lease> {
-        self.acquire_releasing_one_shot(
-            attempt.function,
-            attempt.execution_id,
-            attempt.attempt,
-            deadline,
-        )
-        .await
-    }
+/// Startup inputs already parsed into control-plane configuration values.
+#[derive(Clone, Copy)]
+pub struct DockerSettings<'a> {
+    pub runtime_adapter: &'a str,
+    pub namespace: Option<&'a str>,
+    pub network_name: Option<&'a str>,
+    pub bind_host: &'a str,
+    pub readiness_timeout: Duration,
+    pub readiness_poll_interval: Duration,
+    pub cpuset: Option<&'a str>,
+    pub strict_memory: bool,
 }
 
 impl DockerLifecycle {
-    pub(crate) fn new(
+    pub fn new(
         runtime: impl Into<DockerRuntime>,
         placement: DockerPlacement,
         namespace: Option<&str>,
@@ -175,20 +115,15 @@ impl DockerLifecycle {
         })
     }
 
-    #[cfg(feature = "container-deployment-provider")]
-    pub(crate) async fn from_config(
-        settings: &ContainerLocalConfig,
+    pub async fn from_settings(
+        settings: DockerSettings<'_>,
         docker_host: Option<&OsStr>,
     ) -> Result<Self, DockerProviderError> {
         let use_engine = settings.runtime_adapter.eq_ignore_ascii_case("docker-java");
-        if let Some(namespace) = settings.namespace.as_deref() {
+        if let Some(namespace) = settings.namespace {
             validate_namespace(namespace).map_err(DockerProviderError::Identity)?;
         }
-        let placement = match settings
-            .network_name
-            .as_deref()
-            .filter(|name| !java_is_blank(name))
-        {
+        let placement = match settings.network_name.filter(|name| !java_is_blank(name)) {
             Some(name) if use_engine => DockerPlacement::Network(name.to_owned()),
             Some(_) => {
                 return Err(DockerProviderError::InvalidSpec(
@@ -196,7 +131,7 @@ impl DockerLifecycle {
                 ));
             }
             None => {
-                let host = settings.bind_host.as_str();
+                let host = settings.bind_host;
                 let host = host
                     .strip_prefix('[')
                     .and_then(|host| host.strip_suffix(']'))
@@ -235,16 +170,16 @@ impl DockerLifecycle {
                 .await?
                 .into()
         } else {
-            let cli = CliContainerRuntime::new(&settings.runtime_adapter);
+            let cli = CliContainerRuntime::new(settings.runtime_adapter);
             cli.version().await.map_err(DockerProviderError::Cli)?;
             DockerRuntime::Cli(Arc::new(cli))
         };
         let mut lifecycle = Self::new(
             runtime,
             placement,
-            settings.namespace.as_deref(),
+            settings.namespace,
             readiness,
-            settings.cpuset.clone(),
+            settings.cpuset.map(str::to_owned),
             settings.strict_memory,
         )?;
         lifecycle.readiness_deadline = settings.readiness_timeout;
@@ -252,16 +187,22 @@ impl DockerLifecycle {
         Ok(lifecycle)
     }
 
-    pub(crate) fn backend_id(&self) -> &'static str {
+    pub async fn image_inventory(
+        &self,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<
+        nanofaas_execution_runtime::deployment::ImageInventorySnapshot,
+        nanofaas_execution_runtime::deployment::ImageInventoryError,
+    > {
+        self.runtime.image_inventory(timeout, limit).await
+    }
+
+    pub fn backend_id(&self) -> &'static str {
         BACKEND_ID
     }
 
-    pub(crate) fn acquire(
-        &self,
-        function: &str,
-        execution_id: &str,
-        attempt: i32,
-    ) -> Option<DockerLease> {
+    pub fn acquire(&self, function: &str, execution_id: &str, attempt: i32) -> Option<DockerLease> {
         let provider = self.existing(function)?;
         if provider.is_one_shot() {
             provider
@@ -272,7 +213,7 @@ impl DockerLifecycle {
         }
     }
 
-    pub(crate) async fn acquire_releasing_one_shot(
+    pub async fn acquire_releasing_one_shot(
         &self,
         function: &str,
         execution_id: &str,
@@ -285,24 +226,22 @@ impl DockerLifecycle {
             .map(DockerLease::OneShot)
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
-    pub(crate) async fn execution_evidence(&self, lease: &DockerLease) -> bool {
+    pub async fn execution_evidence(&self, lease: &DockerLease) -> bool {
         match lease {
             DockerLease::Ordinary(_) => false,
             DockerLease::OneShot(lease) => lease.execution_evidence(&self.readiness).await,
         }
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
+    #[cfg(any(
+        feature = "test-support",
+        all(test, feature = "container-deployment-provider")
+    ))]
+    pub fn test_invocation_endpoint(&self, url: &str) -> Option<String> {
         self.readiness.test_invocation_endpoint(url)
     }
 
-    pub(crate) fn begin_shutdown(&self) {
+    pub fn begin_shutdown(&self) {
         let providers: Vec<Arc<DockerProvider>> = self
             .providers
             .lock()
@@ -317,7 +256,7 @@ impl DockerLifecycle {
 
     /// Join every per-function receipt observer. Providers are cloned before
     /// awaiting so the lifecycle map lock is never held across a task join.
-    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+    pub async fn join_shutdown(&self) -> Result<(), String> {
         let providers: Vec<Arc<DockerProvider>> = self
             .providers
             .lock()
@@ -336,11 +275,11 @@ impl DockerLifecycle {
         failure.map_or(Ok(()), Err)
     }
 
-    pub(crate) fn prefix_for(&self, function: &str) -> String {
+    pub fn prefix_for(&self, function: &str) -> String {
         container_prefix(function, self.namespace.as_deref())
     }
 
-    pub(crate) fn recovery_objects(&self, function: &str) -> BTreeMap<String, String> {
+    pub fn recovery_objects(&self, function: &str) -> BTreeMap<String, String> {
         let mut objects =
             BTreeMap::from([(DEPLOYMENT_PREFIX_KEY.to_owned(), self.prefix_for(function))]);
         self.add_runtime_adapter(&mut objects);
@@ -356,7 +295,7 @@ impl DockerLifecycle {
         }
     }
 
-    pub(crate) fn validate_runtime_adapter(
+    pub fn validate_runtime_adapter(
         &self,
         saved: Option<&str>,
     ) -> Result<(), DockerLifecycleError> {
@@ -417,7 +356,7 @@ impl DockerLifecycle {
     }
 
     /// Fresh registration derives the prefix internally.
-    pub(crate) async fn provision(
+    pub async fn provision(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -440,7 +379,7 @@ impl DockerLifecycle {
     }
 
     /// Recovery and delete require a validated nonblank persisted prefix.
-    pub(crate) async fn reconcile(
+    pub async fn reconcile(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -461,7 +400,7 @@ impl DockerLifecycle {
     }
 
     /// Read the persisted identity after validating the runtime adapter.
-    pub(crate) fn persisted_prefix<'a>(
+    pub fn persisted_prefix<'a>(
         &self,
         objects: &'a BTreeMap<String, String>,
     ) -> Result<&'a str, DockerLifecycleError> {
@@ -479,7 +418,7 @@ impl DockerLifecycle {
     /// configured namespace before any detach or Engine mutation. A prefix from
     /// another function, namespace or a blank value is not owned by this
     /// lifecycle and must not be deleted.
-    pub(crate) fn validate_deprovision_target(
+    pub fn validate_deprovision_target(
         &self,
         spec: &FunctionSpec,
         saved_prefix: &str,
@@ -493,7 +432,7 @@ impl DockerLifecycle {
         .map_err(DockerProviderError::Identity)
     }
 
-    pub(crate) async fn deprovision(
+    pub async fn deprovision(
         &self,
         spec: &FunctionSpec,
         saved_prefix: &str,
@@ -511,7 +450,7 @@ impl DockerLifecycle {
 
     /// Scale the existing deployment, even when its observed indexes have
     /// gaps. The catalog supplies the desired count and serializes mutations.
-    pub(crate) async fn set_replicas(
+    pub async fn set_replicas(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -528,7 +467,7 @@ impl DockerLifecycle {
         provider.scale_up(spec, desired_replicas).await
     }
 
-    pub(crate) async fn update_spec(
+    pub async fn update_spec(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -540,13 +479,12 @@ impl DockerLifecycle {
         provider.update_spec(spec, desired_replicas, rollout).await
     }
 
-    #[cfg(any(offload_one_shot, test))]
-    pub(crate) fn pause_one_shot_admission(&self, function: &str) -> Option<AdmissionPause> {
+    pub fn pause_one_shot_admission(&self, function: &str) -> Option<AdmissionPause> {
         self.existing(function)?.pause_admission()
     }
 
-    #[cfg(test)]
-    pub(crate) fn resume_one_shot_admission(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn resume_one_shot_admission(
         &self,
         function: &str,
         token: &AdmissionPause,
@@ -556,8 +494,7 @@ impl DockerLifecycle {
             .is_some_and(|provider| provider.resume_admission(token, mode, None))
     }
 
-    #[cfg(any(offload_one_shot, test))]
-    pub(crate) fn resume_one_shot_retained(
+    pub fn resume_one_shot_retained(
         &self,
         function: &str,
         token: &AdmissionPause,
@@ -574,17 +511,16 @@ impl DockerLifecycle {
         })
     }
 
-    pub(crate) fn has_one_shot_profile(spec: &FunctionSpec) -> bool {
+    pub fn has_one_shot_profile(spec: &FunctionSpec) -> bool {
         enabled_for(spec)
     }
 
-    #[cfg(any(offload_one_shot, all(test, feature = "forecasting", offload_profiles)))]
-    pub(crate) fn manages_one_shot(&self, function: &str) -> bool {
+    pub fn manages_one_shot(&self, function: &str) -> bool {
         self.existing(function)
             .is_some_and(|provider| provider.is_one_shot())
     }
 
-    pub(crate) async fn replica_status(
+    pub async fn replica_status(
         &self,
         function: &str,
         desired_replicas: i32,
@@ -618,8 +554,8 @@ impl DockerLifecycle {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn tracked_count(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tracked_count(&self) -> usize {
         self.providers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -629,7 +565,7 @@ impl DockerLifecycle {
 
 /// DOCKER_HOST is the Engine bootstrap, not a provider configuration alias.
 /// Only an absolute `unix://` path is accepted; non-Unicode values are errors.
-#[cfg(feature = "container-deployment-provider")]
+
 fn engine_socket_path(docker_host: Option<&OsStr>) -> Result<PathBuf, DockerProviderError> {
     let Some(host) = docker_host else {
         return Ok(PathBuf::from("/var/run/docker.sock"));

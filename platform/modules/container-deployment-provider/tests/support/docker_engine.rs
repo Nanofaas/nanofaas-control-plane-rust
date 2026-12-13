@@ -16,12 +16,12 @@ mod docker_lifecycle;
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 pub(crate) use docker_lifecycle::ManagedErrorWorker;
 
-use crate::container_cleanup::cleanup_owned;
 use crate::container_env::runtime_environment;
-use crate::container_names::{ContainerIdentity, OwnedReplica};
-use crate::docker_engine::{
+use crate::container_module::container_cleanup::cleanup_owned;
+use crate::container_module::docker_engine::{
     DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
 };
+use crate::container_names::{ContainerIdentity, OwnedReplica};
 use nanofaas_protocol::ResourceSpec;
 use serde_json::{Value, json};
 #[path = "../../../../../crates/control-plane/tests/support/docker_engine_fixture.rs"]
@@ -38,7 +38,8 @@ async fn connect(server: &FakeDocker) -> DockerEngineClient {
 
 #[tokio::test]
 async fn image_inventory_keeps_untagged_images_and_leaves_the_engine_usable() {
-    use crate::deployment_result::{DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError};
+    use crate::container_module::docker_runtime::DOCKER_IMAGE_INVENTORY_BYTES;
+    use crate::deployment_result::ImageInventoryError;
 
     let images = r#"[{"Id":"sha256:abc","RepoTags":["<none>:<none>"],"RepoDigests":null},
         {"Id":"sha256:def","RepoTags":["cache:seed"],"RepoDigests":["cache@sha256:first","cache@sha256:second"]}]"#;
@@ -88,7 +89,7 @@ async fn image_inventory_keeps_untagged_images_and_leaves_the_engine_usable() {
 #[ignore = "requires an isolated Docker daemon with a seeded image"]
 async fn image_inventory_engine_and_cli_report_the_same_native_image_after_tagging() {
     use crate::cli_command::{CommandSpec, run};
-    use crate::cli_container::CliContainerRuntime;
+    use crate::container_module::cli_container::CliContainerRuntime;
     use std::ffi::OsString;
 
     let (engine, image) = native_engine().await;

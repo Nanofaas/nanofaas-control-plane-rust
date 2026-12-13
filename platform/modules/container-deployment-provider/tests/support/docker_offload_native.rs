@@ -26,7 +26,7 @@ async fn docker_native_one_shot_epoch_opens_and_retires_real_replicas() {
     };
     config.container_local.runtime_adapter = "docker-java".into();
     let provider = Arc::new(
-        DockerLifecycle::from_config(
+        crate::docker_lifecycle::from_config(
             &config.container_local,
             Some(std::ffi::OsStr::new(&docker_host)),
         )

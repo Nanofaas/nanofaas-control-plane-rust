@@ -1,19 +1,19 @@
-use crate::container_names::{ContainerIdentity, OwnedReplica, replica_index};
-use crate::docker_engine::ReplicaAddressing;
-use crate::docker_runtime::DockerRuntime;
+use super::container_names::{ContainerIdentity, OwnedReplica, replica_index};
+use super::docker_engine::ReplicaAddressing;
+use super::docker_runtime::DockerRuntime;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-pub(crate) struct CleanupFailure {
-    pub(crate) resource: String,
-    pub(crate) cause: String,
+pub struct CleanupFailure {
+    pub resource: String,
+    pub cause: String,
 }
 
 /// Clean up after the caller has fenced admission and applied its drain policy.
 /// The caller owns tracked replicas and serializes lifecycle operations.
 /// Discovery fills in missing state after restart. A failed discovery never
 /// establishes absence, even when every previously tracked container is gone.
-pub(crate) async fn cleanup_owned(
+pub async fn cleanup_owned(
     runtime: &DockerRuntime,
     identity: &ContainerIdentity,
     addressing: &ReplicaAddressing,

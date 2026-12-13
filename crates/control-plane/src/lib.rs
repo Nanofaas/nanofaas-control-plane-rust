@@ -56,9 +56,6 @@ mod cli_command;
 ))]
 #[path = "../tests/support/cli_command.rs"]
 mod cli_command_tests;
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/cli_container.rs"]
-mod cli_container;
 #[cfg(all(test, unix, feature = "container-deployment-provider"))]
 #[path = "../tests/support/cli_container.rs"]
 mod cli_container_tests;
@@ -545,6 +542,9 @@ mod container_module;
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use container_module::container_names;
 #[cfg(all(unix, feature = "container-deployment-provider"))]
+#[path = "modules/deployment_provider/container/docker_lifecycle.rs"]
+mod docker_lifecycle;
+#[cfg(all(unix, feature = "container-deployment-provider"))]
 #[cfg(composed_modules)]
 use nanofaas_container_deployment_provider as container_module;
 
@@ -575,11 +575,10 @@ mod container_one_shot_tests;
 #[path = "modules/deployment_provider/shared/container_ports.rs"]
 mod container_ports;
 
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/container_cleanup.rs"]
-mod container_cleanup;
-
-#[cfg(any(feature = "container-deployment-provider", feature = "containerd-backend"))]
+#[cfg(any(
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
 #[path = "modules/deployment_provider/shared/container_env.rs"]
 mod container_env;
 
@@ -590,17 +589,12 @@ mod container_env;
 #[path = "modules/deployment_provider/shared/container_readiness.rs"]
 mod container_readiness;
 
-#[cfg(any(feature = "container-deployment-provider", feature = "containerd-backend"))]
+#[cfg(any(
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
 #[path = "modules/deployment_provider/shared/cpu_quantity.rs"]
 mod cpu_quantity;
-
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/docker_engine.rs"]
-mod docker_engine;
-
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/docker_lifecycle.rs"]
-mod docker_lifecycle;
 
 #[cfg(all(test, unix, feature = "container-deployment-provider"))]
 #[path = "../../../platform/modules/container-deployment-provider/tests/support/docker_engine.rs"]
@@ -645,14 +639,6 @@ mod containerd_scaling_tests;
 #[path = "../../../platform/modules/containerd-deployment-provider/tests/support/containerd_startup_save_faults.rs"]
 mod containerd_startup_save_fault_tests;
 
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/docker_provider.rs"]
-mod docker_provider;
-
-#[cfg(all(unix, feature = "container-deployment-provider"))]
-#[path = "../../../platform/modules/container-deployment-provider/src/docker_runtime.rs"]
-mod docker_runtime;
-
 #[cfg(feature = "k8s-deployment-provider")]
 #[cfg(not(composed_modules))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/host.rs"]
@@ -662,10 +648,10 @@ mod k8s_module;
 mod kubernetes_adapter;
 #[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 use k8s_module::kubernetes_resources;
-#[cfg(all(feature = "k8s-deployment-provider", composed_modules, not(test)))]
-use nanofaas_k8s_deployment_provider::kubernetes_provider;
 #[cfg(all(feature = "k8s-deployment-provider", composed_modules, test))]
 use nanofaas_k8s_deployment_provider as k8s_module;
+#[cfg(all(feature = "k8s-deployment-provider", composed_modules, not(test)))]
+use nanofaas_k8s_deployment_provider::kubernetes_provider;
 
 // Shared scripted HTTP server, also used to simulate container readiness.
 #[cfg(all(

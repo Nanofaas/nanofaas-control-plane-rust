@@ -1,10 +1,4 @@
 [
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/cli_container.rs", "removal": "3.3"},
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/container_cleanup.rs", "removal": "3.3"},
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/docker_engine.rs", "removal": "3.3"},
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/docker_lifecycle.rs", "removal": "3.3"},
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/docker_provider.rs", "removal": "3.3"},
-  {"side": "server", "module": "container-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/container-deployment-provider/src/docker_runtime.rs", "removal": "3.3"},
   {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni.rs", "removal": "3.3"},
   {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni_attachment.rs", "removal": "3.3"},
   {"side": "server", "module": "containerd-deployment-provider", "host": "crates/control-plane/src/lib.rs", "source": "platform/modules/containerd-deployment-provider/src/containerd_cni_lifecycle.rs", "removal": "3.3"},

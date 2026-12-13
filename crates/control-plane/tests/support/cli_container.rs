@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli_command::CommandError;
-use crate::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
+use crate::container_module::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
 use serde_json::Value;
 
 struct FakeResponse {
@@ -111,7 +111,8 @@ impl Drop for FakeCli {
 
 #[tokio::test]
 async fn image_inventory_cli_preserves_untagged_rows_and_rejects_failed_output() {
-    use crate::deployment_result::{DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError};
+    use crate::container_module::docker_runtime::DOCKER_IMAGE_INVENTORY_BYTES;
+    use crate::deployment_result::ImageInventoryError;
     use std::time::Duration;
 
     let rows = concat!(
@@ -252,10 +253,10 @@ async fn cli_acknowledged_id_inspection_reads_only_one_timeout() {
 async fn cli_lifecycle_rolls_back_start_failure_then_restores_and_deletes_by_id() {
     use std::{net::Ipv4Addr, sync::Arc};
 
+    use crate::container_module::docker_provider::{DockerPlacement, DockerProviderError};
+    use crate::container_module::docker_runtime::DockerRuntime;
     use crate::container_readiness::ReadinessProbe;
     use crate::docker_lifecycle::DockerLifecycle;
-    use crate::docker_provider::{DockerPlacement, DockerProviderError};
-    use crate::docker_runtime::DockerRuntime;
     use crate::kubernetes_http_fixture::{Fixture, Reply};
 
     const PREFIX: &str = "nanofaas-echo-092c79e8f80e559e";
@@ -345,10 +346,10 @@ async fn docker_cli_registration_reports_pull_failure_without_creating_container
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
+    use crate::container_module::docker_provider::DockerPlacement;
+    use crate::container_module::docker_runtime::DockerRuntime;
     use crate::container_readiness::ReadinessProbe;
     use crate::docker_lifecycle::DockerLifecycle;
-    use crate::docker_provider::DockerPlacement;
-    use crate::docker_runtime::DockerRuntime;
 
     let immutable = format!("sha256:{}", "a".repeat(64));
     for (image, command, status, code) in [

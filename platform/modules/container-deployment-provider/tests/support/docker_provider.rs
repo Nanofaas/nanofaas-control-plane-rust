@@ -1,10 +1,10 @@
 use super::{FakeDocker, ResponseSpec, version_response};
-use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::ReplicaStatus;
-use crate::docker_engine::{DockerEngineClient, DockerEngineError};
-use crate::docker_provider::{
+use crate::container_module::docker_engine::{DockerEngineClient, DockerEngineError};
+use crate::container_module::docker_provider::{
     DockerPlacement, DockerProvider, DockerProviderError, ResumeAdmission,
 };
+use crate::container_readiness::ReadinessProbe;
+use crate::deployment_result::ReplicaStatus;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError};
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
 use axum::body::Bytes;

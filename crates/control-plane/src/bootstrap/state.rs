@@ -213,7 +213,7 @@ impl AppState {
         let provider: Option<Arc<KubernetesProvider>> = None;
         #[cfg(all(feature = "container-deployment-provider", not(test)))]
         let container_provider = {
-            let lifecycle = crate::docker_lifecycle::DockerLifecycle::from_config(
+            let lifecycle = crate::docker_lifecycle::from_config(
                 &config.container_local,
                 std::env::var_os("DOCKER_HOST").as_deref(),
             )
