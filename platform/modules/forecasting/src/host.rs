@@ -7,3 +7,10 @@ pub mod forecast_model;
 pub mod forecast_observations;
 #[path = "forecast_oracle.rs"]
 pub mod forecast_oracle;
+
+#[allow(
+    dead_code,
+    reason = "Direct feature builds use the subset of service methods selected by the host"
+)]
+#[path = "forecasting.rs"]
+pub mod server;

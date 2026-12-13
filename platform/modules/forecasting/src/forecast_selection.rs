@@ -1,19 +1,14 @@
 //! Detached model settings. The forecasting owner publishes one complete
 //! selection when a validated runtime-config transaction commits.
 
-use super::api::{ForecastSelection, HoltWeights};
-use crate::config::{ForecastProvider, ForecastingConfig};
+use super::api::{ForecastProvider, ForecastSelection, HoltWeights};
 
 impl ForecastSelection {
-    pub(crate) fn from_config(config: &ForecastingConfig) -> Self {
+    pub fn new(provider: ForecastProvider, holt: HoltWeights, ari_order: usize) -> Self {
         Self {
-            provider: config.provider,
-            holt: HoltWeights {
-                level: config.holt_level,
-                trend: config.holt_trend,
-                damping: config.holt_damping,
-            },
-            ari_order: config.ari_order,
+            provider,
+            holt,
+            ari_order,
         }
     }
 }
@@ -33,7 +28,7 @@ const PROVIDERS: [(&str, ForecastProvider); 4 + cfg!(feature = "forecasting-wasm
 
 #[cfg(feature = "runtime-config")]
 impl ForecastSelection {
-    pub(crate) fn snapshot(self) -> Value {
+    pub(super) fn snapshot(self) -> Value {
         let provider = PROVIDERS
             .iter()
             .find_map(|&(id, provider)| (provider == self.provider).then_some(id))
@@ -49,10 +44,11 @@ impl ForecastSelection {
         })
     }
 
-    pub(crate) fn apply_patch(
+    pub(super) fn apply_patch(
         mut self,
         patch: &Map<String, Value>,
         history: usize,
+        parse_positive_integer: impl Fn(&Value) -> Option<i64>,
     ) -> Result<Self, Vec<String>> {
         if patch.is_empty() {
             return Err(vec!["forecasting patch must not be empty".into()]);
@@ -92,8 +88,7 @@ impl ForecastSelection {
         }
         if let Some(value) = patch.get("ariOrder") {
             let maximum = 64.min(history.saturating_sub(2) / 2);
-            let order = crate::spring_number::positive_json_integer(value)
-                .and_then(|value| usize::try_from(value).ok());
+            let order = parse_positive_integer(value).and_then(|value| usize::try_from(value).ok());
             match order {
                 Some(order) if order <= maximum => self.ari_order = order,
                 _ => errors.push(format!("ariOrder must be an integer in [1, {maximum}]")),

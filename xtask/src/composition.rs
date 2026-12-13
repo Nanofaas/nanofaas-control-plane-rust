@@ -208,6 +208,14 @@ impl Composition {
                         .unwrap()
                         .push(Value::String("nanofaas-sync-queue/runtime-config".into()));
                 }
+                if id == "forecasting" && side == "server" {
+                    for feature in ["runtime-config", "forecasting-wasm"] {
+                        manifest["features"][feature]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(Value::String(format!("nanofaas-forecasting/{feature}")));
+                    }
+                }
                 if side == "server" {
                     let source = root.join("platform/modules").join(id).join("Cargo.toml");
                     let package: Value =

@@ -190,8 +190,10 @@ pub(crate) mod runtime_config_server;
 #[cfg(all(feature = "forecasting", not(composed_modules)))]
 #[path = "../../../platform/modules/forecasting/src/host.rs"]
 mod forecasting_module;
+#[cfg(all(test, feature = "forecasting", feature = "forecasting-wasm"))]
+use forecasting_module::forecast_model;
 #[cfg(feature = "forecasting")]
-use forecasting_module::{forecast_model, forecast_observations, forecast_oracle};
+use forecasting_module::{forecast_observations, forecast_oracle};
 #[cfg(all(feature = "forecasting", composed_modules))]
 use nanofaas_forecasting as forecasting_module;
 #[cfg(all(test, feature = "forecasting", feature = "forecasting-wasm"))]
@@ -206,11 +208,7 @@ mod holt_wasm_parity;
 mod one_shot_grid;
 
 #[cfg(feature = "forecasting")]
-#[path = "../../../platform/modules/forecasting/src/forecast_oracle_http.rs"]
-mod forecast_oracle_http;
-
-#[cfg(feature = "forecasting")]
-#[path = "../../../platform/modules/forecasting/src/forecasting.rs"]
+#[path = "modules/forecasting.rs"]
 mod forecasting;
 
 #[cfg(all(feature = "forecasting-wasm", not(composed_modules)))]
