@@ -10100,10 +10100,15 @@ async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
             .all(|request| request.method == "GET")
     );
     worker.runtime.shutdown().await;
-    // Keep ownership of the address while leaving it unable to accept TCP connections.
+    // Reserve the worker address as the source of an outbound connection.
+    // On Darwin a bound but unconnected socket silently drops incoming SYNs
+    // instead of returning the connection refusal this test exercises.
+    let sink = tokio::net::TcpListener::bind((addr.ip(), 0)).await.unwrap();
     let bound = TcpSocket::new_v4().unwrap();
     bound.set_reuseaddr(true).unwrap();
     bound.bind(addr).unwrap();
+    let bound = bound.connect(sink.local_addr().unwrap()).await.unwrap();
+    let (peer, _) = sink.accept().await.unwrap();
 
     let app = crate::router(state.clone());
     let request = || {
@@ -10142,6 +10147,7 @@ async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
         "the slot must be free while a physical receipt is still impossible"
     );
 
+    drop(peer);
     drop(bound);
     let restored = Fixture::start_at(addr).await;
     restored.set_method_reply(
