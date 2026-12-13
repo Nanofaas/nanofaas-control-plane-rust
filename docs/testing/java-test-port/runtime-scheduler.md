@@ -283,8 +283,22 @@ esplicito mentre i socket loopback eseguono operazioni reali.
 | P3, retry ed esito | `queued_attempt_model::seeded_scheduler_model_keeps_retries_and_terminal_outcomes_consistent` | 1 caso deterministico |
 
 Con `async-queue,sync-queue` il target `--lib` del control plane ha passato
-513 test sia in serie sia in parallelo. La prova TLS dedicata richiede il
-proprio ambiente ed è rimasta esclusa. Le suite API, server e CLI di
+513 test sia in serie sia in parallelo. La prova TLS è esclusa dalla suite
+standard. Lo script `scripts/check_http_pool_tls_local.py` ha superato i
+cinque casi sul binario di test con entrambe le code in Linux ARM64
+(`rust:1.100.1-bookworm`). Su macOS la verifica nativa ha restituito
+`UnknownIssuer` anche nel caso trusted con la CA temporanea del processo.
+Non sono state modificate le autorità attendibili di sistema.
+
+Su `b67ac283` la suite `cargo test --locked --workspace --no-fail-fast`
+ha superato 934 prove. Delle tre escluse, due riguardano il processo reale
+della CLI e sono passate dopo la build del control plane. La terza è la
+prova TLS descritta sopra. Anche `xtask build --verify --profile dev`
+ha prodotto i quattro artefatti (core, async, sync, entrambe). Ogni manifest
+riporta i soli moduli richiesti, la stessa revisione e lo SHA-256 verificato
+del binario.
+
+Le suite API, server e CLI di
 ciascuna coda hanno eseguito un test per target. Vedi i
 [comandi di riproduzione](../../architecture/selected-modules.md#scheduler-e-target-di-test).
 
