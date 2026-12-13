@@ -1,6 +1,8 @@
 # Verifica dei confini del control plane Rust
 
-Confronto con `bc07206` su macOS arm64, Rust 1.100.1, profilo dev.
+Confronto con `bc07206` su macOS arm64, Rust 1.100.1. Le ricette CLI ed
+`external-queue` usano il profilo dev. I server core, forecasting-wasm e
+p2p-discovery usano il profilo release.
 Per la struttura delle estensioni vedere [Moduli selezionati](selected-modules.md).
 
 ## Migrazione
