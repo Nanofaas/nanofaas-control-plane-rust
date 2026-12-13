@@ -134,11 +134,7 @@ impl ReadinessProbe {
 
     /// Verify the same installed runtime. An occupied but healthy slot still
     /// contributes capacity; quiescing is checked by the slot owner.
-    pub async fn observes_installed_runtime(
-        &self,
-        base_url: &str,
-        incarnation: &str,
-    ) -> bool {
+    pub async fn observes_installed_runtime(&self, base_url: &str, incarnation: &str) -> bool {
         let Some(health) = self.endpoint(base_url, "/health") else {
             return false;
         };

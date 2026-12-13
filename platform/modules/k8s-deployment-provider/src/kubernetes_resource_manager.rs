@@ -17,13 +17,13 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::core::v1::{EnvVar, Service};
 use kube::Client;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
-use nanofaas_execution_runtime::deployment::{
-    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
-    NodeImage, ReplicaStatus,
-};
 use nanofaas_core_api::java_text::java_is_blank;
 use nanofaas_execution_runtime::container_env::{
     HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV,
+};
+use nanofaas_execution_runtime::deployment::{
+    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
+    NodeImage, ReplicaStatus,
 };
 use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;

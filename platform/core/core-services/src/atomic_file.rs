@@ -15,12 +15,7 @@ pub enum ReplaceError {
     CommitUncertain(io::Error),
 }
 
-pub fn replace(
-    path: &Path,
-    bytes: &[u8],
-    prefix: &str,
-    suffix: &str,
-) -> Result<(), ReplaceError> {
+pub fn replace(path: &Path, bytes: &[u8], prefix: &str, suffix: &str) -> Result<(), ReplaceError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -79,11 +74,7 @@ pub fn create_exclusive(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-pub fn create_temporary(
-    parent: &Path,
-    prefix: &str,
-    suffix: &str,
-) -> io::Result<(PathBuf, File)> {
+pub fn create_temporary(parent: &Path, prefix: &str, suffix: &str) -> io::Result<(PathBuf, File)> {
     let process = std::process::id();
     for _ in 0..TEMP_CREATE_ATTEMPTS {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
