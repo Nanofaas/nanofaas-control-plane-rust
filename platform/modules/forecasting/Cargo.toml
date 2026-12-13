@@ -13,7 +13,7 @@ test-support = ["server"]
 cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api" }
+nanofaas-core-api = { path = "../../control-plane/core/core-api" }
 nanofaas-forecasting-math = { path = "../../libs/forecasting" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }

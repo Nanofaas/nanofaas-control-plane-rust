@@ -107,7 +107,7 @@ def run(args: argparse.Namespace) -> None:
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
         raise RuntimeError(f"Incompatible Java CLI reference: cannot read the OpenAPI contract: {error}") from error
     root = Path(__file__).resolve().parents[1]
-    source = root / "crates/control-plane/src"
+    source = root / "platform/control-plane/app/src"
     fragments = {}
     paths = [source / "openapi/core.json"]
     if any(name.endswith("-deployment-provider") for name in selected):

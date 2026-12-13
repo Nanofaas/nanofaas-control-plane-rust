@@ -20,18 +20,18 @@ server = [
 cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nanofaas-containerd-transport-probe = { path = "../../../tools/containerd-transport-probe", optional = true }
-nanofaas-core-services = { path = "../../core/core-services", features = ["bounded-json"], optional = true }
-nanofaas-execution-runtime = { path = "../../core/execution-runtime", features = ["bounded-command", "container-runtime", "journaled-deployment", "managed-replica-drain"], optional = true }
+nanofaas-core-services = { path = "../../control-plane/core/core-services", features = ["bounded-json"], optional = true }
+nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", features = ["bounded-command", "container-runtime", "journaled-deployment", "managed-replica-drain"], optional = true }
 nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nanofaas-core-services = { path = "../../core/core-services", features = ["test-support"] }
+nanofaas-core-services = { path = "../../control-plane/core/core-services", features = ["test-support"] }
 tokio = { version = "1", features = ["io-util", "net"] }

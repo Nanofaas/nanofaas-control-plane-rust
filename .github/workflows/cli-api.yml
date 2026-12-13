@@ -59,8 +59,10 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_cli_reference.py'
       - name: Fetch locked build dependencies
         run: cargo fetch --locked
-      - name: Test CLI with all features
-        run: cargo test --locked -p nanofaas-cli --all-features
+      - name: Test CLI with all features and check the composed dependency graph
+        run: |
+          cargo test --locked -p nanofaas-cli --all-features
+          cargo test --locked --offline -p xtask --lib cli_admin_excludes_execution_runtime
       - name: Build Rust CLI recipes
         run: |
           cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-core.yaml --output target/cli-bin/cli-core

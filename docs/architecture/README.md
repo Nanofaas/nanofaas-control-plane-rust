@@ -10,7 +10,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 See [selected module packages](selected-modules.md) for the current layout and
 [the ownership map](source-rules.md#source-ownership) for the source checks.
 Each selectable module has one Cargo package under `platform/modules`. Shared
-contracts and services live in `platform/core`. The control plane and CLI are
+contracts and services live in `platform/control-plane/core`. The control plane and CLI are
 composition hosts. Host-specific adapters use Rust path attributes to retain
 their access to private host types while living with the module that owns them.
 

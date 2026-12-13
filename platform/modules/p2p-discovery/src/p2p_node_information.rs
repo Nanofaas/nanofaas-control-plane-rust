@@ -545,7 +545,7 @@ mod tests {
     use super::*;
 
     const WIRE: &str =
-        include_str!("../../../../tools/java-oracles/p2p-node-information/wire.jsonl");
+        include_str!("../../../../../tools/java-oracles/p2p-node-information/wire.jsonl");
 
     #[tokio::test]
     #[ignore = "requires JDK 25 and the locally compiled NodeInformationTcpProbe classpath"]
@@ -559,7 +559,7 @@ mod tests {
         let classpath = std::env::var_os("NANOFAAS_JAVA_NODE_INFO_PROBE_CLASSPATH")
             .expect("set the probe classpath as described in the Java oracle README");
         let fixture_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/java-oracles/p2p-node-information/wire.jsonl");
+            .join("../../../tools/java-oracles/p2p-node-information/wire.jsonl");
         let request = envelope::encode(
             "127.0.0.1:4801",
             envelope::ApplicationMessage::Request {

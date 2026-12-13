@@ -68,7 +68,7 @@ call graph, or evaluate runtime reachability.
 ## Source ownership
 
 The [current package layout](selected-modules.md) places module code in
-`platform/modules/<id>` and shared packages in `platform/core`.
+`platform/modules/<id>` and shared packages in `platform/control-plane/core`.
 `scripts/check_selected_crates.py` checks the selected manifests and imports.
 The repository audit adds all present packages to a disposable workspace.
 The rules below use historical logical owner names. The checker maps moved
@@ -178,7 +178,7 @@ fatal extraction or rule-selection conditions, or a failed project load.
 
 Il test `openapi_route_declarations` usa il parser sintattico Rust già disponibile
 negli strumenti di architettura. Scorre i file Rust direttamente in
-`crates/control-plane/src` e confronta le chiamate `.route(path, methods)`
+`platform/control-plane/app/src` e confronta le chiamate `.route(path, methods)`
 riconoscibili con l'unione dei frammenti versionati in `src/openapi` e `platform/modules/*/openapi`.
 Accetta path letterali e costanti stringa dello stesso file, legge le catene
 esplicite dei verbi e confronta la struttura degli URL ignorando solo il nome
@@ -216,7 +216,7 @@ The checker fails on:
   `self::`;
 - a selected rule that matched zero source files;
 - an empty rule selection;
-- a nested production source layout under `crates/control-plane/src/`.
+- a nested production source layout under `platform/control-plane/app/src/`.
 
 Every other diagnostic is surfaced with a total and per-kind count, and up to
 20 samples. The report sets `other_diagnostics_unverified` and never claims

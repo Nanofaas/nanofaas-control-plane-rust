@@ -33,7 +33,7 @@ jiff = { version = "=0.2.46", default-features = false, features = ["serde", "st
 ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
 nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
 tokio = { version = "1", features = ["time", "rt", "sync", "macros"], optional = true }
 url = { version = "2", optional = true }

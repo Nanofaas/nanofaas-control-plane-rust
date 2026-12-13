@@ -36,7 +36,9 @@ jobs:
       - name: Fetch dependencies for offline composition tests
         run: cargo fetch --locked
       - name: Test workspace without optional modules
-        run: cargo test --locked --workspace --no-fail-fast
+        run: |
+          cargo metadata --locked --format-version 1 --no-deps > /dev/null
+          cargo test --locked --workspace --no-fail-fast
       - name: Compile profile tests without a managed provider or peer transport
         run: >-
           cargo check --tests --locked -p nanofaas-control-plane --no-default-features

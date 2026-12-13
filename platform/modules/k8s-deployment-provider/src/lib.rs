@@ -33,7 +33,7 @@ mod kubernetes_endpointslice_watch_tests;
 #[path = "../tests/support/kubernetes_environment_update.rs"]
 mod kubernetes_environment_update_tests;
 #[cfg(all(test, feature = "server"))]
-#[path = "../../../../crates/control-plane/tests/support/kubernetes_http_fixture.rs"]
+#[path = "../../../../platform/control-plane/app/tests/support/kubernetes_http_fixture.rs"]
 mod kubernetes_http_fixture;
 #[cfg(all(test, feature = "server"))]
 #[path = "../tests/support/kubernetes_image_inventory.rs"]

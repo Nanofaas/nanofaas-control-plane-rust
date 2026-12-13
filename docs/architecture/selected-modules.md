@@ -20,14 +20,16 @@ build-metadata, forecasting, p2p-discovery e offload. La diagnostica di
 sync-queue arricchisce `invoke`. I tre provider, autoscaler, concurrency-control
 e forecasting-wasm hanno un’estensione senza comandi.
 
-Il [core](../../platform/core) separa contratti, servizi e runtime di esecuzione.
+Il [core](../../platform/control-plane/core) separa contratti, servizi e runtime di esecuzione.
 Le code condividono il motore e il worker della [libreria scheduler](../../platform/libs/scheduler).
 Le strategie esterne usano i contratti di core-api. La composizione aggiunge
 il motore al server quando seleziona una coda.
-Il control plane mantiene catalogo, HTTP, capacità, stato e avvio. Il codice
-che usa tipi privati degli host, compresi alcuni adattatori server e CLI e i
-relativi test, resta compilato dagli host tramite `#[path]`. I test dei soli
-crate non coprono questi adattatori. Usare anche la verifica della ricetta.
+Il [server](../../platform/control-plane/app) compone catalogo, HTTP, capacità,
+stato e avvio. I collegamenti che usano tipi privati del server si trovano
+in `src/adapters`. `src/adapters/scheduler` collega lo stato del server al
+motore condiviso. La [CLI](../../crates/cli) compone separatamente le estensioni.
+La verifica della ricetta include i test degli adattatori compilati dagli host
+e quelli dei singoli moduli.
 
 Forecasting, forecasting-wasm e concurrency-control condividono l’aggiornamento
 di Holt dalla [libreria di calcolo](../../platform/libs/forecasting). Il contratto
@@ -47,9 +49,9 @@ motore è unico e le strategie disponibili sono `per-function` e `shared-queue`.
 | Proprietario | Target di test | Selezione |
 | --- | --- | --- |
 | `platform/libs/scheduler/tests` | `pending_work` e `pending_work_root_review` del crate | Indipendenti dalle code |
-| `platform/libs/scheduler/tests/support` | `nanofaas-control-plane --lib` include motore, worker, switch e indici tramite `crates/control-plane/src/lib.rs` | Entrambe le code |
+| `platform/libs/scheduler/tests/support` | `nanofaas-control-plane --lib` include motore, worker, switch e indici tramite `platform/control-plane/app/src/lib.rs` | Entrambe le code |
 | `platform/libs/scheduler/tests/support/queued_attempt_model.rs` | `nanofaas-control-plane --lib` tramite `tests/support/invocation_review.rs` | `sync-queue`, anche da sola |
-| `platform/libs/scheduler/tests/support/async_queue_root_review.rs` | `nanofaas-control-plane --lib` tramite `src/modules/execution_runtime/queue.rs` | `cfg(queue_runtime)` con almeno una coda interna o esterna |
+| `platform/libs/scheduler/tests/support/async_queue_root_review.rs` | `nanofaas-control-plane --lib` tramite `src/adapters/scheduler/queue.rs` | `cfg(queue_runtime)` con almeno una coda interna o esterna |
 | `platform/modules/{async-queue,sync-queue}/tests` | Target `api`, `server` e `cli` con il manifest della singola coda | API senza feature, poi `server` e `cli` separatamente |
 | Test HTTP dei moduli | `m3_async_queue`, `m3_sync_queue` e `runtime_config` del control plane | Una o entrambe le code e, per la configurazione, `runtime-config` |
 
@@ -84,8 +86,9 @@ cargo run --locked -p xtask -- build --verify --profile dev --preset core --outp
 
 Con il plugin Gradle della PR collegata, `validateRecipe` risolve i vincoli
 e `assembleRecipe` richiede `build --verify`. Non occorre elencare o scaricare
-gli altri moduli. La composizione crea manifesti temporanei con dipendenze
-Cargo separate per il server e per la CLI. Il manifesto dell’artefatto registra
+gli altri moduli. Il workspace temporaneo collega i crate obbligatori e
+proietta separatamente server e CLI. Ciascun host ha un manifesto privato e
+collega i propri sorgenti e risorse al checkout. Il manifesto dell’artefatto registra
 selezione richiesta ed effettiva, versioni, origini, revisioni e digest del
 binario. Le prove e le esclusioni sono nei log di verifica.
 
@@ -123,7 +126,9 @@ un’integrazione facoltativa. `conflicts` impedisce la composizione. Il
 risolutore non aggiunge dipendenze implicite.
 
 Creare un pacchetto autonomo senza campi ereditati dal workspace. I percorsi
-Cargo locali possono puntare solo al core e al protocollo del checkout.
+Cargo locali possono puntare ai crate `core-api`, `core-services` ed
+`execution-runtime` del core e a `crates/protocol`. La composizione risolve
+questi percorsi nello stesso workspace usato dagli host.
 Pubblicare descrittore, sorgenti, test, dati e lockfile. Controllare il
 contenuto con `cargo package --list` e ripetere i test sul pacchetto estratto.
 La CLI attiva di un modulo esterno esporta `cli::COMMANDS` e

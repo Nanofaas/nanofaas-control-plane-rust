@@ -78,8 +78,14 @@ fn map_dependencies(
                 let original = root.join(path).canonicalize()?;
                 let resolved = match original.strip_prefix(repo) {
                     Ok(rel)
-                        if rel.starts_with("platform/core")
-                            || rel.starts_with("crates/protocol") =>
+                        if [
+                            "platform/control-plane/core/core-api",
+                            "platform/control-plane/core/core-services",
+                            "platform/control-plane/core/execution-runtime",
+                            "crates/protocol",
+                        ]
+                        .iter()
+                        .any(|public| rel == Path::new(public)) =>
                     {
                         workspace.join(rel)
                     }
@@ -110,6 +116,7 @@ pub(crate) fn bind(
     selection: &Selection,
     dir: &Path,
     side: &str,
+    modules_path: &str,
     manifest: &mut Value,
     cli: &mut String,
 ) -> io::Result<()> {
@@ -128,7 +135,7 @@ pub(crate) fn bind(
         );
         dep.insert(
             "path".into(),
-            Value::String(format!("../../platform/modules/.{alias}")),
+            Value::String(format!("{modules_path}/.{alias}")),
         );
         dep.insert("default-features".into(), Value::Boolean(false));
         dep.insert(

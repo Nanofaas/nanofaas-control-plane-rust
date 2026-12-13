@@ -37,7 +37,7 @@ class CliReferenceTest(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0].expected_java_sha, expected)
 
     def test_removed_java_route_fails_real_probe(self):
-        rust_core = SCRIPT.resolve().parents[1] / "crates/control-plane/src/openapi/core.json"
+        rust_core = SCRIPT.resolve().parents[1] / "platform/control-plane/app/src/openapi/core.json"
         java_document = json.loads(rust_core.read_text())
         del java_document["paths"]["/v1/functions"]["get"]
 

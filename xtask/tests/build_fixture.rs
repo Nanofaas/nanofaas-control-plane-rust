@@ -148,7 +148,7 @@ fn exact_feature_build_records_the_compiled_module() {
     assert!(!output.join("artifact-manifest.json").exists());
 
     // A feature alone cannot attest that a module was linked. Compose a real package.
-    let server = fixture.root.join("crates/control-plane");
+    let server = fixture.root.join("platform/control-plane/app");
     let cli = fixture.root.join("crates/cli");
     let module = fixture.root.join("platform/modules/build-metadata");
     for dir in [&server, &cli, &module] {
@@ -174,7 +174,7 @@ fn exact_feature_build_records_the_compiled_module() {
     fs::write(module.join("Cargo.toml"), "[package]\nname='nanofaas-build-metadata'\nversion='0.1.0'\nedition='2024'\n[features]\nserver=[]\ncli=[]\n").unwrap();
     fs::write(module.join("src/lib.rs"), "pub fn run() {}").unwrap();
     fs::write(module.join("module.properties"), "schemaVersion=1\nid=build-metadata\ndefaultEnabled=true\nrequires.strong=\nrequires.oneOf=\nrequires.weak=\nconflicts=\ncli=true\n").unwrap();
-    fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nresolver='3'\nmembers=['crates/*']\nexclude=['platform/modules/build-metadata']\n").unwrap();
+    fs::write(fixture.root.join("Cargo.toml"), "[workspace]\nresolver='3'\nmembers=['crates/*','platform/control-plane/app']\nexclude=['platform/modules/build-metadata']\n").unwrap();
     run_git(&fixture.root, &["add", "."]);
     run_git(
         &fixture.root,

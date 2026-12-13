@@ -101,7 +101,7 @@ fn external_path_to_unexported_library_is_rejected() {
     let f = Fixture::new("private-library");
     let external = f.module("external", "custom", "", "");
     let repo = xtask::modules::repository_root().unwrap();
-    let server = repo.join("crates/control-plane");
+    let server = repo.join("platform/control-plane/app");
     let host: toml::Value =
         toml::from_str(&fs::read_to_string(server.join("Cargo.toml")).unwrap()).unwrap();
     let engine = server
@@ -114,15 +114,23 @@ fn external_path_to_unexported_library_is_rejected() {
         .unwrap();
     let manifest = f.0.join("external/Cargo.toml");
     let contents = fs::read_to_string(&manifest).unwrap();
-    fs::write(
-        manifest,
-        format!(
-            "{contents}\n[dependencies]\nnanofaas-scheduler={{path='{}'}}\n",
-            engine.display()
-        ),
-    )
-    .unwrap();
-    f.check(json!([external]), Err("unbound path"));
+    let core_api = repo.join("platform/control-plane/core/core-api");
+    for (path, expected) in [
+        (core_api.clone(), Ok("custom@")),
+        (core_api.join("src"), Err("unbound path")),
+        (server, Err("unbound path")),
+        (engine, Err("unbound path")),
+    ] {
+        fs::write(
+            &manifest,
+            format!(
+                "{contents}\n[dependencies]\nmodule_dependency={{path='{}'}}\n",
+                path.display()
+            ),
+        )
+        .unwrap();
+        f.check(json!([external]), expected);
+    }
 }
 
 #[test]

@@ -27,7 +27,7 @@ def main():
         observed = parse_errors(args.binary, fixtures / name)
         if observed != expected:
             raise RuntimeError(f'parser fixture {name}: expected {expected}, found {observed}')
-    source = ROOT / 'crates/control-plane/src'
+    source = ROOT / 'platform/control-plane/app/src'
     errors = parse_errors(args.binary, source)
     report = {
         'status': 'incomplete' if errors else 'advisory',
@@ -44,7 +44,7 @@ def main():
         # Use relative paths for stable output and report names on any machine.
         with tempfile.TemporaryDirectory(prefix='raw-', dir=args.output) as directory:
             raw = Path(directory)
-            subprocess.run([args.binary, '-p', 'crates/control-plane/src', '-m', '-O', 'json',
+            subprocess.run([args.binary, '-p', 'platform/control-plane/app/src', '-m', '-O', 'json',
                             '-o', str(raw), '--warning'], cwd=ROOT, check=True)
             rows = []
             def visit(space, file):

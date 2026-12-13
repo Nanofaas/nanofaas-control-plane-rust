@@ -132,13 +132,14 @@ impl Composition {
     fn populate(&self, repo: &Path, selection: &Selection) -> io::Result<()> {
         let root = &self.root;
         fs::create_dir_all(root.join("platform/modules"))?;
+        fs::create_dir_all(root.join("platform/control-plane"))?;
         fs::create_dir_all(root.join("crates"))?;
         for file in ["Cargo.toml", "Cargo.lock"] {
             fs::copy(repo.join(file), root.join(file))?;
         }
         for item in [
             "xtask",
-            "platform/core",
+            "platform/control-plane/core",
             "platform/libs",
             "crates/protocol",
             "crates/scalecube-wire",
@@ -158,18 +159,26 @@ impl Composition {
             link(&repo.join(&relative), &root.join(&relative))?;
         }
         crate::external::project(selection, repo, root)?;
-        for (host, side) in [("control-plane", "server"), ("cli", "cli")] {
-            let source = repo.join("crates").join(host);
-            let dir = root.join("crates").join(host);
+        // The application directory belongs to this composition. Linking its
+        // parent would route manifest and generated source writes into the checkout.
+        for (host, side, modules_path) in [
+            ("platform/control-plane/app", "server", "../../modules"),
+            ("crates/cli", "cli", "../../platform/modules"),
+        ] {
+            let source = repo.join(host);
+            let dir = root.join(host);
             fs::create_dir(&dir)?;
             for item in ["src", "build.rs", "build_support", "assets", "tests"] {
                 if source.join(item).exists() {
                     link(&source.join(item), &dir.join(item))?;
                 }
             }
-            let mut manifest: Value =
-                toml::from_str(&fs::read_to_string(source.join("Cargo.toml"))?)
-                    .map_err(io::Error::other)?;
+            let manifest_path = source.join("Cargo.toml");
+            let mut manifest: Value = fs::read_to_string(&manifest_path)
+                .and_then(|contents| toml::from_str(&contents).map_err(io::Error::other))
+                .map_err(|error| {
+                    io::Error::other(format!("{}: {error}", manifest_path.display()))
+                })?;
             let mut cli_checks = String::new();
             for id in &self.packages {
                 let name = format!("nanofaas-{id}");
@@ -187,10 +196,7 @@ impl Composition {
                     }
                 }
                 let mut dep = toml::Table::new();
-                dep.insert(
-                    "path".into(),
-                    Value::String(format!("../../platform/modules/{id}")),
-                );
+                dep.insert("path".into(), Value::String(format!("{modules_path}/{id}")));
                 dep.insert(
                     "version".into(),
                     Value::String(format!("={}", env!("CARGO_PKG_VERSION"))),
@@ -247,7 +253,14 @@ impl Composition {
                     .unwrap()
                     .insert(name, Value::Table(dep));
             }
-            crate::external::bind(selection, &dir, side, &mut manifest, &mut cli_checks)?;
+            crate::external::bind(
+                selection,
+                &dir,
+                side,
+                modules_path,
+                &mut manifest,
+                &mut cli_checks,
+            )?;
             fs::write(
                 dir.join("Cargo.toml"),
                 toml::to_string(&manifest).map_err(io::Error::other)?,
@@ -558,6 +571,126 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr)
             );
         }
+    }
+
+    #[test]
+    fn composed_workspace_uses_relocated_hosts() {
+        let repo = crate::modules::repository_root().unwrap();
+        let selection = Selection::official(vec!["async-queue".into()]);
+        let workspace = Composition::selected(&repo, &selection).unwrap();
+        assert_relocated_hosts(&workspace);
+
+        #[cfg(unix)]
+        {
+            // Resolve the repository through a temporary symbolic alias.
+            let alias = workspace.path().join("source-alias");
+            std::os::unix::fs::symlink(repo, &alias).unwrap();
+            let workspace = Composition::selected(&alias, &selection).unwrap();
+            assert_relocated_hosts(&workspace);
+        }
+    }
+
+    fn assert_relocated_hosts(workspace: &Composition) {
+        let metadata = Command::new("cargo")
+            .current_dir(workspace.path())
+            .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            metadata.status.success(),
+            "{}",
+            String::from_utf8_lossy(&metadata.stderr)
+        );
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        let packages = metadata["packages"].as_array().unwrap();
+        for (name, relative) in [
+            ("nanofaas-control-plane", "platform/control-plane/app"),
+            ("nanofaas-cli", "crates/cli"),
+            ("nanofaas-core-api", "platform/control-plane/core/core-api"),
+            (
+                "nanofaas-core-services",
+                "platform/control-plane/core/core-services",
+            ),
+            (
+                "nanofaas-execution-runtime",
+                "platform/control-plane/core/execution-runtime",
+            ),
+        ] {
+            let manifest = packages
+                .iter()
+                .find(|package| package["name"] == name)
+                .unwrap()["manifest_path"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                Path::new(manifest),
+                workspace.path().join(relative).join("Cargo.toml")
+            );
+        }
+        assert!(
+            packages
+                .iter()
+                .any(|package| package["name"] == "nanofaas-async-queue")
+        );
+        assert!(
+            !packages
+                .iter()
+                .any(|package| package["name"] == "nanofaas-sync-queue")
+        );
+        assert!(
+            !workspace
+                .path()
+                .join("platform/modules/sync-queue")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn composition_does_not_modify_source_manifest() {
+        let repo = crate::modules::repository_root().unwrap();
+        let server = "platform/control-plane/app/Cargo.toml";
+        let cli = "crates/cli/Cargo.toml";
+        let checkout = Composition::prepare(&repo, &["async-queue".into()]).unwrap();
+        let source = [
+            repo.join(server),
+            repo.join(cli),
+            repo.join("Cargo.toml"),
+            repo.join("Cargo.lock"),
+        ];
+        let before = source
+            .each_ref()
+            .map(|path| crate::hash_file(path).unwrap());
+        let selection = Selection::official(vec!["async-queue".into()]);
+        let workspace = Composition::selected(&repo, &selection).unwrap();
+        assert_ne!(
+            before[0],
+            crate::hash_file(&workspace.path().join(server)).unwrap()
+        );
+        assert_eq!(
+            before,
+            source
+                .each_ref()
+                .map(|path| crate::hash_file(path).unwrap())
+        );
+
+        // Fail while reading the CLI manifest, after rendering the server manifest.
+        // The temporary checkout has real host manifests that the failure could overwrite.
+        let invalid = checkout.path().join(cli);
+        fs::write(invalid, "malformed cargo manifest").unwrap();
+        let fixture_manifest = checkout.path().join(server);
+        fs::copy(&source[0], &fixture_manifest).unwrap();
+        let fixture_before = crate::hash_file(&fixture_manifest).unwrap();
+        let error = Composition::selected(checkout.path(), &selection)
+            .err()
+            .unwrap();
+        assert!(error.contains("crates/cli/Cargo.toml"), "{error}");
+        assert_eq!(fixture_before, crate::hash_file(&fixture_manifest).unwrap());
+        assert_eq!(
+            before,
+            source
+                .each_ref()
+                .map(|path| crate::hash_file(path).unwrap())
+        );
     }
 
     #[test]
