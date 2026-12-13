@@ -653,6 +653,7 @@ pub fn run_build(
         profile,
         output,
         repo,
+        None,
     )
 }
 
@@ -661,6 +662,7 @@ pub fn run_selected_build(
     profile: Profile,
     output: &Path,
     repo: &Path,
+    verified: Option<&SourceState>,
 ) -> Result<BuildOutcome, String> {
     let requested = &selection.ids;
     let official = selection.official_ids();
@@ -679,6 +681,9 @@ pub fn run_selected_build(
         "nanofaas-control-plane",
         selection.server_features(),
     )?;
+    if let Some(expected) = verified {
+        verify_source_unchanged(expected, &before)?;
+    }
     let mut artifacts = analyze_artifacts(&units, &official)?;
     artifacts
         .effective_modules
@@ -822,7 +827,7 @@ pub fn run_cli_build(
     repo: &Path,
 ) -> Result<PathBuf, String> {
     let selected = modules::validate(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
-    run_selected_cli(&Selection::official(selected), profile, output, repo)
+    run_selected_cli(&Selection::official(selected), profile, output, repo, None)
 }
 
 pub fn run_selected_cli(
@@ -830,6 +835,7 @@ pub fn run_selected_cli(
     profile: Profile,
     output: &Path,
     repo: &Path,
+    verified: Option<&SourceState>,
 ) -> Result<PathBuf, String> {
     let selected = &selection.ids;
     let features = modules::cli_features(&selection.official_ids())?;
@@ -841,6 +847,9 @@ pub fn run_selected_cli(
         "nanofaas-cli",
         features.join(","),
     )?;
+    if let Some(expected) = verified {
+        verify_source_unchanged(expected, &build.before)?;
+    }
     let units = &build.units;
     let cli = units
         .iter()

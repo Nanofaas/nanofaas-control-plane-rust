@@ -137,3 +137,13 @@ globale del repository. I suoi risultati distinguono violazioni, errori fatali
 e riferimenti non verificati. Il plugin esegue i controlli circoscritti alla
 ricetta. Il [censimento iniziale](../testing/module-migration-baseline.md)
 documenta il confronto con Java prima della migrazione.
+
+## Distribution verification
+
+`recipe assemble` and `build --verify` run the same checks against a single
+resolved selection. Each queue distribution must pass tests in both
+`pending_work` and `pending_work_root_review`. A successful Cargo exit with
+no executed cases is insufficient. `recipe cli` runs API and CLI tests and the
+CLI host suite. Neither operation accepts a dirty checkout or an occupied
+destination. Verification logs include the revision, selected sources, target,
+profile and digest of each product. Plain `build` remains a development path.

@@ -81,20 +81,30 @@ pub fn assemble(
     if before.dirty {
         return Err("source tree is dirty; a distribution build requires a clean tree".into());
     }
+    assemble_at(selection, profile, output, repo, &before)
+}
+
+pub fn assemble_at(
+    selection: &Selection,
+    profile: Profile,
+    output: &Path,
+    repo: &Path,
+    before: &SourceState,
+) -> Result<(PathBuf, PathBuf), String> {
     let stage = Stage::new(&repo.join("target")).map_err(|e| e.to_string())?;
-    let server = run_selected_build(selection, profile, &stage.0.join("control-plane"), repo)?;
-    let cli = run_selected_cli(selection, profile, &stage.0.join("cli"), repo)?;
-    let cli = serde_json::from_slice(&fs::read(cli).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    validate(
-        &server.manifest.to_json(),
-        &cli,
+    let server = run_selected_build(
         selection,
         profile,
-        &before,
+        &stage.0.join("control-plane"),
+        repo,
+        Some(before),
     )?;
+    let cli = run_selected_cli(selection, profile, &stage.0.join("cli"), repo, Some(before))?;
+    let cli = serde_json::from_slice(&fs::read(cli).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    validate(&server.manifest.to_json(), &cli, selection, profile, before)?;
     selection.check_sources()?;
-    verify_source_unchanged(&before, &read_source_state(repo)?)?;
+    verify_source_unchanged(before, &read_source_state(repo)?)?;
     publish_bundle(&stage.0, output)?;
     Ok((
         output.join("control-plane").join(MANIFEST),

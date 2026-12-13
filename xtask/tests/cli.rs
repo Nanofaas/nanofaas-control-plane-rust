@@ -441,3 +441,35 @@ fn convert_rejects_bad_projection_before_creating_output() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn verify_flag_is_unique_and_only_for_products() {
+    for command in ["assemble", "cli"] {
+        let missing = xtask(&["recipe", command, "--verify"]);
+        assert!(
+            stderr(&missing).contains("--recipe <file> is required"),
+            "{}",
+            stderr(&missing)
+        );
+        let duplicate = xtask(&["recipe", command, "--verify", "--verify"]);
+        assert!(stderr(&duplicate).contains("unexpected recipe argument --verify"));
+        let occupied = xtask(&[
+            "recipe",
+            command,
+            "--verify",
+            "--recipe",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/cli-core.yaml"),
+            "--output",
+            ".",
+        ]);
+        assert!(
+            stderr(&occupied).contains("new or empty"),
+            "{}",
+            stderr(&occupied)
+        );
+    }
+    for command in ["convert", "validate"] {
+        let invalid = xtask(&["recipe", command, "--verify"]);
+        assert!(stderr(&invalid).contains("unexpected recipe argument --verify"));
+    }
+}

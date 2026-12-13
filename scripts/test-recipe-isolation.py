@@ -10,12 +10,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def verify_failures(checkout, env):
     package = checkout / "platform/modules/async-queue"
+    def commit():
+        subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "selected fixture"], cwd=checkout, check=True)
+
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    (checkout / ".gitignore").write_text("target/\n__pycache__/\n")
+    (checkout / "selected.yaml").write_text(
+        "schemaVersion: 1\nkind: nanofaas-rust\nname: selected\n"
+        "controlPlane: {modules: [async-queue], profile: dev, cli: true}\n")
+    commit()
+
     def reject(expected):
-        result = subprocess.run(
-            ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--", "build",
-             "--verify", "--modules", "async-queue", "--profile", "dev", "--output", "target/rejected"],
-            env=env, cwd=checkout, text=True, capture_output=True)
-        assert result.returncode and expected in result.stderr, result.stderr[-2000:]
+        commit()
+        for args in (["build", "--verify", "--modules", "async-queue", "--profile", "dev"],
+                     ["recipe", "assemble", "--recipe", "selected.yaml"]):
+            result = subprocess.run(
+                ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
+                 *args, "--output", "target/rejected"],
+                env=env, cwd=checkout, text=True, capture_output=True)
+            assert result.returncode and expected in result.stderr, result.stderr[-2000:]
+            assert not (checkout / "target/rejected").exists()
 
     for relative, replacement, expected in (
         ("api/mod.rs", None, "async-queue: missing api/mod.rs"),
@@ -34,6 +50,7 @@ def verify_failures(checkout, env):
             reject(expected)
         finally:
             file.write_bytes(original)
+            commit()
     print("Selected module defects rejected before artifact creation", flush=True)
 
 
