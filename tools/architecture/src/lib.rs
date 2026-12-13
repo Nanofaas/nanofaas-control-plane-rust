@@ -510,21 +510,19 @@ fn existing_module_wiring(source: &str, target: &str) -> bool {
                 "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
             ))
             | (Some("bootstrap/state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
-            | (Some("bootstrap/state.rs" | "modules/forecasting/forecasting_service.rs"),
+            | (Some("bootstrap/state.rs" | "modules/forecasting/forecasting.rs"),
                Some("modules/forecasting_wasm/forecasting_wasm.rs"))
             | (Some("core/invocation/invocation.rs"), Some("modules/offload/offload_http.rs"))
             | (Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"), Some("modules/offload/offload_invocation.rs"))
             | (Some("core/http/api.rs"), Some("modules/offload/offload_profile_http.rs"))
-            | (Some("bootstrap/state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
+            | (Some("bootstrap/state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_epoch_forecast.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
             | (Some("bootstrap/server.rs"), Some("modules/offload/offload_runtime.rs"))
             | (Some("bootstrap/server.rs"), Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
             | (Some("bootstrap/startup_input.rs"), Some("modules/p2p_discovery/p2p_endpoint.rs" | "modules/p2p_discovery/p2p_settings.rs"))
             | (Some("bootstrap/state.rs"), Some("modules/p2p_discovery/p2p_messaging.rs"))
             // Inline integration fixtures exercise the backing stores.
             | (Some("modules/forecasting/forecast_oracle.rs"), Some("modules/offload/flow_units.rs"))
-            | (Some("modules/offload/offload_epoch_input.rs"), Some(
-                "modules/forecasting/forecasting.rs" | "modules/forecasting/forecast_oracle.rs"
-            ))
+            | (Some("modules/offload/offload_epoch_forecast.rs"), Some("modules/forecasting/forecasting.rs"))
             | (Some("modules/offload/offload_scheduled_service.rs"), Some("modules/p2p_discovery/p2p_membership_service.rs"))
     )
 }
@@ -571,10 +569,7 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
             ),
             Some("core/catalog/catalog.rs")
         ) | (
-            Some(
-                "modules/offload/offload_actuation.rs"
-                    | "modules/p2p_discovery/p2p_node_collector.rs"
-            ),
+            Some("modules/offload/epoch_host.rs" | "modules/p2p_discovery/p2p_node_collector.rs"),
             Some("core/catalog/catalog_coordinator.rs")
         ) | (
             Some(
@@ -586,9 +581,9 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
             Some("core/invocation/invocation.rs")
         ) | (
             Some(
-                "modules/concurrency_control/concurrency_governor.rs"
-                    | "modules/offload/offload_epoch_input.rs"
-                    | "modules/offload/offload_route_view.rs"
+                "modules/autoscaler/autoscaler.rs"
+                    | "modules/concurrency_control/concurrency_governor.rs"
+                    | "modules/offload/epoch_host.rs"
             ),
             Some("core/catalog/registry.rs")
         ) | (

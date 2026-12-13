@@ -24,11 +24,11 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::container_env::inspected_timeout_ms;
-use crate::container_names::{
+use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
-use crate::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
+use nanofaas_execution_runtime::container_env::inspected_timeout_ms;
+use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 
 const DOCKER_BASE_URL: &str = "http://localhost";
 const FUNCTION_PORT_KEY: &str = "8080/tcp";
@@ -90,7 +90,7 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'@');
 
 #[derive(Debug)]
-pub(crate) enum DockerEngineError {
+pub enum DockerEngineError {
     Transport(reqwest::Error),
     Status {
         status: u16,
@@ -114,7 +114,7 @@ pub(crate) enum DockerEngineError {
     InvalidSpec(String),
     InvalidEngineId(String),
     InvalidApiVersion(String),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     UnexpectedPing(String),
     PullFailed(String),
 }
@@ -156,7 +156,7 @@ impl fmt::Display for DockerEngineError {
             Self::InvalidApiVersion(version) => {
                 write!(formatter, "unsupported Docker API version {version}")
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::UnexpectedPing(body) => write!(formatter, "unexpected ping response {body}"),
             Self::PullFailed(message) => write!(formatter, "image pull failed: {message}"),
         }
@@ -178,29 +178,29 @@ impl std::error::Error for DockerEngineError {
 /// labels are not derived here: hashed/legacy prefix policy belongs to the
 /// lifecycle provider.
 #[derive(Debug, Clone)]
-pub(crate) struct RunContainerSpec {
+pub struct RunContainerSpec {
     /// Provider-verified saved prefix. The adapter does not derive identity
     /// policy; it only validates the caller-supplied complete name.
-    pub(crate) saved_prefix: String,
-    pub(crate) name: String,
-    pub(crate) image: String,
-    pub(crate) command: Vec<String>,
-    pub(crate) env: BTreeMap<String, String>,
-    pub(crate) labels: BTreeMap<String, String>,
-    pub(crate) resources: Option<ResourceSpec>,
-    pub(crate) bind_host: Option<String>,
-    pub(crate) host_port: Option<u16>,
-    pub(crate) network: Option<String>,
-    pub(crate) cpuset: Option<String>,
+    pub saved_prefix: String,
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
+    pub resources: Option<ResourceSpec>,
+    pub bind_host: Option<String>,
+    pub host_port: Option<u16>,
+    pub network: Option<String>,
+    pub cpuset: Option<String>,
     /// Java's strict memory mode requires a positive memory limit and pins the
     /// swap limit to the same value.
-    pub(crate) strict_memory: bool,
+    pub strict_memory: bool,
 }
 
 /// Explicit addressing mode for listing. Host mode must find a published port
 /// before producing a URL; named-network mode uses container DNS.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReplicaAddressing {
+pub enum ReplicaAddressing {
     Host { bind_host: Option<String> },
     Network { name: String },
 }
@@ -307,7 +307,7 @@ struct PortBinding {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DockerEngineClient {
+pub struct DockerEngineClient {
     client: reqwest::Client,
     api_prefix: String,
 }
@@ -315,13 +315,13 @@ pub(crate) struct DockerEngineClient {
 impl DockerEngineClient {
     /// Builds the Unix-socket transport and negotiates one API version from
     /// the daemon's `/version` response. Every later operation uses that prefix.
-    pub(crate) async fn connect(socket_path: impl AsRef<Path>) -> Result<Self, DockerEngineError> {
+    pub async fn connect(socket_path: impl AsRef<Path>) -> Result<Self, DockerEngineError> {
         Self::connect_with_timeouts(socket_path, CONNECT_TIMEOUT, READ_TIMEOUT).await
     }
 
     /// Test seam for the Java-derived timeouts. No public configuration is
     /// exposed in this increment.
-    pub(crate) async fn connect_with_timeouts(
+    pub async fn connect_with_timeouts(
         socket_path: impl AsRef<Path>,
         connect_timeout: Duration,
         read_timeout: Duration,
@@ -348,18 +348,15 @@ impl DockerEngineClient {
         format!("{}{suffix}", self.api_prefix)
     }
 
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) async fn image_inventory(
+    pub async fn image_inventory(
         &self,
         timeout: Duration,
         max_entries: usize,
     ) -> Result<
-        Vec<crate::deployment_result::NodeImage>,
-        crate::deployment_result::ImageInventoryError,
+        Vec<nanofaas_execution_runtime::deployment::NodeImage>,
+        nanofaas_execution_runtime::deployment::ImageInventoryError,
     > {
-        use crate::deployment_result::{
-            DOCKER_IMAGE_INVENTORY_BYTES, ImageInventoryError, NodeImage,
-        };
+        use nanofaas_execution_runtime::deployment::{ImageInventoryError, NodeImage};
 
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -379,7 +376,7 @@ impl DockerEngineClient {
                 reqwest::Method::GET,
                 &path,
                 None,
-                DOCKER_IMAGE_INVENTORY_BYTES,
+                super::docker_runtime::DOCKER_IMAGE_INVENTORY_BYTES,
             ),
         )
         .await
@@ -416,8 +413,8 @@ impl DockerEngineClient {
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) async fn ping(&self) -> Result<(), DockerEngineError> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn ping(&self) -> Result<(), DockerEngineError> {
         let (status, body) = self
             .send(reqwest::Method::GET, "/_ping", None, MAX_RESPONSE_BYTES)
             .await?;
@@ -433,7 +430,7 @@ impl DockerEngineClient {
 
     /// Creates and starts one container. If start fails after acknowledged
     /// creation, the caller receives the ID needed for exact rollback.
-    pub(crate) async fn run_container(
+    pub async fn run_container(
         &self,
         spec: &RunContainerSpec,
     ) -> Result<ContainerHandle, DockerEngineError> {
@@ -442,7 +439,7 @@ impl DockerEngineClient {
         Ok(handle)
     }
 
-    pub(crate) async fn create_container(
+    pub async fn create_container(
         &self,
         spec: &RunContainerSpec,
     ) -> Result<ContainerHandle, DockerEngineError> {
@@ -481,10 +478,7 @@ impl DockerEngineClient {
         })
     }
 
-    pub(crate) async fn start_container(
-        &self,
-        handle: &ContainerHandle,
-    ) -> Result<(), DockerEngineError> {
+    pub async fn start_container(&self, handle: &ContainerHandle) -> Result<(), DockerEngineError> {
         let start_path = self.operation_path(&format!(
             "/containers/{}/start",
             utf8_percent_encode(&handle.id, PATH_SEGMENT)
@@ -512,7 +506,7 @@ impl DockerEngineClient {
     /// ownership label filters, so no second label store or re-verification is
     /// kept here. A labelled entry with no replica name suffix or Engine ID is
     /// an error rather than a silently dropped cleanup target.
-    pub(crate) async fn list_owned(
+    pub async fn list_owned(
         &self,
         function_label: &str,
         saved_prefix: &str,
@@ -583,7 +577,7 @@ impl DockerEngineClient {
 
     /// Reads the applied NanoFaaS timeout by immutable Engine ID. Never include
     /// the inspection body in an error because it may contain credentials.
-    pub(crate) async fn container_timeout_ms(
+    pub async fn container_timeout_ms(
         &self,
         engine_id: &str,
     ) -> Result<Option<i32>, DockerEngineError> {
@@ -606,7 +600,7 @@ impl DockerEngineClient {
 
     /// Force-removes a container by its immutable Engine ID. An already absent
     /// container is success.
-    pub(crate) async fn remove_container(&self, engine_id: &str) -> Result<(), DockerEngineError> {
+    pub async fn remove_container(&self, engine_id: &str) -> Result<(), DockerEngineError> {
         let path = self.operation_path(&format!(
             "/containers/{}?force=1",
             utf8_percent_encode(engine_id, PATH_SEGMENT)
@@ -623,7 +617,7 @@ impl DockerEngineClient {
     /// A bare lowercase `sha256:` digest is inspected exactly and never
     /// pulled. Every other reference, including `repository@sha256:...`, is
     /// pulled.
-    pub(crate) async fn ensure_image(&self, image: &str) -> Result<(), DockerEngineError> {
+    pub async fn ensure_image(&self, image: &str) -> Result<(), DockerEngineError> {
         if is_immutable(image) {
             self.inspect_immutable(image).await
         } else {
@@ -778,7 +772,7 @@ async fn read_bounded(
         if required > limit {
             return Err(DockerEngineError::ResponseTooLarge);
         }
-        crate::body_buffer::append_within_limit(&mut collected, &chunk, limit);
+        nanofaas_execution_runtime::body_buffer::append_within_limit(&mut collected, &chunk, limit);
     }
     Ok(collected)
 }
@@ -1009,7 +1003,7 @@ fn create_body(spec: &RunContainerSpec) -> Result<CreateContainerBody, DockerEng
 /// requirement; decimal parsing and the bounded exponent domain live in
 /// `cpu_quantity` and are shared without a provider dependency.
 fn millicores(cpu: &serde_json::Number) -> Result<i64, DockerEngineError> {
-    let milli = crate::cpu_quantity::millicores(cpu).map_err(|error| {
+    let milli = nanofaas_execution_runtime::cpu_quantity::millicores(cpu).map_err(|error| {
         DockerEngineError::InvalidSpec(format!("CPU {cpu} is invalid: {error:?}"))
     })?;
     if milli < 0 {

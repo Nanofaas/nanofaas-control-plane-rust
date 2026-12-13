@@ -127,8 +127,8 @@ async fn sojourn_governor_distinguishes_end_to_end_time_from_service_at_equal_ba
             govern_once(
                 state.with_registry(|registry| registry.control_snapshot()),
                 Default::default(),
-                capacity,
-                state.queue(),
+                capacity.as_ref(),
+                state.queue().as_ref(),
                 1,
                 24,
                 || now_ms,

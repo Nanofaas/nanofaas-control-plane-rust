@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::offload_actuation::ActivationOutcome;
+use super::ActivationOutcome;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

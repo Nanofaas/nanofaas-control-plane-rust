@@ -1,6 +1,19 @@
 //! A concurrency decision for the active function generation.
 
-use nanofaas_protocol::ConcurrencyControlMode;
+use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
+
+/// Compact per-cycle governor input. It deliberately carries only the
+/// generation, name, capacity values and optional control block; the governor
+/// never clones a function's environment, command or resource spec per tick.
+#[derive(Debug, Clone)]
+pub struct ControlSnapshot {
+    pub generation: u64,
+    pub name: String,
+    pub managed: bool,
+    pub concurrency: i32,
+    pub queue_size: i32,
+    pub control: Option<ConcurrencyControlConfig>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControllerDecision {

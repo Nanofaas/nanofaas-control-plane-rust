@@ -361,19 +361,8 @@ impl AutoscaleTarget {
     }
 }
 
-/// Compact per-cycle governor input. It deliberately carries only the
-/// generation, name, capacity values and optional control block; the governor
-/// never clones a function's environment, command or resource spec per tick.
 #[cfg(feature = "concurrency-control")]
-#[derive(Debug, Clone)]
-pub(crate) struct ControlSnapshot {
-    pub(crate) generation: u64,
-    pub(crate) name: String,
-    pub(crate) managed: bool,
-    pub(crate) concurrency: i32,
-    pub(crate) queue_size: i32,
-    pub(crate) control: Option<ConcurrencyControlConfig>,
-}
+use crate::concurrency_control::api::ControlSnapshot;
 
 /// The function settings carried into an invocation attempt.
 ///

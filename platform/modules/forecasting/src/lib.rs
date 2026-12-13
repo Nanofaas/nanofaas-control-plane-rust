@@ -9,3 +9,7 @@ pub mod forecast_model;
 pub mod forecast_observations;
 #[cfg(feature = "server")]
 pub mod forecast_oracle;
+
+#[cfg(feature = "server")]
+#[path = "forecasting.rs"]
+pub mod server;

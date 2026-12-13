@@ -1,36 +1,73 @@
-pub(super) const COMMAND: super::Entry = (
-    "p2p",
-    "p2p information [peer ID] | state get|set STATE | peers list|mode ID MODE | config get|patch JSON | overrides clear",
-    parse,
-);
-use super::{Request, segment};
-use crate::CliError;
-use reqwest::Method;
 use serde_json::{Value, json};
+
+pub const COMMAND: &str = "p2p";
+pub const USAGE: &str = "p2p information [peer ID] | state get|set STATE | peers list|mode ID MODE | config get|patch JSON | overrides clear";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Put,
+    Patch,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub method: Method,
+    pub path: String,
+    pub body: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError(pub String);
 
 const BASE: &str = "v1/admin/p2p/";
 
-pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
+pub fn parse(args: &[String]) -> Result<Request, ParseError> {
+    parse_request(args, false, encode_segment)
+        .map_err(|_| ParseError("Invalid p2p command arguments".into()))
+}
+
+/// The direct development CLI retains its detailed diagnostics.
+pub fn parse_direct(
+    args: &[String],
+    encode: impl Fn(&str) -> String,
+) -> Result<Request, ParseError> {
+    parse_request(args, true, encode)
+}
+
+fn parse_request(
+    args: &[String],
+    direct: bool,
+    encode: impl Fn(&str) -> String,
+) -> Result<Request, ParseError> {
     let usage = || {
-        CliError::Usage(
-            "Usage: nanofaas p2p <peers|state|information|config|overrides> [<args>]".into(),
-        )
+        ParseError("Usage: nanofaas p2p <peers|state|information|config|overrides> [<args>]".into())
     };
-    let bad = |message: &str| CliError::Usage(message.into());
+    let bad = |message: &str| ParseError(message.into());
+    let segment = |id: &str| {
+        if direct && (id.trim().is_empty() || matches!(id, "." | "..")) {
+            return Err(bad("Expected a non-empty resource ID"));
+        }
+        Ok(encode(id))
+    };
     let (method, path, body) = match args {
         [command, sub, rest @ ..] if command == "peers" && sub == "list" && rest.is_empty() => {
-            (Method::GET, format!("{BASE}peers"), None)
+            (Method::Get, format!("{BASE}peers"), None)
         }
         [command, sub, id, mode] if command == "peers" && sub == "mode" => {
             let mode = enum_value(mode, &["AUTO", "FORCE_ACTIVE", "EXCLUDED"], "peer mode")?;
+            if !direct && id.trim().is_empty() {
+                return Err(bad("Expected a non-empty resource ID"));
+            }
             (
-                Method::PUT,
+                Method::Put,
                 format!("{BASE}peers/{}", segment(id)?),
                 Some(json!({"mode": mode})),
             )
         }
         [command, sub, rest @ ..] if command == "state" && sub == "get" && rest.is_empty() => {
-            (Method::GET, format!("{BASE}state"), None)
+            (Method::Get, format!("{BASE}state"), None)
         }
         [command, sub, state] if command == "state" && sub == "set" => {
             let state = enum_value(
@@ -39,21 +76,21 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
                 "participation state",
             )?;
             (
-                Method::PUT,
+                Method::Put,
                 format!("{BASE}state"),
                 Some(json!({"state": state})),
             )
         }
         [command] if command == "information" || command == "info" => {
-            (Method::GET, format!("{BASE}information"), None)
+            (Method::Get, format!("{BASE}information"), None)
         }
         [command, sub, id] if (command == "information" || command == "info") && sub == "peer" => (
-            Method::GET,
+            Method::Get,
             format!("{BASE}peers/{}/information", segment(id)?),
             None,
         ),
         [command, sub, rest @ ..] if command == "config" && sub == "get" && rest.is_empty() => {
-            (Method::GET, format!("{BASE}config"), None)
+            (Method::Get, format!("{BASE}config"), None)
         }
         [command, sub, json_text] if command == "config" && sub == "patch" => {
             let value: Value = serde_json::from_str(json_text)
@@ -61,47 +98,33 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
             if !value.is_object() {
                 return Err(bad("Config patch must be a JSON object."));
             }
-            (Method::PATCH, format!("{BASE}config"), Some(value))
+            (Method::Patch, format!("{BASE}config"), Some(value))
         }
         [command, sub] if command == "overrides" && sub == "clear" => {
-            (Method::DELETE, format!("{BASE}overrides"), None)
+            (Method::Delete, format!("{BASE}overrides"), None)
         }
         [] => return Err(usage()),
         _ => return Err(bad("Invalid p2p command arguments")),
     };
-    let request = Request::new(method, path);
-    Ok(match body {
-        Some(value) => request.json(value),
-        None => request,
-    })
+    Ok(Request { method, path, body })
 }
 
-fn enum_value<'a>(value: &'a str, allowed: &[&str], label: &str) -> Result<&'a str, CliError> {
+fn enum_value<'a>(value: &'a str, allowed: &[&str], label: &str) -> Result<&'a str, ParseError> {
     if allowed.contains(&value) {
         Ok(value)
     } else {
-        Err(CliError::Usage(format!("Invalid {label}: '{value}'")))
+        Err(ParseError(format!("Invalid {label}: '{value}'")))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn args(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).into()).collect()
+fn encode_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
     }
-
-    #[test]
-    fn parses_routes_and_json_bodies() {
-        let req = parse(&args(&["peers", "mode", "node/a", "FORCE_ACTIVE"])).unwrap();
-        assert_eq!(req.method, Method::PUT);
-        assert_eq!(req.path, "v1/admin/p2p/peers/node%2Fa");
-        assert_eq!(
-            serde_json::from_slice::<Value>(req.body.as_deref().unwrap()).unwrap(),
-            json!({"mode":"FORCE_ACTIVE"})
-        );
-        let req = parse(&args(&["config", "patch", "{\"maxNeighbors\":4}"])).unwrap();
-        assert_eq!(req.method, Method::PATCH);
-        assert!(parse(&args(&["config", "patch", "[]"])).is_err());
-    }
+    encoded
 }

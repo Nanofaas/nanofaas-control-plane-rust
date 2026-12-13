@@ -2701,21 +2701,27 @@ async fn replica_route_cancels_a_management_read_at_the_public_deadline() {
         DEPLOYMENT_PATH,
         Reply::HoldWithCounter(Arc::clone(&closed)),
     );
-    let before = fixture.requests().len();
+    // EndpointSlice watches reconnect independently of the replica-read budget.
+    // Count all operations against this Deployment, including unexpected retries.
+    let deployment_requests = || {
+        fixture
+            .requests()
+            .into_iter()
+            .filter(|r| r.path() == DEPLOYMENT_PATH)
+            .collect::<Vec<_>>()
+    };
+    let before = deployment_requests().len();
 
-    // Measure the total HTTP budget without spending wall time waiting for
-    // a simulated Kubernetes server.
-    tokio::time::pause();
+    // Network I/O and the public deadline must advance on the same clock.
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(
-        Duration::from_secs(150),
+        Duration::from_secs(10),
         app.clone().oneshot(status_request()),
     )
     .await
     .expect("the route must return before the test watchdog")
     .unwrap();
     let elapsed = started.elapsed();
-    tokio::time::resume();
 
     assert_eq!(response.status(), 500, "{response:?}");
     let body = axum::body::to_bytes(response.into_body(), 4096)
@@ -2725,7 +2731,7 @@ async fn replica_route_cancels_a_management_read_at_the_public_deadline() {
         serde_json::from_slice::<Value>(&body).unwrap()["error"],
         "INTERNAL_ERROR"
     );
-    let requests = fixture.requests();
+    let requests = deployment_requests();
     let attempts = &requests[before..];
     assert_eq!(attempts.len(), 1, "{attempts:?}");
     assert!(
@@ -2752,13 +2758,11 @@ async fn replica_route_cancels_a_management_read_at_the_public_deadline() {
         DEPLOYMENT_PATH,
         Reply::StatusWithHeaders(429, vec![("Retry-After".into(), "1".into())]),
     );
-    let before_retry = fixture.requests().len();
-    tokio::time::pause();
+    let before_retry = deployment_requests().len();
     let started = tokio::time::Instant::now();
     let fresh = app.oneshot(status_request()).await.unwrap();
     assert!((Duration::from_secs(1)..Duration::from_secs(5)).contains(&started.elapsed()));
-    tokio::time::resume();
-    assert_eq!(fixture.requests().len() - before_retry, 2);
+    assert_eq!(deployment_requests().len() - before_retry, 2);
     assert_eq!(fresh.status(), 200);
     let body = axum::body::to_bytes(fresh.into_body(), 4096).await.unwrap();
     assert_eq!(

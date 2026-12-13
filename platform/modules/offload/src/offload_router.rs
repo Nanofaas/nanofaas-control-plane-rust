@@ -82,7 +82,7 @@ impl Picker {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RouteError {
+pub enum RouteError {
     AssignmentLimit,
     ProvisionalAssignment,
     InvalidWeights,
@@ -96,7 +96,7 @@ pub(crate) enum RouteError {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Origin<'a> {
+pub enum Origin<'a> {
     Original,
     Neighbor {
         node: &'a str,
@@ -107,14 +107,14 @@ pub(crate) enum Origin<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Route<'a> {
+pub enum Route<'a> {
     Local,
     LocalThenCloud,
     Peer(&'a Assignment),
     Cloud,
 }
 
-pub(crate) struct PlanRouter {
+pub struct PlanRouter {
     plan: Arc<RoutingPlan>,
     picks: BTreeMap<String, Picker>,
     local_fallback: bool,
@@ -122,7 +122,7 @@ pub(crate) struct PlanRouter {
 }
 
 impl PlanRouter {
-    pub(crate) fn new(
+    pub fn new(
         plan: impl Into<Arc<RoutingPlan>>,
         local_fallback: bool,
         logical_expiry: Option<Instant>,
@@ -161,23 +161,23 @@ impl PlanRouter {
     }
 
     #[cfg(unix)]
-    pub(crate) fn plan(&self) -> &Arc<RoutingPlan> {
+    pub fn plan(&self) -> &Arc<RoutingPlan> {
         &self.plan
     }
 
-    pub(crate) fn logical_expired(&self) -> bool {
+    pub fn logical_expired(&self) -> bool {
         self.logical_expiry
             .is_some_and(|expiry| Instant::now() >= expiry)
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn local_fallback(&self) -> bool {
+    #[cfg(unix)]
+    pub fn local_fallback(&self) -> bool {
         self.local_fallback
     }
 
     /// The caller validates calibration and classifies ingress before selecting a route.
     /// The peer predicate must use active transport identities, not labels from JSON.
-    pub(crate) fn route(
+    pub fn route(
         &self,
         function: &str,
         generation: i64,

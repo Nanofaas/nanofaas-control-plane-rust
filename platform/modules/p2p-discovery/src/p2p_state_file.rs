@@ -5,33 +5,33 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use crate::{
-    atomic_file::{self, ReplaceError},
-    p2p_file_format::{FileState, P2pFile},
-};
+use nanofaas_core_services::atomic_file::{self, ReplaceError};
+
+use crate::p2p_file_format::{FileState, P2pFile};
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(crate) struct P2pStateFile {
+pub struct P2pStateFile {
     path: PathBuf,
 }
 
 impl P2pStateFile {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
     /// Missing and empty files use the default model. Report invalid files
     /// so the caller can log the failure and continue with defaults.
-    pub(crate) fn load(&self) -> io::Result<P2pFile> {
+    pub fn load(&self) -> io::Result<P2pFile> {
         self.read_bounded()?
             .as_deref()
             .map_or_else(|| Ok(P2pFile::default()), decode)
     }
 
-    pub(crate) fn save(&self, state: FileState) -> Result<(), ReplaceError> {
+    pub fn save(&self, state: FileState) -> Result<(), ReplaceError> {
         let bytes = self.read_bounded().map_err(ReplaceError::NotCommitted)?;
         let mut corrupt = None;
         let mut document = bytes.as_deref().map_or_else(P2pFile::default, |bytes| {
@@ -122,6 +122,18 @@ fn decode(bytes: &[u8]) -> io::Result<P2pFile> {
 
 fn too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "P2P state file exceeds 4 MiB")
+}
+
+/// Runs the bounded file update on the blocking pool. The writer owns save
+/// order and retries, whether publication failed before or after rename.
+pub async fn save_snapshot(store: Arc<P2pStateFile>, state: FileState) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        store.save(state).map_err(|error| match error {
+            ReplaceError::NotCommitted(error) | ReplaceError::CommitUncertain(error) => error,
+        })
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 #[cfg(test)]
@@ -225,7 +237,7 @@ mod tests {
 
     #[test]
     fn p2p_state_distinguishes_failure_before_and_after_rename() {
-        use crate::atomic_file::test_hooks::{self, FaultPoint};
+        use nanofaas_core_services::atomic_file::test_hooks::{self, FaultPoint};
         let dir = Directory::new();
         let store = P2pStateFile::new(dir.0.join("p2p.yaml"));
         let state = |name: &str| FileState {
@@ -238,7 +250,7 @@ mod tests {
         test_hooks::disarm();
         assert!(matches!(
             before,
-            Err(crate::atomic_file::ReplaceError::NotCommitted(_))
+            Err(nanofaas_core_services::atomic_file::ReplaceError::NotCommitted(_))
         ));
         assert_eq!(
             store.load().unwrap().state.node_id.as_deref(),
@@ -250,7 +262,7 @@ mod tests {
         test_hooks::disarm();
         assert!(matches!(
             after,
-            Err(crate::atomic_file::ReplaceError::CommitUncertain(_))
+            Err(nanofaas_core_services::atomic_file::ReplaceError::CommitUncertain(_))
         ));
         assert_eq!(store.load().unwrap().state.node_id.as_deref(), Some("next"));
     }
@@ -270,7 +282,7 @@ mod tests {
         );
         assert!(matches!(
             store.save(FileState::default()),
-            Err(crate::atomic_file::ReplaceError::NotCommitted(_))
+            Err(nanofaas_core_services::atomic_file::ReplaceError::NotCommitted(_))
         ));
         assert_eq!(fs::metadata(path).unwrap().len(), MAX_BYTES + 1);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);

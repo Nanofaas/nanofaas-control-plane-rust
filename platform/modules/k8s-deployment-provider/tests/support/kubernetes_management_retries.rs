@@ -309,13 +309,11 @@ async fn post_500_429_and_closed_connection_replay_identical_bytes() {
         fixture.push("POST", POST_PATH, Reply::Json(200, json!({"ok": true})));
         let client = management(base_config(fixture.addr));
 
-        tokio::time::pause();
         let text = client
             .client()
             .request_text(post_request(POST_PATH, &body))
             .await
             .expect("POST is replayed");
-        tokio::time::resume();
 
         assert_eq!(text, r#"{"ok":true}"#);
         let requests = fixture.requests();
@@ -344,13 +342,11 @@ async fn all_5xx_statuses_are_retried() {
         fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
         let client = management(base_config(fixture.addr));
 
-        tokio::time::pause();
         let text = client
             .client()
             .request_text(get_request(DEPLOYMENT_PATH))
             .await
             .expect("5xx is retried");
-        tokio::time::resume();
 
         assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
         assert_eq!(fixture.requests().len(), 2, "status {code}");
@@ -390,13 +386,14 @@ async fn management_disables_native_retry_and_exhausts_at_eleven_attempts() {
     config.default_retry = true;
     let client = management(config);
 
-    tokio::time::pause();
-    let error = client
-        .client()
-        .request_text(get_request(DEPLOYMENT_PATH))
-        .await
-        .expect_err("retries are exhausted");
-    tokio::time::resume();
+    // A real clock keeps loopback I/O and the client's deadlines in the same time domain.
+    let error = tokio::time::timeout(
+        Duration::from_secs(30),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("bounded retry exhaustion")
+    .expect_err("retries are exhausted");
 
     expect_api_error(&error, 503);
     let requests = fixture.requests();
@@ -409,10 +406,9 @@ async fn management_disables_native_retry_and_exhausts_at_eleven_attempts() {
         .collect();
     assert_eq!(gaps.len(), expected.len());
     for (gap, expected) in gaps.iter().zip(expected) {
-        // Paused tokio time has 1 ms timer granularity; allow that measurement
-        // overhead while rejecting any different backoff value.
+        // The pure policy test checks exact delays. The wire test includes OS scheduling.
         assert!(
-            *gap >= expected && *gap <= expected + Duration::from_millis(2),
+            *gap >= expected,
             "backoff gap {gap:?} vs expected {expected:?}"
         );
     }
@@ -630,23 +626,19 @@ async fn real_connection_failure_is_classified_as_transport_and_retried() {
     drop(listener);
 
     let client = management(base_config(addr));
-    tokio::time::pause();
     let started = tokio::time::Instant::now();
-    let error = client
-        .client()
-        .request_text(get_request(DEPLOYMENT_PATH))
-        .await
-        .expect_err("connection refused exhausts retries");
+    let error = tokio::time::timeout(
+        Duration::from_secs(25),
+        client.client().request_text(get_request(DEPLOYMENT_PATH)),
+    )
+    .await
+    .expect("bounded retry exhaustion")
+    .expect_err("connection refused exhausts retries");
     let elapsed = started.elapsed();
-    tokio::time::resume();
 
     assert!(matches!(error, kube::Error::Service(_)), "{error:?}");
-    // Initial attempt plus 10 retries: 100+200+400+800+1600+3200*5 ms, with
-    // at most 1 ms of paused-timer granularity per sleep.
-    assert!(
-        elapsed >= Duration::from_millis(19_100) && elapsed <= Duration::from_millis(19_120),
-        "{elapsed:?}"
-    );
+    // The failed transport attempts add to the 19.1 s retry schedule.
+    assert!(elapsed >= Duration::from_millis(19_100), "{elapsed:?}");
 }
 
 #[tokio::test]
@@ -742,13 +734,11 @@ async fn duplicate_retry_after_headers_use_the_first_value() {
     fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, deployment_json()));
     let client = management(base_config(fixture.addr));
 
-    tokio::time::pause();
     let text = client
         .client()
         .request_text(get_request(DEPLOYMENT_PATH))
         .await
         .expect("429 retry succeeds");
-    tokio::time::resume();
 
     assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
     let requests = fixture.requests();
@@ -924,13 +914,11 @@ async fn management_retry_shares_token_refresh_generation() {
     let client = management_with_observer(token_file_config(fixture.addr, &token_file), &published);
     token_file.write("token2");
 
-    tokio::time::pause();
     let text = client
         .client()
         .request_text(get_request(DEPLOYMENT_PATH))
         .await
         .expect("refresh then management retry");
-    tokio::time::resume();
 
     assert!(text.contains("\"kind\":\"Deployment\""), "{text}");
     assert_eq!(client.generation(), 2);
@@ -951,12 +939,10 @@ async fn resource_manager_operation_uses_management_facade() {
     let client = management(base_config(fixture.addr));
     let manager = KubernetesResourceManager::new(client.client(), NAMESPACE);
 
-    tokio::time::pause();
     let status = manager
         .replica_status(FUNCTION)
         .await
         .expect("manager operation retries");
-    tokio::time::resume();
 
     assert_eq!(
         status,
@@ -1251,7 +1237,6 @@ async fn management_header_timeouts_exhaust_at_eleven_attempts() {
         Duration::from_millis(400),
     );
 
-    tokio::time::pause();
     let error = tokio::time::timeout(
         Duration::from_secs(30),
         client.client().request_text(get_request(DEPLOYMENT_PATH)),
@@ -1259,7 +1244,6 @@ async fn management_header_timeouts_exhaust_at_eleven_attempts() {
     .await
     .expect("bounded retry exhaustion")
     .expect_err("header timeouts exhaust the bounded policy");
-    tokio::time::resume();
 
     expect_header_timeout(&error);
     assert_eq!(fixture.requests().len(), 11);
@@ -1358,7 +1342,6 @@ async fn management_action_fail_safe_is_terminal_across_401_replay() {
     );
     token_file.write("token2");
 
-    tokio::time::pause();
     let error = tokio::time::timeout(
         Duration::from_secs(20),
         client.client().request_text(get_request(DEPLOYMENT_PATH)),
@@ -1366,7 +1349,6 @@ async fn management_action_fail_safe_is_terminal_across_401_replay() {
     .await
     .expect("fail-safe is bounded")
     .expect_err("action fail-safe is terminal");
-    tokio::time::resume();
 
     expect_action_fail_safe(&error);
     assert_eq!(client.generation(), 2, "refresh occurred inside the action");

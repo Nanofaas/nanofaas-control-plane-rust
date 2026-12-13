@@ -6,12 +6,42 @@ publish = false
 
 [features]
 default = []
-server = ["dep:nanofaas-core-api","dep:url"]
-cli = []
+server = [
+    "dep:aws-lc-rs",
+    "dep:axum",
+    "dep:http-body-util",
+    "dep:futures-util",
+    "dep:rand",
+    "dep:jiff",
+    "dep:nanofaas-core-api",
+    "dep:nanofaas-protocol",
+    "dep:serde",
+    "dep:serde_json",
+    "serde_json/raw_value",
+    "dep:tokio",
+    "dep:url",
+]
+cli = ["dep:ring", "dep:serde_json"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["non-fips"], optional = true }
+jiff = { version = "=0.2.46", default-features = false, features = ["serde", "std"], optional = true }
+ring = { version = "0.17", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
 nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
+tokio = { version = "1", features = ["time", "rt", "sync", "macros"], optional = true }
 url = { version = "2", optional = true }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+# The host defines this only when compiling its process-integration fixtures.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(offload_one_shot)"] }

@@ -1,4 +1,4 @@
-//! Private Kubernetes provider composition for tests and the optional feature.
+//! Kubernetes lifecycle, replica admission and EndpointSlice observations.
 //!
 //! One explicit namespace, one compact EndpointSlice observer and one
 //! service-to-pool index. This module reuses the accepted resource manager,
@@ -6,21 +6,26 @@
 //! it does not add a public provider, bootstrap choice, second function
 //! registry or lifecycle authority.
 
-use crate::deployment_result::{ImageValidationError, ProvisionResult, ReplicaStatus};
-#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[cfg(not(test))]
 use crate::kubernetes_bootstrap::ProviderEnvironment;
 use crate::kubernetes_client::SharedTokenClient;
-#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[cfg(not(test))]
 use crate::kubernetes_client::SourceFacadeError;
 use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
 use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::{KubernetesResourceBuilder, resource_name};
-use crate::managed_replica_pool::{
+use kube::runtime::watcher;
+#[cfg(not(test))]
+use nanofaas_core_api::java_text::java_is_blank;
+use nanofaas_execution_runtime::deployment::{
+    ImageInventoryError, ImageInventorySnapshot, ImageValidationError, ProvisionResult,
+    ReplicaStatus,
+};
+use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
-use kube::runtime::watcher;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,7 +34,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) const BACKEND_ID: &str = "k8s";
 
 /// Java ReplicaStatusSnapshot's 5 s freshness window plus 15 s stale allowance.
-#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 const MAX_READY_FALLBACK_AGE: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn service_for_spec(spec: &FunctionSpec) -> String {
@@ -37,7 +41,10 @@ fn service_for_spec(spec: &FunctionSpec) -> String {
 }
 
 #[derive(Debug)]
-pub(crate) enum ProviderError {
+pub struct ProviderError(pub(crate) ProviderFailure);
+
+#[derive(Debug)]
+pub(crate) enum ProviderFailure {
     Watch(watcher::Error),
     Resource(ResourceOperationError),
     Deprovision(PartialDeprovision),
@@ -46,39 +53,43 @@ pub(crate) enum ProviderError {
 /// Provider construction failure from documented environment inputs. Source
 /// selection and unsupported credential modes fail here before any listener is
 /// bound; there is no silent fallback to another credential.
-#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[cfg(not(test))]
 #[derive(Debug)]
-pub(crate) enum ProviderBootstrapError {
+pub struct ProviderBootstrapError(BootstrapFailure);
+
+#[cfg(not(test))]
+#[derive(Debug)]
+enum BootstrapFailure {
     Environment(crate::kubernetes_bootstrap::ProviderEnvironmentError),
     Client(SourceFacadeError),
 }
 
-#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[cfg(not(test))]
 impl std::fmt::Display for ProviderBootstrapError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Environment(error) => write!(formatter, "{error}"),
-            Self::Client(error) => write!(formatter, "{error}"),
+        match &self.0 {
+            BootstrapFailure::Environment(error) => write!(formatter, "{error}"),
+            BootstrapFailure::Client(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-#[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+#[cfg(not(test))]
 impl std::error::Error for ProviderBootstrapError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Environment(error) => Some(error),
-            Self::Client(error) => Some(error),
+        match &self.0 {
+            BootstrapFailure::Environment(error) => Some(error),
+            BootstrapFailure::Client(error) => Some(error),
         }
     }
 }
 
 impl std::fmt::Display for ProviderError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Watch(error) => write!(formatter, "endpoint slice watch: {error}"),
-            Self::Resource(error) => write!(formatter, "resource operation: {error:?}"),
-            Self::Deprovision(partial) => {
+        match &self.0 {
+            ProviderFailure::Watch(error) => write!(formatter, "endpoint slice watch: {error}"),
+            ProviderFailure::Resource(error) => write!(formatter, "resource operation: {error:?}"),
+            ProviderFailure::Deprovision(partial) => {
                 formatter.write_str("deprovision incomplete: ")?;
                 let mut first = true;
                 for failure in &partial.failures {
@@ -96,9 +107,9 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Watch(error) => Some(error),
-            Self::Resource(_) | Self::Deprovision(_) => None,
+        match &self.0 {
+            ProviderFailure::Watch(error) => Some(error),
+            ProviderFailure::Resource(_) | ProviderFailure::Deprovision(_) => None,
         }
     }
 }
@@ -106,37 +117,38 @@ impl std::error::Error for ProviderError {
 impl ProviderError {
     /// Resources known to remain after a partial remote write/cleanup. `None`
     /// means no remote write reached the resource manager or cleanup succeeded.
-    pub(crate) fn cleanup_resources(&self) -> Option<Vec<String>> {
-        match self {
-            Self::Deprovision(partial) => Some(partial.remaining_resources()),
-            Self::Resource(ResourceOperationError::ProvisionRollback {
-                cleanup_failures, ..
+    pub fn cleanup_resources(&self) -> Option<Vec<String>> {
+        match &self.0 {
+            ProviderFailure::Deprovision(partial) => Some(partial.remaining_resources()),
+            ProviderFailure::Resource(ResourceOperationError::ProvisionRollback {
+                cleanup_failures,
+                ..
             }) => Some(
                 cleanup_failures
                     .iter()
                     .map(|failure| failure.resource_id())
                     .collect(),
             ),
-            Self::Watch(_) | Self::Resource(_) => None,
+            ProviderFailure::Watch(_) | ProviderFailure::Resource(_) => None,
         }
     }
 }
 
 impl From<watcher::Error> for ProviderError {
     fn from(error: watcher::Error) -> Self {
-        Self::Watch(error)
+        Self(ProviderFailure::Watch(error))
     }
 }
 
 impl From<ResourceOperationError> for ProviderError {
     fn from(error: ResourceOperationError) -> Self {
-        Self::Resource(error)
+        Self(ProviderFailure::Resource(error))
     }
 }
 
 impl From<PartialDeprovision> for ProviderError {
     fn from(error: PartialDeprovision) -> Self {
-        Self::Deprovision(error)
+        Self(ProviderFailure::Deprovision(error))
     }
 }
 
@@ -158,9 +170,7 @@ struct FunctionPods {
 #[derive(Clone, Copy)]
 struct ReadinessProbe {
     revision: u64,
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     transition: Option<u64>,
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     checked_transition: Option<u64>,
     completed: tokio::time::Instant,
     succeeded: bool,
@@ -170,17 +180,13 @@ struct ReadinessProbe {
 #[derive(Clone, Copy)]
 struct ReplicaObservation {
     status: ReplicaStatus,
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     observed_at: tokio::time::Instant,
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
     had_endpoint: bool,
 }
 
-#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 #[derive(Debug)]
-pub(crate) struct InitialReadFailed;
+pub struct InitialReadFailed;
 
-#[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
 impl ReplicaObservation {
     fn deployment_ready(self) -> bool {
         self.status.desired_replicas > 0 && self.status.ready_replicas > 0
@@ -303,10 +309,10 @@ impl ProviderState {
     }
 }
 
-/// Concrete private provider. Lifecycle mutation methods are caller-serialized
+/// Concrete Kubernetes provider. Lifecycle mutation methods are caller-serialized
 /// by the catalog transaction; this type adds no second lifecycle mutex or
 /// pending-state registry. Admission and watch callbacks are concurrent-safe.
-pub(crate) struct KubernetesProvider {
+pub struct KubernetesProvider {
     client: SharedTokenClient,
     namespace: String,
     validation_namespace: String,
@@ -316,74 +322,38 @@ pub(crate) struct KubernetesProvider {
     state: Arc<ProviderState>,
 }
 
-#[cfg(any(test, feature = "p2p-membership-preview"))]
-impl crate::deployment_result::ImageInventorySource for KubernetesProvider {
-    fn inventory_backend(&self) -> &'static str {
-        self.backend_id()
-    }
-
-    async fn node_image_inventory(
+impl KubernetesProvider {
+    /// Observes images reported by the Kubernetes nodes for peer discovery.
+    pub async fn image_inventory(
         &self,
         timeout: std::time::Duration,
         limit: usize,
-    ) -> Result<
-        crate::deployment_result::ImageInventorySnapshot,
-        crate::deployment_result::ImageInventoryError,
-    > {
+    ) -> Result<ImageInventorySnapshot, ImageInventoryError> {
         self.resource_manager.image_inventory(timeout, limit).await
     }
-}
 
-impl crate::deployment_result::ReplicaObserver for KubernetesProvider {
-    type Target<'a> = &'a str;
-    type Snapshot = ReplicaStatus;
-
-    async fn observe_replicas(
-        &self,
-        target: Self::Target<'_>,
-    ) -> Result<Self::Snapshot, crate::deployment_result::LifecycleOperationFailed> {
-        use crate::deployment_result::LifecycleOperationFailed;
-
-        self.replica_status(target)
-            .await
-            .map_err(|_| LifecycleOperationFailed)
-    }
-}
-
-impl crate::deployment_result::ReplicaAdmission for KubernetesProvider {
-    type Lease = ManagedReplicaLease;
-
-    fn try_acquire_replica(
-        &self,
-        attempt: crate::deployment_result::ReplicaAttempt<'_>,
-    ) -> Option<Self::Lease> {
-        self.acquire(attempt.function)
-    }
-}
-
-impl KubernetesProvider {
     /// Builds the provider from the documented product environment inputs.
     /// The configured namespace/callback URL come from the validated startup
     /// configuration; kubeconfig, ServiceAccount, in-cluster endpoint and
     /// POD_NAMESPACE selection live in the provider-owned environment adapter.
-    #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
-    pub(crate) async fn from_environment(
+    #[cfg(not(test))]
+    pub async fn from_environment(
         configured_namespace: Option<&str>,
         image_pull_policy: Option<&str>,
     ) -> Result<Self, ProviderBootstrapError> {
-        let environment =
-            ProviderEnvironment::current().map_err(ProviderBootstrapError::Environment)?;
+        let environment = ProviderEnvironment::current()
+            .map_err(|error| ProviderBootstrapError(BootstrapFailure::Environment(error)))?;
         let client = SharedTokenClient::from_bootstrap(environment.bootstrap_sources())
             .await
-            .map_err(ProviderBootstrapError::Client)?;
+            .map_err(|error| ProviderBootstrapError(BootstrapFailure::Client(error)))?;
         let namespace = environment.provider_namespace(configured_namespace);
         let builder = KubernetesResourceBuilder::new(image_pull_policy);
         let kube_client = client.client();
         let validation_namespace = configured_namespace
-            .filter(|value| !crate::java_text::java_is_blank(value))
+            .filter(|value| !java_is_blank(value))
             .or_else(|| {
                 let namespace = kube_client.default_namespace();
-                (!crate::java_text::java_is_blank(namespace)).then_some(namespace)
+                (!java_is_blank(namespace)).then_some(namespace)
             })
             .unwrap_or("default")
             .to_string();
@@ -413,16 +383,18 @@ impl KubernetesProvider {
         }
     }
 
-    pub(crate) fn backend_id(&self) -> &'static str {
+    pub fn backend_id(&self) -> &'static str {
         BACKEND_ID
     }
 
     #[cfg(test)]
+    #[allow(dead_code, reason = "used by host lifecycle integration tests")]
     pub(crate) fn is_available(&self) -> bool {
         true
     }
 
     #[cfg(test)]
+    #[allow(dead_code, reason = "used by host lifecycle integration tests")]
     pub(crate) fn supports(spec: &FunctionSpec) -> bool {
         spec.execution_mode == Some(ExecutionMode::Deployment)
     }
@@ -430,13 +402,14 @@ impl KubernetesProvider {
     /// Samples admission and the count used by readiness before refresh completes.
     /// The caller and watch task must run on the same thread.
     #[cfg(test)]
+    #[allow(dead_code, reason = "used by host lifecycle integration tests")]
     pub(crate) fn sample_next_pool_update() -> tokio::sync::oneshot::Receiver<(bool, usize)> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         assert!(AFTER_POOL_UPDATE.replace(Some(sender)).is_none());
         receiver
     }
 
-    pub(crate) async fn validate_registration_image(
+    pub async fn validate_registration_image(
         &self,
         spec: &FunctionSpec,
     ) -> Result<(), ImageValidationError> {
@@ -445,10 +418,7 @@ impl KubernetesProvider {
             .await
     }
 
-    pub(crate) async fn provision(
-        &self,
-        spec: &FunctionSpec,
-    ) -> Result<ProvisionResult, ProviderError> {
+    pub async fn provision(&self, spec: &FunctionSpec) -> Result<ProvisionResult, ProviderError> {
         let _write = self.track_replica_write(&service_for_spec(spec));
         self.ensure_watching().await?;
         self.resource_manager.provision(&self.builder, spec).await?;
@@ -456,7 +426,7 @@ impl KubernetesProvider {
         Ok(self.provision_result(spec))
     }
 
-    pub(crate) async fn reconcile(
+    pub async fn reconcile(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -471,7 +441,7 @@ impl KubernetesProvider {
         Ok(self.provision_result(spec))
     }
 
-    pub(crate) async fn update_spec(&self, spec: &FunctionSpec) -> Result<(), ProviderError> {
+    pub async fn update_spec(&self, spec: &FunctionSpec) -> Result<(), ProviderError> {
         let service = service_for_spec(spec);
         let Some(write) = self.track_replica_write(&service) else {
             return Ok(());
@@ -486,7 +456,7 @@ impl KubernetesProvider {
         Ok(())
     }
 
-    pub(crate) fn validate_deprovision_target(
+    pub fn validate_deprovision_target(
         &self,
         spec: &FunctionSpec,
         deployment_objects: &BTreeMap<String, String>,
@@ -496,7 +466,7 @@ impl KubernetesProvider {
         Ok(())
     }
 
-    pub(crate) async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
+    pub async fn deprovision(&self, function_name: &str) -> Result<(), ProviderError> {
         let service = resource_name(function_name);
         let _write = self.track_replica_write(&service);
         // Resources first. A partial delete leaves the pool and its cleanup
@@ -509,7 +479,7 @@ impl KubernetesProvider {
         Ok(())
     }
 
-    pub(crate) async fn set_replicas(
+    pub async fn set_replicas(
         &self,
         function_name: &str,
         replicas: i32,
@@ -521,7 +491,7 @@ impl KubernetesProvider {
         Ok(())
     }
 
-    pub(crate) async fn replica_status(
+    pub async fn replica_status(
         &self,
         function_name: &str,
     ) -> Result<ReplicaStatus, ProviderError> {
@@ -597,9 +567,7 @@ impl KubernetesProvider {
         let observation = match result.as_ref() {
             Ok(status) => Some(ReplicaObservation {
                 status: *status,
-                #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
                 observed_at: completed,
-                #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
                 had_endpoint: _pods.backends.load(Ordering::Acquire) > 0,
             }),
             Err(_) => probe
@@ -608,9 +576,7 @@ impl KubernetesProvider {
         };
         *probe = Some(ReadinessProbe {
             revision,
-            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
             transition: _transition,
-            #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
             checked_transition: _transition
                 .filter(|_| result.is_ok() && _pods.replica_revision() == Some(revision))
                 .or_else(|| probe.and_then(|previous| previous.checked_transition)),
@@ -624,8 +590,7 @@ impl KubernetesProvider {
     /// Share a Deployment GET with concurrent callers for the same transition.
     /// The caller doing I/O owns the lock, so cancellation releases it and a
     /// waiter can take over. Only positive observations are reused across polls.
-    #[cfg(any(feature = "k8s-deployment-provider", feature = "autoscaler"))]
-    pub(crate) async fn wake_up_ready(
+    pub async fn wake_up_ready(
         &self,
         function: &str,
         transition: u64,
@@ -703,6 +668,7 @@ impl KubernetesProvider {
     /// Test-only read-only access to the same shared observer view. It does not
     /// create a second slice store.
     #[cfg(test)]
+    #[allow(dead_code, reason = "used by host lifecycle integration tests")]
     pub(crate) fn view_for_test(&self) -> Option<EndpointSliceView> {
         self.state
             .view
@@ -713,7 +679,7 @@ impl KubernetesProvider {
 
     /// Synchronous admission. The service map is locked only long enough to
     /// clone the pool handle; the pool performs no HTTP or outer-capacity wait.
-    pub(crate) fn acquire(&self, function_name: &str) -> Option<ManagedReplicaLease> {
+    pub fn acquire(&self, function_name: &str) -> Option<ManagedReplicaLease> {
         let pods = self
             .state
             .functions()
@@ -725,7 +691,7 @@ impl KubernetesProvider {
     /// Idempotent owned shutdown. Pools close before the observer join is
     /// awaited, so cancellation during the join still leaves every pool closed
     /// and every watch aborted by the observer's Drop.
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.state.closed.store(true, Ordering::Release);
         self.state
             .view
@@ -810,7 +776,7 @@ impl KubernetesProvider {
 
     /// Recovery metadata for a failed provision that may have written remote
     /// resources. Uses the same object-name derivation as successful results.
-    pub(crate) fn recovery_result(&self, spec: &FunctionSpec) -> ProvisionResult {
+    pub fn recovery_result(&self, spec: &FunctionSpec) -> ProvisionResult {
         self.provision_result(spec)
     }
 
@@ -862,7 +828,7 @@ impl Drop for KubernetesProvider {
     }
 }
 
-#[cfg(all(test, any(feature = "k8s-deployment-provider", feature = "autoscaler")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::kubernetes_http_fixture::{Fixture, Reply};

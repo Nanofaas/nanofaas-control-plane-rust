@@ -8,24 +8,24 @@ use crate::{
     p2p_settings::{P2pSettings, SettingsError, Sharing},
 };
 
-pub(crate) struct StartupInput<'a> {
-    pub(crate) node_id: Option<&'a str>,
-    pub(crate) seeds: &'a [String],
-    pub(crate) limits: NeighborSettings,
-    pub(crate) sharing: Sharing,
+pub struct StartupInput<'a> {
+    pub node_id: Option<&'a str>,
+    pub seeds: &'a [String],
+    pub limits: NeighborSettings,
+    pub sharing: Sharing,
 }
 
-pub(crate) struct ResolvedP2p {
-    pub(crate) node_id: String,
+pub struct ResolvedP2p {
+    pub node_id: String,
     #[cfg(test)]
     pub(crate) generated_id: bool,
-    pub(crate) seeds: Vec<String>,
-    pub(crate) settings: P2pSettings,
-    pub(crate) file_limits_error: Option<SettingsError>,
-    pub(crate) overrides_error: Option<SettingsError>,
+    pub seeds: Vec<String>,
+    pub settings: P2pSettings,
+    pub file_limits_error: Option<SettingsError>,
+    pub overrides_error: Option<SettingsError>,
 }
 
-pub(crate) fn resolve(
+pub fn resolve(
     input: StartupInput<'_>,
     file: &P2pFile,
     generate_id: impl FnOnce() -> String,

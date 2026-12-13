@@ -11,67 +11,47 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 use super::route_view::LegacyRouteClock;
 use super::{LogicalEpochs, RoutePublication, RouteView};
-use crate::AppState;
+use crate::offload_actuation::EpochHost;
 use crate::offload_actuation::{ActivationOutcome, ActuationError};
 use crate::offload_coordinator::EpochCoordinator;
-use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+use crate::offload_inbound::InboundPeer;
+use crate::offload_round_inbox::{EpochTopic, Receipt};
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_configuration_http.rs"]
 mod configuration_http;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
-#[path = "offload_clock_health.rs"]
-mod clock_health;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use clock_health::ClockHealth;
+use crate::offload_clock_health as clock_health;
+pub use clock_health::ClockHealth;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_initiation.rs"]
 mod initiation;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_scheduled_service.rs"]
 mod scheduled_service;
-#[cfg(all(feature = "forecasting", offload_profiles))]
+use crate::offload_initiation_codec as initiation_codec;
 use scheduled_service::Scheduled;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use scheduled_service::{ScheduleInbox, ScheduleTransport};
-#[cfg(all(feature = "forecasting", offload_profiles))]
-#[path = "offload_initiation_codec.rs"]
-mod initiation_codec;
+pub use scheduled_service::{ScheduleInbox, ScheduleTransport};
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_legacy_schedule.rs"]
 mod legacy_schedule;
-#[cfg(all(feature = "forecasting", offload_profiles))]
 use legacy_schedule::LegacySchedule;
-#[cfg(all(test, feature = "forecasting", offload_profiles))]
+#[cfg(all(test, offload_one_shot))]
 pub(crate) use legacy_schedule::tests::legacy_timing_test_service;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
-#[path = "offload_epoch_events.rs"]
-mod epoch_events;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-use epoch_events::{EventLog, Sample};
+use self::epoch_events::{EventLog, Sample};
+use crate::offload_epoch_events as epoch_events;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[path = "offload_prepare_service.rs"]
 mod prepare_service;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use prepare_service::PeerContact;
+pub use prepare_service::PeerContact;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 use crate::offload_epoch_input::InputError;
-#[cfg(all(feature = "forecasting", offload_profiles))]
 use crate::offload_settings::{OneShotSettings, SettingsError, Snapshot};
 
 type Outcome = Result<Arc<ActivationOutcome>, ActivationFailure>;
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 #[derive(Clone, Copy)]
 struct Administration {
     state: &'static str,
@@ -80,11 +60,10 @@ struct Administration {
 }
 
 #[derive(Clone)]
-pub(crate) enum ActivationFailure {
+pub enum ActivationFailure {
     NotStaged,
     Failed {
         error: Arc<ActuationError>,
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         at: jiff::Timestamp,
     },
 }
@@ -93,12 +72,11 @@ impl ActivationFailure {
     fn new(error: ActuationError) -> Self {
         Self::Failed {
             error: Arc::new(error),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             at: jiff::Timestamp::now(),
         }
     }
 
-    pub(crate) fn is_conflict(&self) -> bool {
+    pub fn is_conflict(&self) -> bool {
         matches!(self, Self::NotStaged)
     }
 }
@@ -120,7 +98,6 @@ struct ActivationTicket {
     outcome: watch::Receiver<Option<Outcome>>,
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 impl ActivationTicket {
     fn in_progress(&self) -> bool {
         *self.request.borrow() && self.outcome.borrow().is_none()
@@ -131,7 +108,6 @@ struct ActivationSlot {
     epoch: i64,
     request: watch::Receiver<bool>,
     outcome: watch::Sender<Option<Outcome>>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     preparation: Option<prepare_service::PreparedAuction>,
 }
 
@@ -143,7 +119,6 @@ struct Stage {
     reply: oneshot::Sender<Result<(), ActuationError>>,
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 struct Configure {
     expected: i64,
     settings: OneShotSettings,
@@ -151,13 +126,11 @@ struct Configure {
     reply: oneshot::Sender<Result<Arc<Snapshot>, ConfigureError>>,
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 enum ConfigureError {
     Conflict,
     Invalid(&'static str),
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 struct LegacyPrepare {
     epoch: i64,
     window: crate::offload_settings::LegacyUtcWindow,
@@ -169,15 +142,10 @@ struct LegacyPrepare {
 
 enum Command {
     Stage(Box<Stage>),
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     Configure(Box<Configure>),
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     Prepare(prepare_service::Prepare),
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     PrepareLegacy(LegacyPrepare),
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     Arm(scheduled_service::Start),
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     DrainAndRelease {
         permit: tokio::sync::OwnedSemaphorePermit,
         reply: oneshot::Sender<bool>,
@@ -188,58 +156,48 @@ enum Command {
     },
 }
 
-pub(crate) struct LogicalEpochService {
+pub struct LogicalEpochService {
     current: watch::Receiver<Option<ActivationTicket>>,
     routes: RouteView,
     publication: Weak<watch::Sender<RoutePublication>>,
     commands: mpsc::Sender<Command>,
     owner: Option<JoinHandle<Result<(), ActuationError>>>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     preparation: Arc<tokio::sync::Semaphore>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     administration: watch::Receiver<Administration>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
-    state: AppState,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
+    state: Arc<dyn EpochHost>,
     clock: Arc<ClockHealth>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     events: Arc<EventLog>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     initiation_inbox: Option<ScheduleInbox>,
 }
 
 impl LogicalEpochService {
-    pub(crate) fn start<S, F, P>(
+    pub fn start<S, F, P>(
         lifecycle: LogicalEpochs,
-        state: AppState,
+        state: impl EpochHost,
         inbound: mpsc::Receiver<InboundPeer>,
         send: S,
         peers_current: P,
-        #[cfg(all(feature = "forecasting", offload_profiles))] clock: ClockHealth,
-        #[cfg(all(feature = "forecasting", offload_profiles))] scheduled: Option<ScheduleTransport>,
+        clock: ClockHealth,
+        scheduled: Option<ScheduleTransport>,
     ) -> Self
     where
         S: Fn(EpochTopic, String, Arc<[u8]>) -> F + Send + Sync + 'static,
         F: Future<Output = Option<Vec<u8>>> + Send + 'static,
         P: Fn() -> bool + Send + Sync + 'static,
     {
+        let state: Arc<dyn EpochHost> = Arc::new(state);
         let routes = lifecycle.route_view();
         let publication = Arc::downgrade(&lifecycle.routes);
         let (commands, inbox) = mpsc::channel(1);
         let (published, current) = watch::channel(None);
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let (admin, administration) = watch::channel(Administration {
             state: "UNCONFIGURED",
             busy: false,
             automatic_armed: false,
         });
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let status_state = state.clone();
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let events = Arc::new(EventLog::new(10_000));
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let (scheduled, initiation_inbox) = scheduled.map(Scheduled::attach).unzip();
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let clock = Arc::new(clock);
         let owner = Owner {
             lifecycle,
@@ -248,21 +206,13 @@ impl LogicalEpochService {
             inbox,
             published,
             slot: None,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             administration: admin,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
-            node_id: Arc::from(status_state.config().forecasting.node_id.as_str()),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
+            node_id: Arc::from(status_state.node_id()),
             clock: Arc::clone(&clock),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             events: Arc::clone(&events),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             last_prepared_epoch: None,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             legacy_replay: None,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             legacy_schedule: LegacySchedule::default(),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             scheduled,
         };
         Self {
@@ -271,23 +221,17 @@ impl LogicalEpochService {
             publication,
             commands,
             owner: Some(tokio::spawn(owner.run(send, peers_current))),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             preparation: Arc::new(tokio::sync::Semaphore::new(1)),
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             administration,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             state: status_state,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             clock,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             events,
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             initiation_inbox,
         }
     }
 
-    #[cfg(all(test, feature = "forecasting", offload_profiles))]
-    pub(crate) async fn receive_initiation(&self, sender: String, bytes: Arc<[u8]>) -> Vec<u8> {
+    #[cfg(all(test, offload_one_shot))]
+    pub async fn receive_initiation(&self, sender: String, bytes: Arc<[u8]>) -> Vec<u8> {
         let Some(reply) = self
             .initiation_inbox
             .as_ref()
@@ -298,16 +242,15 @@ impl LogicalEpochService {
         reply.await.unwrap_or_else(|_| vec![0])
     }
 
-    #[cfg(offload_one_shot)]
-    pub(crate) fn initiation_inbox(&self) -> Option<ScheduleInbox> {
+    pub fn initiation_inbox(&self) -> Option<ScheduleInbox> {
         self.initiation_inbox.clone()
     }
 
-    pub(crate) fn route_view(&self) -> RouteView {
+    pub fn route_view(&self) -> RouteView {
         self.routes.clone()
     }
 
-    pub(crate) async fn stage(
+    pub async fn stage(
         &self,
         coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
@@ -329,20 +272,19 @@ impl LogicalEpochService {
     }
 
     /// One start signal and one value serve all callers of the current epoch.
-    pub(crate) async fn activate(&self, session: &str, epoch: i64) -> Outcome {
+    pub async fn activate(&self, session: &str, epoch: i64) -> Outcome {
         activate(&self.current, session, epoch, None).await
     }
 
     /// Join after cleanup. Keep the owner available to retry a failed drain.
     #[cfg(test)]
-    pub(crate) async fn shutdown(&mut self) -> Result<(), ActuationError> {
+    pub async fn shutdown(&mut self) -> Result<(), ActuationError> {
         self.stop(false).await
     }
 
     /// The server must join this owner before closing the catalog, including
     /// when a provider error prevents retiring the active epoch.
-    #[cfg(offload_one_shot)]
-    pub(crate) async fn shutdown_final(&mut self) -> Result<(), ActuationError> {
+    pub async fn shutdown_final(&mut self) -> Result<(), ActuationError> {
         self.stop(true).await
     }
 
@@ -416,28 +358,20 @@ async fn activate(
 
 struct Owner {
     lifecycle: LogicalEpochs,
-    state: AppState,
+    state: Arc<dyn EpochHost>,
     inbound: mpsc::Receiver<InboundPeer>,
     inbox: mpsc::Receiver<Command>,
     published: watch::Sender<Option<ActivationTicket>>,
     slot: Option<ActivationSlot>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     administration: watch::Sender<Administration>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     node_id: Arc<str>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     clock: Arc<ClockHealth>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     events: Arc<EventLog>,
     // Diagnostic watermark for negotiations that started, including failed
     // exchanges. The lifecycle keeps the separate fence for staged work.
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     last_prepared_epoch: Option<i64>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     legacy_replay: Option<prepare_service::PeerFence>,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     legacy_schedule: LegacySchedule,
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     scheduled: Option<Scheduled>,
 }
 
@@ -448,34 +382,22 @@ impl Owner {
         F: Future<Output = Option<Vec<u8>>>,
         P: Fn() -> bool,
     {
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let send_auction = |peer, bytes| send(EpochTopic::Auction, peer, bytes);
         let send_readiness = |peer, bytes| send(EpochTopic::Readiness, peer, bytes);
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let legacy_clock: LegacyRouteClock = {
             let clock = Arc::clone(&self.clock);
             Arc::new(move || clock.healthy_utc())
         };
         loop {
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let legacy_deadline = self.legacy_handoff(&legacy_clock).await;
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let legacy_due = async {
                 match legacy_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending::<()>().await,
                 }
             };
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let due = scheduled_service::next(&mut self.scheduled);
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let legacy_tick = self.legacy_schedule.tick();
-            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
-            let legacy_tick = std::future::pending::<()>();
-            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
-            let due = std::future::pending::<()>();
-            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
-            let legacy_due = std::future::pending::<()>();
             tokio::select! {
                 biased;
                 Some(epoch) = requested(&mut self.slot) => {
@@ -483,22 +405,16 @@ impl Owner {
                 }
                 command = self.inbox.recv() => match command {
                     Some(Command::Stage(stage)) => self.stage(*stage).await,
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::Configure(command)) => self.configure(*command),
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::Prepare(command)) => self.prepare(command, &send_auction, &peers_current).await,
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::PrepareLegacy(command)) => self.prepare_legacy(command, &send, &peers_current, &legacy_clock).await,
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::Arm(command)) => self.arm(command),
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     Some(Command::DrainAndRelease { permit, reply }) => {
                         let released = self.drain_and_release().await;
                         drop(permit);
                         let _ = reply.send(released);
                     }
                     Some(Command::Shutdown { reply, final_attempt }) => {
-                        #[cfg(all(feature = "forecasting", offload_profiles))]
                         self.disarm();
                         let result = self.drain().await;
                         let finished = final_attempt || result.is_ok();
@@ -506,13 +422,11 @@ impl Owner {
                         if finished { return Ok(()); }
                     }
                     None => {
-                        #[cfg(all(feature = "forecasting", offload_profiles))]
                         self.disarm();
                         return self.drain().await;
                     }
                 },
                 work = due => {
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     match work {
                         scheduled_service::Event::Work(initiation::Work::Prepare(claim)) => self.prepare_claim(claim, &send_auction, &peers_current).await,
                         scheduled_service::Event::Work(initiation::Work::Activate(epoch)) => self.complete_activation(epoch, &send_readiness, &peers_current).await,
@@ -522,28 +436,23 @@ impl Owner {
                             }
                         }
                     }
-                    #[cfg(not(all(feature = "forecasting", offload_profiles)))]
-                    let () = work;
                 }
                 () = legacy_due => {}
                 () = legacy_tick => {
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     self.run_legacy_tick(&send, &peers_current, &legacy_clock).await;
                 }
                 Some(incoming) = self.inbound.recv() => {
-                    #[cfg(all(feature = "forecasting", offload_profiles))]
                     if incoming.topic == EpochTopic::LegacyReadiness {
                         let utc = legacy_replay_clock(self.legacy_replay.as_ref(), &legacy_clock, peers_current());
-                        self.lifecycle.receive_legacy_readiness(&self.state, incoming, utc);
+                        self.lifecycle.receive_legacy_readiness(self.state.as_ref(), incoming, utc);
                         continue;
                     }
-                    receive_prior_epoch(&mut self.lifecycle, &self.state, incoming, peers_current());
+                    receive_prior_epoch(&mut self.lifecycle, self.state.as_ref(), incoming, peers_current());
                 }
             }
         }
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     async fn prepare_legacy<S, F>(
         &mut self,
         command: LegacyPrepare,
@@ -584,7 +493,6 @@ impl Owner {
         let _ = reply.send(result);
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     async fn prepare_legacy_work<S, F>(
         &mut self,
         work: prepare_service::LegacyPreparation,
@@ -621,7 +529,13 @@ impl Owner {
                 || peers_current() && fence.current() && clock().is_some_and(|now| now < start);
             let outcome = self
                 .lifecycle
-                .confirm_v1(&self.state, epoch, &mut self.inbound, &send_ready, current)
+                .confirm_v1(
+                    self.state.as_ref(),
+                    epoch,
+                    &mut self.inbound,
+                    &send_ready,
+                    current,
+                )
                 .await
                 .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
             if outcome.status == crate::offload_actuation::ActivationStatus::Prepared {
@@ -653,7 +567,6 @@ impl Owner {
         ready
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     async fn legacy_handoff(&mut self, clock: &LegacyRouteClock) -> Option<tokio::time::Instant> {
         use tokio::time::Instant;
 
@@ -668,7 +581,7 @@ impl Owner {
         }
         if self.lifecycle.activate_v1(clock) {
             self.legacy_replay = None;
-            if let Err(error) = self.lifecycle.retire_previous(&self.state).await {
+            if let Err(error) = self.lifecycle.retire_previous(self.state.as_ref()).await {
                 eprintln!("one-shot retirement remains pending after V1 publication: {error:?}");
             }
             return None;
@@ -698,9 +611,7 @@ impl Owner {
                     first
                 });
             }
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let started = tokio::time::Instant::now();
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             let result = {
                 let mut scheduled = self.scheduled.take();
                 let node_id = Arc::clone(&self.node_id);
@@ -714,10 +625,7 @@ impl Owner {
                 self.scheduled = scheduled;
                 result
             };
-            #[cfg(not(all(feature = "forecasting", offload_profiles)))]
-            let result = self.activate(epoch, send, peers_current).await;
             let slot = self.slot.as_ref().expect("requested staged epoch");
-            #[cfg(all(feature = "forecasting", offload_profiles))]
             {
                 let status = result
                     .as_ref()
@@ -737,13 +645,11 @@ impl Owner {
             slot.outcome
                 .send_replace(Some(result.map(Arc::new).map_err(ActivationFailure::new)));
         }
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         if let Some(scheduled) = &mut self.scheduled {
             scheduled.activated(epoch);
         }
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn disarm(&mut self) {
         if let Some(scheduled) = &mut self.scheduled {
             scheduled.disarm();
@@ -752,7 +658,6 @@ impl Owner {
         }
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn record_event(
         &self,
         epoch: i64,
@@ -775,14 +680,12 @@ impl Owner {
     async fn drain(&mut self) -> Result<(), ActuationError> {
         self.published.send_replace(None);
         self.slot = None;
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         {
             self.legacy_replay = None;
         }
-        self.lifecycle.drain(&self.state).await
+        self.lifecycle.drain(self.state.as_ref()).await
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     async fn drain_and_release(&mut self) -> bool {
         if !self.lifecycle.can_release() || self.drain().await.is_err() {
             return false;
@@ -791,7 +694,6 @@ impl Owner {
         true
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn configure(&mut self, command: Configure) {
         let Configure {
             expected,
@@ -812,7 +714,6 @@ impl Owner {
         let _ = reply.send(result);
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn replace_configuration(
         &self,
         expected: i64,
@@ -900,7 +801,7 @@ impl Owner {
         let result = self
             .lifecycle
             .stage(
-                &self.state,
+                self.state.as_ref(),
                 coordinator,
                 forecasts,
                 local_fallback,
@@ -919,7 +820,6 @@ impl Owner {
                 epoch,
                 request: request_rx,
                 outcome,
-                #[cfg(all(feature = "forecasting", offload_profiles))]
                 preparation: None,
             });
             let session = self
@@ -948,25 +848,22 @@ impl Owner {
         F: Future<Output = Option<Vec<u8>>>,
         P: Fn() -> bool,
     {
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let slot_peers = self
             .slot
             .as_ref()
             .and_then(|slot| slot.preparation.as_ref())
             .map(|preparation| preparation.peers.clone());
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         let peers_current = || {
             peers_current()
                 && slot_peers
                     .as_ref()
                     .is_none_or(prepare_service::PeerFence::current)
         };
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         if slot_peers.is_some() && !peers_current() {
             return Err(ActuationError::Phase);
         }
         if self.lifecycle.active.is_some() && self.lifecycle.previous.is_some() {
-            self.lifecycle.retire_previous(&self.state).await?;
+            self.lifecycle.retire_previous(self.state.as_ref()).await?;
         }
         let session = self
             .lifecycle
@@ -975,7 +872,7 @@ impl Owner {
             .ok_or(ActuationError::Phase)?;
         self.lifecycle
             .activate(
-                &self.state,
+                self.state.as_ref(),
                 &session,
                 epoch,
                 &mut self.inbound,
@@ -986,7 +883,6 @@ impl Owner {
     }
 }
 
-#[cfg(all(feature = "forecasting", offload_profiles))]
 fn legacy_replay_clock(
     replay: Option<&prepare_service::PeerFence>,
     clock: &LegacyRouteClock,
@@ -1001,7 +897,7 @@ fn legacy_replay_clock(
 
 fn receive_prior_epoch(
     lifecycle: &mut LogicalEpochs,
-    state: &AppState,
+    state: &dyn EpochHost,
     incoming: InboundPeer,
     peers_current: bool,
 ) {

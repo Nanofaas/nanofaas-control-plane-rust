@@ -10,7 +10,7 @@
 //! persists the returned result, schedules retries and issues a compensating
 //! `DEL` after an ambiguous error. Diagnostics are never part of `Display`, and
 //! no shell is involved: argv, environment and bounded stdin go directly to
-//! `crate::cli_command`.
+//! `nanofaas_execution_runtime::cli_command`.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -22,11 +22,11 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::cli_command::{CommandError, CommandSpec, run};
+use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
 
 /// A parsed CNI network list. Plugin-specific configuration is retained
 /// verbatim apart from the list-level `name`, `cniVersion` and `prevResult`.
-pub(crate) struct CniNetwork {
+pub struct CniNetwork {
     name: String,
     cni_version: String,
     plugins: Vec<Plugin>,
@@ -38,7 +38,7 @@ struct Plugin {
 }
 
 /// Caller-owned inputs for one attachment or release.
-pub(crate) struct CniTarget {
+pub struct CniTarget {
     plugin_dir: PathBuf,
     netns: Option<PathBuf>,
     container_id: String,
@@ -47,13 +47,13 @@ pub(crate) struct CniTarget {
 }
 
 #[derive(Debug)]
-pub(crate) enum CniError {
+pub enum CniError {
     InvalidNetwork(&'static str),
     ReadConfiguration(io::Error),
     NamespaceIo(io::Error),
     NamespaceBind(PluginFailure),
     NamespaceUnmount(PluginFailure),
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     NamespaceMountCheck(PluginFailure),
     InvalidTarget(&'static str),
     MissingNamespace,
@@ -71,21 +71,21 @@ pub(crate) enum CniError {
 }
 
 #[derive(Debug)]
-pub(crate) struct PluginFailure {
-    pub(crate) plugin: String,
-    pub(crate) command: Option<CommandError>,
-    pub(crate) exit_code: Option<i32>,
+pub struct PluginFailure {
+    pub plugin: String,
+    pub command: Option<CommandError>,
+    pub exit_code: Option<i32>,
 }
 
 impl CniNetwork {
     /// Parses a conflist. The caller bounds the input size and plugin count.
-    pub(crate) fn from_json(input: &[u8]) -> Result<Self, CniError> {
+    pub fn from_json(input: &[u8]) -> Result<Self, CniError> {
         Self::from_document(&parse_config(input)?, false)
     }
 
     /// Selects the configured network by its declared name. Sorted conflists
     /// take precedence over sorted single-plugin configurations.
-    pub(crate) fn from_directory(
+    pub fn from_directory(
         directory: &Path,
         name: &str,
         max_file_bytes: usize,
@@ -183,7 +183,7 @@ impl CniNetwork {
 
     /// Captures the plugin configuration required by a later DEL, independent
     /// of the operator's configuration directory.
-    pub(crate) fn effective_conflist(&self) -> Value {
+    pub fn effective_conflist(&self) -> Value {
         let plugins: Vec<_> = self
             .plugins
             .iter()
@@ -207,7 +207,7 @@ impl CniNetwork {
     /// On failure the error retains the last successful result when one exists,
     /// so the caller can persist it before issuing a compensating `DEL`. No
     /// rollback happens here.
-    pub(crate) async fn add(&self, target: &CniTarget) -> Result<Value, CniError> {
+    pub async fn add(&self, target: &CniTarget) -> Result<Value, CniError> {
         if target.netns.is_none() {
             return Err(CniError::MissingNamespace);
         }
@@ -243,11 +243,7 @@ impl CniNetwork {
     ///
     /// Every plugin is attempted. The call fails if any plugin fails, so the
     /// caller never infers a global release from a partial chain.
-    pub(crate) async fn del(
-        &self,
-        target: &CniTarget,
-        previous: Option<&Value>,
-    ) -> Result<(), CniError> {
+    pub async fn del(&self, target: &CniTarget, previous: Option<&Value>) -> Result<(), CniError> {
         let mut failures = Vec::new();
         for plugin in self.plugins.iter().rev() {
             let input = self.plugin_input(plugin, previous);
@@ -279,7 +275,7 @@ impl CniNetwork {
 }
 
 impl CniTarget {
-    pub(crate) fn new(
+    pub fn new(
         plugin_dir: PathBuf,
         netns: Option<PathBuf>,
         container_id: String,
@@ -318,7 +314,7 @@ impl CniTarget {
     /// Reserves a fresh path in the attempt's private directory, then binds a
     /// new Linux network namespace there. If binding fails or times out, the
     /// caller still owns the reserved path and must reconcile it before reuse.
-    pub(crate) async fn create_namespace(&self) -> Result<(), CniError> {
+    pub async fn create_namespace(&self) -> Result<(), CniError> {
         let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
         let mut option = OsString::from("--net=");
         option.push(&path);
@@ -343,8 +339,8 @@ impl CniTarget {
     }
 
     /// Checks the owned path without treating a reserved file as a namespace.
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-    pub(crate) async fn namespace_mounted(&self) -> Result<bool, CniError> {
+    #[cfg(target_os = "linux")]
+    pub async fn namespace_mounted(&self) -> Result<bool, CniError> {
         let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
         let metadata = tokio::task::spawn_blocking({
             let path = path.clone();
@@ -377,7 +373,7 @@ impl CniTarget {
     /// Releases an owned namespace after the task has stopped and CNI DEL
     /// succeeded. A failed bind can leave a plain file; an interrupted release
     /// can leave no file at all.
-    pub(crate) async fn remove_namespace(&self) -> Result<(), CniError> {
+    pub async fn remove_namespace(&self) -> Result<(), CniError> {
         let path = self.netns.clone().ok_or(CniError::MissingNamespace)?;
         match unlink_namespace(path.clone()).await {
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {}
@@ -407,7 +403,7 @@ async fn unlink_namespace(path: PathBuf) -> io::Result<()> {
 
 impl CniError {
     /// The last successful ADD result, when the chain reached one.
-    pub(crate) fn last_result(&self) -> Option<&Value> {
+    pub fn last_result(&self) -> Option<&Value> {
         match self {
             Self::AddFailed { last_result, .. } | Self::AddInvalidOutput { last_result, .. } => {
                 last_result.as_ref()
@@ -443,7 +439,7 @@ impl fmt::Display for CniError {
             Self::NamespaceUnmount(failure) => {
                 write!(formatter, "cannot unmount network namespace: {failure}")
             }
-            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             Self::NamespaceMountCheck(failure) => {
                 write!(
                     formatter,
@@ -481,7 +477,7 @@ impl std::error::Error for CniError {
             Self::AddFailed { failure, .. }
             | Self::NamespaceBind(failure)
             | Self::NamespaceUnmount(failure) => failure.command.as_ref(),
-            #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             Self::NamespaceMountCheck(failure) => failure.command.as_ref(),
             Self::DelFailed { failures } => {
                 failures.iter().find_map(|failure| failure.command.as_ref())
@@ -886,7 +882,7 @@ exit {exit}\n",
         assert!(!error.to_string().contains("diagnostic-bytes"));
     }
 
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn containerd_del_retries_the_saved_attempt_without_touching_a_foreign_receipt() {
         use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
@@ -1133,7 +1129,7 @@ exit {exit}\n",
     /// supplies an absolute plugin directory and a fresh private state
     /// directory; the production step derives the namespace path from the
     /// attempt token instead of the fixture path.
-    #[cfg(feature = "containerd-backend")]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires the isolated Linux CNI fixture (NANOFAAS_NATIVE_CNI and NANOFAAS_NATIVE_CNI_STATE)"]
     async fn native_cni_chain() {

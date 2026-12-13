@@ -1,12 +1,11 @@
 //! Plan exact-attempt recovery before the catalog opens admission.
 
 use super::{
-    AttemptIntent, AttemptPhase, ContainerdConfig, LifecycleError, PreparedDeployment,
-    ReadinessProbe, RecordError, RecoveredReplica, catalog_record, cleanup,
-    observe_idle_owned_attempt, observe_ready_member, prepare, ready_endpoint,
-    supports_ordinary_dispatch,
+    AttemptIntent, AttemptPhase, ContainerdConfig, LifecycleError, ReadinessProbe, RecordError,
+    RecoveredReplica, StartupRestore, catalog_record, cleanup, observe_idle_owned_attempt,
+    observe_ready_member, prepare, ready_endpoint, supports_ordinary_dispatch,
 };
-use crate::deployment_result::RecoveryAction;
+use nanofaas_execution_runtime::deployment::journal::RecoveryAction;
 use nanofaas_protocol::FunctionSpec;
 use std::collections::BTreeMap;
 
@@ -37,14 +36,6 @@ fn promote_catalog_attempts(
             .map_err(LifecycleError::Record)?;
     }
     Ok(changed)
-}
-
-/// Verified readiness plus the optional batch whose identities must be saved
-/// before launch. The catalog remains the owner of the saved count and phases.
-pub(crate) struct StartupRestore {
-    members: BTreeMap<u32, RecoveredReplica>,
-    replacement: Option<PreparedDeployment>,
-    changed: bool,
 }
 
 impl StartupRestore {

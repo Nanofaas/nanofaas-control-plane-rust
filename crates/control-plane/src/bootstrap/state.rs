@@ -8,7 +8,8 @@ use crate::concurrency_governor::ConcurrencyGovernor;
 use crate::config::{Config, ConfigError};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
-    ContainerdAdmission, ContainerdConfig, ContainerdDriver, from_settings as configure_containerd,
+    ContainerdAdmission, ContainerdConfig, ContainerdDriver, ContainerdSettings,
+    from_settings as build_containerd_config,
 };
 #[cfg(test)]
 use crate::delivery_body_cache::{DELIVERY_BODY_CACHE_CAPACITY, DeliveryViewKey, EncodedBody};
@@ -60,8 +61,34 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "../../../../platform/modules/autoscaler/src/worker.rs"]
+#[path = "../modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+pub(crate) fn configure_containerd(
+    settings: crate::config::ContainerdDeploymentConfig,
+) -> Result<ContainerdConfig, String> {
+    settings.validate().map_err(|error| error.to_string())?;
+    build_containerd_config(ContainerdSettings {
+        socket_path: settings.socket_path,
+        namespace: settings.namespace,
+        runtime_binary: settings.runtime_binary,
+        network_name: settings.network_name,
+        cni_plugin_directory: settings.cni_plugin_directory,
+        cni_config_directory: settings.cni_config_directory,
+        cni_cache_directory: settings.cni_cache_directory,
+        state_directory: settings.state_directory,
+        registry_hosts_directory: settings.registry_hosts_directory,
+        cni_plugin_timeout: settings.cni_plugin_timeout,
+        stop_timeout: settings.stop_timeout,
+        availability_timeout: settings.availability_timeout,
+        systemd_cgroup: settings.systemd_cgroup,
+        cgroups_path: settings.cgroups_path,
+        cpuset: settings.cpuset,
+        readiness_timeout: settings.readiness_timeout,
+        readiness_poll_interval: settings.readiness_poll_interval,
+    })
+}
 
 /// Startup failure. A catalog load/validation failure is reported before any
 /// listener is bound.
@@ -153,17 +180,11 @@ struct AppStateInner {
     forecast: Option<Arc<Forecasting>>,
     #[cfg(offload_profiles)]
     offload_profiles: Arc<crate::service_profiles::ServiceProfileStore>,
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     offload_inputs: Arc<crate::offload_settings::OneShotConfigurationStore>,
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     offload_input_freezes: std::sync::atomic::AtomicUsize,
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
@@ -213,7 +234,7 @@ impl AppState {
         let provider: Option<Arc<KubernetesProvider>> = None;
         #[cfg(all(feature = "container-deployment-provider", not(test)))]
         let container_provider = {
-            let lifecycle = crate::docker_lifecycle::DockerLifecycle::from_config(
+            let lifecycle = crate::docker_lifecycle::from_config(
                 &config.container_local,
                 std::env::var_os("DOCKER_HOST").as_deref(),
             )
@@ -565,7 +586,7 @@ impl AppState {
         }
         #[cfg(feature = "runtime-config")]
         let runtime_config = config.runtime_config_enabled.then(|| {
-            crate::runtime_config::RuntimeConfig::start(
+            crate::runtime_config::start(
                 Arc::clone(&invocation),
                 #[cfg(queue_runtime)]
                 Arc::clone(&queue),
@@ -596,26 +617,17 @@ impl AppState {
                 forecast,
                 #[cfg(offload_profiles)]
                 offload_profiles: Arc::default(),
-                #[cfg(any(
-                    offload_one_shot,
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(offload_one_shot)]
                 offload_inputs: Arc::default(),
-                #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+                #[cfg(all(test, offload_one_shot))]
                 offload_input_freezes: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(any(
-                    offload_one_shot,
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(offload_one_shot)]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
         })
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn attach_offload_ingress(
         &self,
         ingress: crate::offload_invocation::OffloadIngress,
@@ -626,28 +638,19 @@ impl AppState {
         );
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_ingress(&self) -> Option<&crate::offload_invocation::OffloadIngress> {
         self.inner.offload_invocation.get()
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_inputs(
         &self,
     ) -> &Arc<crate::offload_settings::OneShotConfigurationStore> {
         &self.inner.offload_inputs
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn offload_catalog_generations(&self) -> std::collections::BTreeMap<String, u64> {
         self.with_registry(|registry| registry.forecast_generations())
             .into_iter()
@@ -660,10 +663,7 @@ impl AppState {
         &self.inner.offload_profiles
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn configure_one_shot_inputs(
         &self,
         expected: i64,
@@ -697,10 +697,7 @@ impl AppState {
             .map_err(InputError::Settings)
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     pub(crate) fn freeze_one_shot_inputs(
         &self,
         snapshot: &crate::offload_settings::Snapshot,
@@ -710,7 +707,7 @@ impl AppState {
     ) -> Result<crate::offload_epoch_input::PreparedEpoch, crate::offload_epoch_input::InputError>
     {
         use crate::offload_epoch_input::{InputError, prepare};
-        #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+        #[cfg(all(test, offload_one_shot))]
         self.inner
             .offload_input_freezes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -722,20 +719,18 @@ impl AppState {
             .ok_or(InputError::ForecastSourceUnavailable)?;
         let window = forecast.window(&self.config().forecasting.node_id, peer, start, end);
         let registrations = self.offload_registrations(&snapshot.settings);
+        let window = crate::offload_epoch_forecast::ForecastAdapter(&window);
         prepare(snapshot, self.offload_profiles(), &window, &registrations)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     pub(crate) fn offload_input_freeze_count(&self) -> usize {
         self.inner
             .offload_input_freezes
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     fn offload_registrations<'a>(
         &self,
         settings: &'a crate::offload_settings::OneShotSettings,
@@ -1466,7 +1461,9 @@ impl AppState {
             if governor.is_none() {
                 let owner = Arc::downgrade(&self.inner);
                 let governor_task = ConcurrencyGovernor::start(
-                    Arc::clone(&self.inner.registry),
+                    Arc::new(crate::concurrency_governor::HostCatalog(Arc::clone(
+                        &self.inner.registry,
+                    ))),
                     Arc::clone(self.inner.invocation.capacity()),
                     Arc::clone(&self.inner.queue),
                     crate::config::controller_poll_duration(
@@ -1683,7 +1680,7 @@ impl AppState {
         operation(&mut registry)
     }
 
-    #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+    #[cfg(all(test, offload_one_shot))]
     pub(crate) fn hold_registry_for_offload_test(&self, hold: impl FnOnce()) {
         self.with_registry(|_| hold());
     }

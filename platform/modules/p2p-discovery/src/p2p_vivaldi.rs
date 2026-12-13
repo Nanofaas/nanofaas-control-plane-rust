@@ -5,7 +5,7 @@ const EPSILON: f64 = 1e-9;
 const TIMESTEP: f64 = 0.25;
 const ERROR_WEIGHT: f64 = 0.25;
 
-pub(crate) struct Vivaldi {
+pub struct Vivaldi {
     coord: [f64; 3],
     error: f64,
 }
@@ -28,7 +28,7 @@ impl Vivaldi {
         self.error
     }
 
-    pub(crate) fn restore(&mut self, values: Option<&[f64]>, error: Option<f64>) {
+    pub fn restore(&mut self, values: Option<&[f64]>, error: Option<f64>) {
         let error = error.unwrap_or(1.0);
         if !error.is_finite() {
             *self = Self::default();

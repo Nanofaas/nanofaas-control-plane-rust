@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::java_text::java_is_blank;
 use crate::offload_auction_codec::{
     Batch, CodecError, LogicalBatch, MAX_BATCH_MESSAGES, Phase, RoundPayload,
 };
@@ -14,6 +13,7 @@ use crate::offload_bids::{Bid, BidOptions, Offer};
 use crate::offload_readiness::Readiness;
 use crate::offload_round_inbox::{Receipt, RoundEpoch, RoundInbox};
 use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
+use nanofaas_core_api::java_text::java_is_blank;
 
 enum Outbound {
     Hello,
@@ -36,7 +36,7 @@ impl Outbound {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Progress {
+pub enum Progress {
     Waiting,
     Advanced,
     Completed,
@@ -47,30 +47,30 @@ pub(crate) enum Progress {
 
 /// Capture `started` at acceptance, before freezing inputs. The caller uses
 /// elapsed nanos from the same origin for incoming receipts and the solver.
-pub(crate) struct LogicalEpochStart {
-    pub(crate) origin: Instant,
-    pub(crate) started: Instant,
-    pub(crate) activation_delay: Duration,
-    pub(crate) auction_budget: Duration,
+pub struct LogicalEpochStart {
+    pub origin: Instant,
+    pub started: Instant,
+    pub activation_delay: Duration,
+    pub auction_budget: Duration,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct LogicalEpochTiming {
-    pub(crate) activation: Instant,
-    pub(crate) expiry: Instant,
-    pub(crate) origin: Instant,
+pub struct LogicalEpochTiming {
+    pub activation: Instant,
+    pub expiry: Instant,
+    pub origin: Instant,
 }
 
-pub(crate) fn epoch_tick(origin: Instant, instant: Instant) -> i64 {
+pub fn epoch_tick(origin: Instant, instant: Instant) -> i64 {
     i64::try_from(instant.saturating_duration_since(origin).as_nanos()).unwrap_or(i64::MAX)
 }
 
 impl LogicalEpochTiming {
-    pub(crate) fn tick(self, instant: Instant) -> i64 {
+    pub fn tick(self, instant: Instant) -> i64 {
         epoch_tick(self.origin, instant)
     }
 
-    pub(crate) fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
+    pub fn capture(epoch: &RoundEpoch, start: LogicalEpochStart) -> Option<(i64, Self)> {
         const DAY: Duration = Duration::from_secs(86_400);
         let session = epoch.session.as_deref()?;
         if java_is_blank(session)
@@ -111,7 +111,7 @@ impl LogicalEpochTiming {
     }
 }
 
-pub(crate) struct EpochCoordinator {
+pub struct EpochCoordinator {
     auction: AuctionState,
     inbox: RoundInbox,
     outbound: Outbound,
@@ -125,14 +125,14 @@ pub(crate) struct EpochCoordinator {
 }
 
 #[cfg(unix)]
-pub(crate) struct ClosedAuction {
+pub struct ClosedAuction {
     inbox: RoundInbox,
     activation: Instant,
 }
 
 #[cfg(unix)]
 impl ClosedAuction {
-    pub(crate) fn replay(&self, peer: &str, bytes: &[u8], peers_current: bool) -> Receipt {
+    pub fn replay(&self, peer: &str, bytes: &[u8], peers_current: bool) -> Receipt {
         if !peers_current || Instant::now() >= self.activation {
             return Receipt::Rejected;
         }
@@ -141,7 +141,7 @@ impl ClosedAuction {
 }
 
 impl EpochCoordinator {
-    pub(crate) fn open(
+    pub fn open(
         auction: AuctionState,
         mut epoch: RoundEpoch,
         capacity: usize,
@@ -168,7 +168,7 @@ impl EpochCoordinator {
         )
     }
 
-    pub(crate) fn open_timed(
+    pub fn open_timed(
         auction: AuctionState,
         epoch: RoundEpoch,
         capacity: usize,
@@ -199,12 +199,12 @@ impl EpochCoordinator {
         })
     }
 
-    pub(crate) fn position(&self) -> (i32, Phase) {
+    pub fn position(&self) -> (i32, Phase) {
         (self.auction.round(), self.outbound.payload("").phase())
     }
 
     /// The caller retains returned bytes across retries and correlates the acknowledgement.
-    pub(crate) fn request(&self, peer: &str) -> Result<Option<Vec<u8>>, CodecError> {
+    pub fn request(&self, peer: &str) -> Result<Option<Vec<u8>>, CodecError> {
         if self.done.is_some()
             || !self.auction.peers().contains_key(peer)
             || self.acknowledged.contains(peer)
@@ -226,7 +226,7 @@ impl EpochCoordinator {
         Ok(Some(bytes))
     }
 
-    pub(crate) fn acknowledge(&mut self, peer: &str, position: (i32, Phase), bytes: &[u8]) -> bool {
+    pub fn acknowledge(&mut self, peer: &str, position: (i32, Phase), bytes: &[u8]) -> bool {
         if self.done.is_some()
             || bytes != [1]
             || self.position() != position
@@ -238,36 +238,36 @@ impl EpochCoordinator {
         true
     }
 
-    pub(crate) fn receive(&mut self, peer: &str, bytes: &[u8], now: i64, current: bool) -> Receipt {
+    pub fn receive(&mut self, peer: &str, bytes: &[u8], now: i64, current: bool) -> Receipt {
         self.inbox.receive(peer, bytes, now, current)
     }
 
-    pub(crate) fn auction(&self) -> &AuctionState {
+    pub fn auction(&self) -> &AuctionState {
         &self.auction
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn before_auction_deadline(&self, now: i64) -> bool {
+    #[cfg(unix)]
+    pub fn before_auction_deadline(&self, now: i64) -> bool {
         now < self.auction_deadline_nanos()
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn auction_deadline_nanos(&self) -> i64 {
+    #[cfg(unix)]
+    pub fn auction_deadline_nanos(&self) -> i64 {
         self.inbox.epoch().deadline
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn queue_capacity(&self) -> usize {
+    #[cfg(unix)]
+    pub fn queue_capacity(&self) -> usize {
         self.inbox.capacity()
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn abort(&mut self, reason: Progress) -> Progress {
+    #[cfg(unix)]
+    pub fn abort(&mut self, reason: Progress) -> Progress {
         self.done.unwrap_or_else(|| self.finish(reason))
     }
 
     #[cfg(unix)]
-    pub(crate) fn into_closed_auction(self) -> Option<(AuctionState, ClosedAuction)> {
+    pub fn into_closed_auction(self) -> Option<(AuctionState, ClosedAuction)> {
         let activation = self.logical_timing?.activation;
         self.into_closed_auction_at(activation)
     }
@@ -276,7 +276,7 @@ impl EpochCoordinator {
     /// the monotonic projection of its UTC `starts_at`; V2 delegates from the
     /// logical timing above.
     #[cfg(unix)]
-    pub(crate) fn into_closed_auction_at(
+    pub fn into_closed_auction_at(
         self,
         activation: Instant,
     ) -> Option<(AuctionState, ClosedAuction)> {
@@ -293,28 +293,25 @@ impl EpochCoordinator {
     }
 
     #[cfg(unix)]
-    pub(crate) fn logical_identity(&self) -> Option<(&str, i64)> {
+    pub fn logical_identity(&self) -> Option<(&str, i64)> {
         let epoch = self.inbox.epoch();
         Some((epoch.session.as_deref()?, epoch.epoch))
     }
 
     #[cfg(unix)]
-    pub(crate) fn sessionless_identity(&self) -> Option<i64> {
+    pub fn sessionless_identity(&self) -> Option<i64> {
         let epoch = self.inbox.epoch();
         epoch.session.is_none().then_some(epoch.epoch)
     }
 
-    pub(crate) fn logical_timing(&self) -> Option<&LogicalEpochTiming> {
+    pub fn logical_timing(&self) -> Option<&LogicalEpochTiming> {
         self.logical_timing.as_ref()
     }
 
     /// Move the provisional grants while retaining closed-round receipts.
     /// The caller supplies the legacy readiness window. Logical receipts
     /// expire at the original local deadline.
-    pub(crate) fn take_readiness(
-        &mut self,
-        legacy_receive_until: Option<i64>,
-    ) -> Option<Readiness> {
+    pub fn take_readiness(&mut self, legacy_receive_until: Option<i64>) -> Option<Readiness> {
         if self.done != Some(Progress::Completed) || self.readiness_taken {
             return None;
         }
@@ -331,7 +328,7 @@ impl EpochCoordinator {
         Some(Readiness::new(local, epoch, peers, assignments))
     }
 
-    pub(crate) fn advance<C: Fn() -> i64>(
+    pub fn advance<C: Fn() -> i64>(
         &mut self,
         window_and_peers_current: bool,
         solver: &LocalReplicaSolver<C>,
@@ -340,7 +337,7 @@ impl EpochCoordinator {
         self.advance_with_limits(window_and_peers_current, solver, |_, _| *limits)
     }
 
-    pub(crate) fn advance_with_limits<C: Fn() -> i64>(
+    pub fn advance_with_limits<C: Fn() -> i64>(
         &mut self,
         window_and_peers_current: bool,
         solver: &LocalReplicaSolver<C>,

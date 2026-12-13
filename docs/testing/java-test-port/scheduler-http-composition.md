@@ -110,7 +110,16 @@ nel profilo core. La composizione con entrambe le code ha superato
 e i due test di indipendenza della strategia. La matrice sopra descrive le
 differenze fra verifiche di componenti e prove sul contratto HTTP.
 
-La categoria di log è diversa. Rust continua a emettere
-`it.unimib.datai.nanofaas.execution.QueueObservation`, mentre Java usa
-`it.unimib.datai.nanofaas.scheduler.QueueObservation`. I raccoglitori
-devono selezionare la categoria della versione osservata.
+## Osservazione della coda
+
+Le nuove build usano la categoria `it.unimib.datai.nanofaas.scheduler.QueueObservation`
+con osservazione disattivata per impostazione predefinita. In Rust impostare
+`NANOFAAS_QUEUE_OBSERVATION=true` oppure `--nanofaas.queue-observation=true`.
+Il flag prevale sulla variabile di ambiente. Gli eventi sono emessi a INFO anche
+con livello generale WARN. Il tempo QUEUED è campionato dopo la prenotazione,
+prima del rilascio del lock. I tempi del ticket e le decisioni di scheduling
+rimangono invariati. Accoppiare gli eventi per processo, esecuzione e tentativo
+e usare i tempi monotoni anche se DISPATCH appare per primo nel log.
+
+Le serie storiche `it.unimib.datai.nanofaas.execution.QueueObservation` includono
+un intervallo diverso. Per confrontare le nuove build ripetere la calibrazione.

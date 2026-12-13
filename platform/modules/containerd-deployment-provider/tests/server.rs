@@ -9,3 +9,15 @@ fn missing_is_legacy_but_corrupt_is_rejected() {
     objects.insert(CONTAINERD_ATTEMPT_RECORD_KEY.into(), "{".into());
     assert_eq!(read(&objects, 100), Err(RecordError::InvalidJson));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn server_crate_owns_startup_and_admission() {
+    use nanofaas_containerd_deployment_provider::containerd_lifecycle::{
+        ContainerdAdmission, supports_ordinary_dispatch,
+    };
+    let admission = ContainerdAdmission::default();
+    assert!(admission.acquire("missing", "execution", 1).is_none());
+    let spec = serde_json::from_str(r#"{"name":"echo","image":"fixture"}"#).unwrap();
+    assert!(supports_ordinary_dispatch(&spec));
+}

@@ -1,38 +1,30 @@
 //! Recipe-selected commands create a single request. Transport stays in client.
 use crate::{CliError, Command};
 use reqwest::Method;
-#[cfg(any(
-    feature = "forecasting",
-    feature = "offload",
-    feature = "p2p-discovery"
-))]
+#[cfg(any(feature = "forecasting", feature = "offload"))]
 use serde_json::Value;
 
-#[cfg(feature = "forecasting")]
-#[path = "../../../platform/modules/forecasting/cli/command.rs"]
+#[cfg(all(feature = "forecasting", composed_modules))]
+use nanofaas_forecasting::cli as forecast;
+#[cfg(all(feature = "forecasting", not(composed_modules)))]
+#[path = "../../../platform/modules/forecasting/cli/mod.rs"]
 mod forecast;
-#[cfg(feature = "offload")]
-#[path = "../../../platform/modules/offload/cli/command.rs"]
+
+#[cfg(all(feature = "offload", composed_modules))]
+pub(crate) use nanofaas_offload::cli as offload;
+#[cfg(all(feature = "offload", not(composed_modules)))]
+#[path = "../../../platform/modules/offload/cli/mod.rs"]
 pub(crate) mod offload;
+
 #[cfg(all(feature = "p2p-discovery", composed_modules))]
-#[path = "../../../platform/modules/p2p-discovery/cli/host_command.rs"]
-mod p2p_composed;
+use nanofaas_p2p_discovery::cli as p2p;
 #[cfg(all(feature = "p2p-discovery", not(composed_modules)))]
-#[path = "../../../platform/modules/p2p-discovery/cli/command.rs"]
-mod p2p_direct;
+#[path = "../../../platform/modules/p2p-discovery/cli/mod.rs"]
+#[allow(dead_code)]
+mod p2p;
 
 #[cfg(feature = "build-metadata")]
-#[cfg(composed_modules)]
-use nanofaas_build_metadata::cli as build_metadata_cli;
-#[cfg(feature = "build-metadata")]
-#[path = "../../../platform/modules/build-metadata/cli/command.rs"]
-mod build_metadata;
-#[cfg(all(feature = "build-metadata", not(composed_modules)))]
-#[path = "../../../platform/modules/build-metadata/cli/mod.rs"]
-mod build_metadata_cli;
-
-type Reply = Result<serde_json::Value, crate::ClientError>;
-type Finish = fn(Reply) -> Result<(serde_json::Value, i32), CliError>;
+use crate::build_metadata;
 
 #[derive(Debug)]
 pub(crate) struct Request {
@@ -40,7 +32,8 @@ pub(crate) struct Request {
     pub path: String,
     pub headers: Vec<(&'static str, String)>,
     pub body: Option<Vec<u8>>,
-    finish: Finish,
+    #[cfg(feature = "offload")]
+    response: offload::ResponsePolicy,
 }
 
 #[cfg(any(
@@ -56,42 +49,10 @@ impl Request {
             path: path.into(),
             headers: Vec::new(),
             body: None,
-            finish: |reply| {
-                reply
-                    .map(|body| (body, 0))
-                    .map_err(crate::ClientError::into_cli)
-            },
+            #[cfg(feature = "offload")]
+            response: offload::ResponsePolicy::Default,
         }
     }
-
-    #[cfg(any(feature = "forecasting", feature = "offload"))]
-    fn header(mut self, name: &'static str, value: String) -> Self {
-        self.headers.push((name, value));
-        self
-    }
-
-    #[cfg(any(
-        feature = "forecasting",
-        feature = "offload",
-        feature = "p2p-discovery"
-    ))]
-    fn bytes(mut self, body: Vec<u8>) -> Self {
-        self.body = Some(body);
-        self
-    }
-
-    #[cfg(feature = "p2p-discovery")]
-    fn json(self, value: Value) -> Self {
-        self.bytes(value.to_string().into_bytes())
-    }
-}
-
-#[cfg(any(feature = "p2p-discovery", feature = "offload"))]
-fn segment(id: &str) -> Result<String, CliError> {
-    if id.trim().is_empty() || matches!(id, "." | "..") {
-        return Err(CliError::Usage("Expected a non-empty resource ID".into()));
-    }
-    Ok(crate::input::encode_path_segment(id))
 }
 
 #[cfg(any(feature = "forecasting", feature = "offload"))]
@@ -111,20 +72,83 @@ fn document(path: &str) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
+#[cfg(feature = "build-metadata")]
+fn build_metadata_request(args: &[String]) -> Result<Request, CliError> {
+    build_metadata::validate_arguments(args).map_err(|error| CliError::Usage(error.into()))?;
+    Ok(Request::new(Method::GET, build_metadata::REQUEST_PATH))
+}
+
+#[cfg(feature = "forecasting")]
+fn forecast_request(args: &[String]) -> Result<Request, CliError> {
+    let forecast::Request { path, replace } = forecast::request(args).map_err(CliError::Usage)?;
+    match replace {
+        Some(forecast::Replacement { file, header }) => {
+            let mut request = Request::new(Method::PUT, path);
+            request.headers.push(header);
+            request.body = Some(document(file)?);
+            Ok(request)
+        }
+        None => Ok(Request::new(Method::GET, path)),
+    }
+}
+
+#[cfg(feature = "p2p-discovery")]
+fn p2p_request(args: &[String]) -> Result<Request, CliError> {
+    #[cfg(composed_modules)]
+    let parsed = p2p::parse(args);
+    #[cfg(not(composed_modules))]
+    let parsed = p2p::parse_direct(args, crate::input::encode_path_segment);
+    let p2p::Request { method, path, body } =
+        parsed.map_err(|p2p::ParseError(message)| CliError::Usage(message))?;
+    let method = match method {
+        p2p::Method::Get => Method::GET,
+        p2p::Method::Put => Method::PUT,
+        p2p::Method::Patch => Method::PATCH,
+        p2p::Method::Delete => Method::DELETE,
+    };
+    let mut request = Request::new(method, path);
+    request.body = body.map(|body| body.to_string().into_bytes());
+    Ok(request)
+}
+
+#[cfg(feature = "offload")]
+fn offload_request(args: &[String]) -> Result<Request, CliError> {
+    let offload::Request {
+        method,
+        path,
+        upload,
+        response,
+    } = offload::parse(args, crate::input::encode_path_segment).map_err(CliError::Usage)?;
+    let method = match method {
+        offload::Method::Get => Method::GET,
+        offload::Method::Put => Method::PUT,
+        offload::Method::Post => Method::POST,
+    };
+    let mut request = Request::new(method, path);
+    request.response = response;
+    if let Some(upload) = upload {
+        let body = document(upload.file)?;
+        request.headers = upload.headers(&body);
+        request.body = Some(body);
+    }
+    Ok(request)
+}
+
 type Parser = fn(&[String]) -> Result<Request, CliError>;
 type Entry = (&'static str, &'static str, Parser);
 pub(super) const COMMANDS: &[Entry] = &[
     #[cfg(feature = "build-metadata")]
-    build_metadata::COMMAND,
+    (
+        build_metadata::COMMAND,
+        build_metadata::USAGE,
+        build_metadata_request,
+    ),
     #[cfg(feature = "forecasting")]
-    forecast::COMMAND,
+    (forecast::COMMAND, forecast::USAGE, forecast_request),
     #[cfg(feature = "p2p-discovery")]
-    #[cfg(composed_modules)]
-    p2p_composed::COMMAND,
-    #[cfg(all(feature = "p2p-discovery", not(composed_modules)))]
-    p2p_direct::COMMAND,
+    (p2p::COMMAND, p2p::USAGE, p2p_request),
     #[cfg(feature = "offload")]
-    offload::COMMAND,
+    (offload::COMMAND, offload::USAGE, offload_request),
 ];
 
 pub(super) fn parse(name: &str, args: &[String]) -> Result<Command, CliError> {
@@ -139,8 +163,20 @@ pub(super) fn parse(name: &str, args: &[String]) -> Result<Command, CliError> {
 }
 
 pub(super) async fn run(client: crate::ControlPlaneClient, req: Request) -> Result<i32, CliError> {
-    let finish = req.finish;
-    let (result, exit) = finish(client.admin(req).await)?;
+    #[cfg(feature = "offload")]
+    let policy = req.response;
+    let reply = client.admin(req).await;
+    #[cfg(feature = "offload")]
+    if let Err(crate::ClientError::Http { status, .. }) = &reply
+        && let Some(message) = policy.error_message(*status)
+    {
+        return Err(CliError::Runtime(message.into()));
+    }
+    let result = reply.map_err(crate::ClientError::into_cli)?;
+    #[cfg(feature = "offload")]
+    let exit = policy.exit_code(&result);
+    #[cfg(not(feature = "offload"))]
+    let exit = 0;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).map_err(|e| CliError::Runtime(e.to_string()))?

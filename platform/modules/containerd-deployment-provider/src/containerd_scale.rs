@@ -6,7 +6,7 @@ use super::{
     classify_startup, load_scale_attempts, prepare_growth, prove_one_shot_membership,
     supports_ordinary_dispatch,
 };
-use crate::deployment_result::{JournaledScale, JournaledScaleFailure};
+use nanofaas_execution_runtime::deployment::journal::{JournaledScale, JournaledScaleFailure};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

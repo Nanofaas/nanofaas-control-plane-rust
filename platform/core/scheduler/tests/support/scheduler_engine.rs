@@ -2320,3 +2320,41 @@ fn fixture_hooks_do_not_keep_the_engine_alive() {
         "a test hook must not keep the engine alive"
     );
 }
+
+#[test]
+fn admission_contention_is_not_queue_residence() {
+    // Hold the producer between reading the eligibility time and acquiring
+    // the gate. Advance the test clock while admission is still outstanding.
+    let harness = Harness::new(StrategyKind::SharedQueue, 8);
+    let generation = harness.register("contended", 1);
+    let before = harness.clock.now();
+    let ticket = harness.ticket("delayed", &generation, 1, before, None);
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let producer = Arc::clone(&barrier);
+    let reads = AtomicUsize::new(0);
+    let now = harness.clock.now_fn();
+    let engine = SchedulerEngine::new(
+        8,
+        StrategyKind::SharedQueue,
+        Arc::clone(&harness.capacity),
+        Box::new(Arc::clone(&harness.dispatch)),
+        Arc::new(move || {
+            let time = now();
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                producer.wait();
+                producer.wait();
+            }
+            time
+        }),
+    );
+    let entry = PendingEntry::new(ticket, harness.payload(1));
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| engine.enqueue_observed(entry, 1).ok().unwrap());
+        barrier.wait();
+        harness.clock.advance(Duration::from_secs(2));
+        barrier.wait();
+        let (ticket, accepted_at) = handle.join().unwrap();
+        assert_eq!(ticket.enqueued_at, before);
+        assert_eq!(accepted_at, harness.clock.now());
+    });
+}

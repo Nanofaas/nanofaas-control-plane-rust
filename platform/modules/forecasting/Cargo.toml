@@ -6,8 +6,21 @@ publish = false
 
 [features]
 default = []
-server = []
+server = ["dep:axum", "dep:http-body-util", "dep:jiff", "dep:serde", "dep:serde_json"]
+runtime-config = ["server"]
+forecasting-wasm = ["server"]
+test-support = ["server"]
 cli = []
 
 [dependencies]
 nanofaas-core-api = { path = "../../core/core-api" }
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+jiff = { version = "=0.2.46", default-features = false, features = ["std"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+tower = { version = "0.5", features = ["util"] }

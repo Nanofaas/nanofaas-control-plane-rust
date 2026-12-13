@@ -10,14 +10,14 @@ use tokio::{
 
 use crate::{
     p2p_membership_service::{ParticipationHandle, ParticipationState},
-    p2p_node_cache::LocalNodeInformation,
+    p2p_node_cache::{LocalInformationSource, LocalNodeInformation},
     p2p_remote_information::NeighborSettingsSource,
     p2p_settings::{ConfigView, P2pSettings, SettingsError},
 };
 
 /// A rejected patch or an unavailable projection owner. Validation failures
 /// are the only ones that must leave every projection untouched.
-pub(crate) enum PatchFailure {
+pub enum PatchFailure {
     Invalid(SettingsError),
     Unavailable,
 }
@@ -39,18 +39,18 @@ enum AdminRequest {
 }
 
 #[derive(Clone)]
-pub(crate) struct AdminSettingsHandle {
+pub struct AdminSettingsHandle {
     requests: mpsc::Sender<AdminRequest>,
 }
 
 impl AdminSettingsHandle {
-    pub(crate) async fn view(&self) -> Option<ConfigView> {
+    pub async fn view(&self) -> Option<ConfigView> {
         let (reply, result) = oneshot::channel();
         self.requests.send(AdminRequest::View(reply)).await.ok()?;
         result.await.ok()
     }
 
-    pub(crate) async fn patch(
+    pub async fn patch(
         &self,
         values: Map<String, serde_json::Value>,
     ) -> Option<Result<ConfigView, PatchFailure>> {
@@ -64,7 +64,7 @@ impl AdminSettingsHandle {
 
     /// Queued with PATCH in the same owner mailbox, so the reset observes the
     /// same order as configuration updates.
-    pub(crate) async fn clear(&self) -> Option<Result<ConfigView, PatchFailure>> {
+    pub async fn clear(&self) -> Option<Result<ConfigView, PatchFailure>> {
         let (reply, result) = oneshot::channel();
         self.requests
             .send(AdminRequest::Clear { reply })
@@ -75,13 +75,13 @@ impl AdminSettingsHandle {
 
     /// Read the lifecycle state from the membership owner through the same
     /// mailbox that orders configuration and participation changes.
-    pub(crate) async fn state(&self) -> Option<ParticipationState> {
+    pub async fn state(&self) -> Option<ParticipationState> {
         let (reply, result) = oneshot::channel();
         self.requests.send(AdminRequest::State(reply)).await.ok()?;
         result.await.ok().flatten()
     }
 
-    pub(crate) async fn set_state(&self, state: ParticipationState) -> Option<ParticipationState> {
+    pub async fn set_state(&self, state: ParticipationState) -> Option<ParticipationState> {
         let (reply, result) = oneshot::channel();
         self.requests
             .send(AdminRequest::SetState { state, reply })
@@ -93,16 +93,16 @@ impl AdminSettingsHandle {
 
 /// The runtime owns this handle so the worker and local-information lifecycle
 /// are closed even when a router clone outlives the membership runtime.
-pub(crate) struct AdminSettingsRuntime {
+pub struct AdminSettingsRuntime {
     handle: AdminSettingsHandle,
     stop: watch::Sender<bool>,
     task: JoinHandle<io::Result<()>>,
 }
 
 impl AdminSettingsRuntime {
-    pub(crate) fn start(
+    pub fn start<S: LocalInformationSource>(
         settings: P2pSettings,
-        information: LocalNodeInformation,
+        information: LocalNodeInformation<S>,
         neighbors: NeighborSettingsSource,
         participation: ParticipationHandle,
         persist: bool,
@@ -127,19 +127,19 @@ impl AdminSettingsRuntime {
         }
     }
 
-    pub(crate) fn handle(&self) -> AdminSettingsHandle {
+    pub fn handle(&self) -> AdminSettingsHandle {
         self.handle.clone()
     }
 
-    pub(crate) async fn close(self) -> io::Result<()> {
+    pub async fn close(self) -> io::Result<()> {
         let _ = self.stop.send_replace(true);
         self.task.await.map_err(io::Error::other)?
     }
 }
 
-struct AdminSettings {
+struct AdminSettings<S> {
     settings: P2pSettings,
-    information: LocalNodeInformation,
+    information: LocalNodeInformation<S>,
     neighbors: NeighborSettingsSource,
     participation: ParticipationHandle,
     persist: bool,
@@ -147,8 +147,8 @@ struct AdminSettings {
 
 /// Serializes GET and PATCH so a response never observes a partially published
 /// patch and concurrent patches cannot publish projections out of order.
-async fn run(
-    mut owner: AdminSettings,
+async fn run<S: LocalInformationSource>(
+    mut owner: AdminSettings<S>,
     mut requests: mpsc::Receiver<AdminRequest>,
     mut stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
@@ -181,7 +181,7 @@ async fn run(
     owner.information.close().await
 }
 
-impl AdminSettings {
+impl<S: LocalInformationSource> AdminSettings<S> {
     async fn patch(
         &mut self,
         values: &Map<String, serde_json::Value>,

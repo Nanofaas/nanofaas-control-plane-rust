@@ -20,6 +20,20 @@ use nanofaas_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[test]
+fn management_backoff_starts_at_100_ms_and_caps_at_3200_ms() {
+    use nanofaas_k8s_deployment_provider::kubernetes_retry::backoff;
+    use std::time::Duration;
+
+    for (index, millis) in [100, 200, 400, 800, 1600, 3200, 3200]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(backoff(index as u32), Duration::from_millis(millis));
+    }
+    assert_eq!(backoff(u32::MAX), Duration::from_millis(3200));
+}
+
 const FIXTURE: &str = include_str!("support/resources.jsonl");
 
 #[derive(Debug, Deserialize)]

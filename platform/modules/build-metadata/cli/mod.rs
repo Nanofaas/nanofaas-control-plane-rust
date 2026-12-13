@@ -1,9 +1,7 @@
 //! Reusable CLI contract for the build-metadata HTTP extension.
 
-pub const COMMAND: &str = "build-metadata";
-pub const USAGE: &str = "Usage: nanofaas build-metadata";
-pub const REQUEST_PATH: &str = "modules/build-metadata";
+mod client;
+mod command;
 
-pub fn validate_arguments(args: &[String]) -> Result<(), &'static str> {
-    if args.is_empty() { Ok(()) } else { Err(USAGE) }
-}
+pub use client::{REQUEST_PATH, ResponseKind, response_kind};
+pub use command::{COMMAND, USAGE, validate_arguments};

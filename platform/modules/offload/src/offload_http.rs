@@ -8,19 +8,72 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use nanofaas_core_api::java_text::java_is_blank;
+use nanofaas_protocol::{ErrorInfo, OutputValue};
 use serde_json::value::RawValue;
 
-use crate::invocation::{OffloadMetadata, TerminalAnswer, TerminalState};
-use crate::offload_api::InboundHop;
-#[cfg(feature = "ordinary-offload-preview")]
-use crate::offload_api::{OrdinaryCloudForward, OrdinaryTarget};
-use nanofaas_protocol::{ErrorInfo, OutputValue};
+use super::api::TargetPolicy;
+use super::forwarding::{
+    InboundHop, OffloadTrigger, OrdinaryCloudForward, OrdinarySettings, OrdinaryTarget,
+};
+
+const EXECUTION_NODE_HEADER: &str = "x-nanofaas-execution-node";
+
+/// Calls the sink for each host-authorized application header, borrowing its raw bytes.
+pub type VisitApplicationHeaders = fn(&HeaderMap, &mut dyn FnMut(&HeaderName, &HeaderValue));
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ForwardState {
+    Success,
+    Error,
+}
+
+pub enum OffloadMetadata {
+    ExecutionNode(Arc<str>),
+    AdmissionRefusal(Arc<str>),
+    GatewayFailure,
+}
+
+pub struct ForwardResponse {
+    pub state: ForwardState,
+    pub output: Option<OutputValue>,
+    pub error: Option<ErrorInfo>,
+    pub status_code: Option<i32>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub encoding: Option<String>,
+    pub offload_metadata: Option<OffloadMetadata>,
+}
+
+impl ForwardResponse {
+    fn error(code: &str, message: String, status_code: Option<i32>) -> Self {
+        Self {
+            state: ForwardState::Error,
+            output: None,
+            error: Some(ErrorInfo {
+                code: Some(code.to_owned()),
+                message: Some(message),
+            }),
+            status_code,
+            headers: None,
+            encoding: None,
+            offload_metadata: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn execution_node(&self) -> Option<&str> {
+        match &self.offload_metadata {
+            Some(OffloadMetadata::ExecutionNode(node)) => Some(node),
+            _ => None,
+        }
+    }
+}
 
 impl<'a> InboundHop<'a> {
     // A hop without assignment metadata belongs to the ordinary offload path.
     // Native invocations carry exactly one value for each field.
-    pub(crate) fn parse(headers: &'a HeaderMap) -> Result<Self, ()> {
+    pub fn parse(headers: &'a HeaderMap) -> Result<Self, ()> {
         let count = headers
             .keys()
             .filter(|name| name.as_str().starts_with("x-nanofaas-offload-"))
@@ -53,7 +106,7 @@ impl<'a> InboundHop<'a> {
             || sender.encode_utf16().count() > 513
             || epoch_header.len() > 19
             || !epoch_header.bytes().all(|byte| byte.is_ascii_digit())
-            || crate::java_text::java_is_blank(assignment)
+            || java_is_blank(assignment)
             || assignment.encode_utf16().count() > 256
         {
             return Err(());
@@ -68,9 +121,13 @@ impl<'a> InboundHop<'a> {
     }
 }
 
-#[cfg(feature = "ordinary-offload-preview")]
 impl OrdinaryCloudForward {
-    pub(crate) fn new(target: OrdinaryTarget, name: &str, caller: &HeaderMap) -> Self {
+    pub fn new(
+        target: OrdinaryTarget,
+        name: &str,
+        caller: &HeaderMap,
+        visit: VisitApplicationHeaders,
+    ) -> Self {
         let mut endpoint = target.endpoint;
         endpoint
             .path_segments_mut()
@@ -82,25 +139,29 @@ impl OrdinaryCloudForward {
             "x-nanofaas-offload-hop",
             axum::http::HeaderValue::from_static("1"),
         );
-        copy_forwarded_caller_headers(caller, &mut headers);
+        copy_forwarded_caller_headers(caller, &mut headers, visit);
         Self {
             endpoint: endpoint.into(),
             target: target.target,
             headers,
-            trigger: crate::offload_api::OffloadTrigger::Eager,
+            trigger: OffloadTrigger::Eager,
         }
     }
 }
 
 /// Copies the first eligible value with its original HTTP bytes.
 /// Each forwarding path sets its own internal headers before this copy.
-pub(crate) fn copy_forwarded_caller_headers(caller: &HeaderMap, headers: &mut HeaderMap) {
+pub fn copy_forwarded_caller_headers(
+    caller: &HeaderMap,
+    headers: &mut HeaderMap,
+    visit: VisitApplicationHeaders,
+) {
     for header in ["traceparent", "tracestate"] {
         if let Some(value) = caller.get(header) {
             headers.insert(header, value.clone());
         }
     }
-    for (header, value) in crate::invocation::application_request_headers(caller) {
+    visit(caller, &mut |header, value| {
         if header.as_str().starts_with("proxy-")
             || matches!(
                 header.as_str(),
@@ -116,40 +177,37 @@ pub(crate) fn copy_forwarded_caller_headers(caller: &HeaderMap, headers: &mut He
                     | "upgrade"
             )
         {
-            continue;
+            return;
         }
         headers.entry(header.clone()).or_insert(value.clone());
-    }
+    });
 }
 
 /// A valid ordinary target from the immutable global settings and the function
 /// policy. A nonblank function target wins over the configured global default.
 /// The master `enabled` gate, an explicit `enabled: false`, or any existing
 /// offload hop disqualifies forwarding.
-#[cfg(feature = "ordinary-offload-preview")]
 fn ordinary_target(
-    settings: &crate::config::OrdinaryOffloadConfig,
+    settings: OrdinarySettings<'_>,
     policy: Option<&nanofaas_protocol::OffloadPolicy>,
     headers: &HeaderMap,
 ) -> Option<OrdinaryTarget> {
-    use crate::offload_module::{api::TargetPolicy, target::resolve};
-    let (endpoint, target) = resolve(TargetPolicy {
+    let (endpoint, target) = super::target::resolve(TargetPolicy {
         enabled: settings.enabled,
         already_forwarded: headers.contains_key("x-nanofaas-offload-hop"),
         function_enabled: policy.and_then(|p| p.enabled),
         function_target: policy.and_then(|p| p.target_url.as_deref()),
-        fallback_target: settings.target_url.as_deref(),
+        fallback_target: settings.target_url,
     })?;
     Some(OrdinaryTarget { endpoint, target })
 }
 
-#[cfg(feature = "ordinary-offload-preview")]
 impl OrdinaryTarget {
     /// Select the ordinary eager target from the same policy as the dispatch
     /// snapshot. `ALWAYS` keeps its verified direct-forward behavior; the global
     /// master and fallback target apply, but `pressure_enabled` does not.
-    pub(crate) fn eager(
-        settings: &crate::config::OrdinaryOffloadConfig,
+    pub fn eager(
+        settings: OrdinarySettings<'_>,
         policy: Option<&nanofaas_protocol::OffloadPolicy>,
         headers: &HeaderMap,
     ) -> Option<OrdinaryTarget> {
@@ -168,9 +226,8 @@ impl OrdinaryTarget {
     /// `DEPTH` or `EST_WAIT`. The mode is not consulted: pressure forwarding is a
     /// property of the ordinary gateway policy, not of the eager `ALWAYS` mode. A
     /// function policy is optional, so the global target can apply on its own.
-    #[cfg(feature = "sync-queue")]
-    pub(crate) fn pressure(
-        settings: &crate::config::OrdinaryOffloadConfig,
+    pub fn pressure(
+        settings: OrdinarySettings<'_>,
         policy: Option<&nanofaas_protocol::OffloadPolicy>,
         headers: &HeaderMap,
     ) -> Option<OrdinaryTarget> {
@@ -209,12 +266,12 @@ fn function_decided(headers: &HeaderMap) -> bool {
 /// A native refusal is a gateway error, even though its status can match a
 /// function runtime's execution envelope. Keep only the bounded wire body and
 /// the Retry-After value; the destination comes from the chosen forward.
-pub(crate) fn native_admission_refusal(
+pub fn native_admission_refusal(
     status: u16,
     headers: &HeaderMap,
     body: &[u8],
     target: &str,
-) -> Option<TerminalAnswer> {
+) -> Option<ForwardResponse> {
     if status != 429 || function_decided(headers) {
         return None;
     }
@@ -231,7 +288,7 @@ pub(crate) fn native_admission_refusal(
     if refusal.error != "ONE_SHOT_ADMISSION_REJECTED" || !refusal.message.get().starts_with('"') {
         return None;
     }
-    let mut answer = TerminalAnswer::error(
+    let mut answer = ForwardResponse::error(
         "OFFLOAD_FAILED",
         format!("remote {target} returned 429: {text}"),
         Some(429),
@@ -249,12 +306,12 @@ pub(crate) fn native_admission_refusal(
     Some(answer)
 }
 
-pub(crate) fn cloud_response(
+pub fn cloud_response(
     status: u16,
     headers: &HeaderMap,
     body: &[u8],
-    _expected_node: Option<&str>,
-) -> crate::invocation::TerminalAnswer {
+    expected_node: Option<&str>,
+) -> ForwardResponse {
     let marked = function_decided(headers);
     let decided = marked || (200..300).contains(&status);
     let gateway_status = if matches!(status, 429 | 503 | 504) {
@@ -272,9 +329,9 @@ pub(crate) fn cloud_response(
                     .error
                     .as_ref()
                     .and_then(|error| error.code.as_deref())
-                    .is_some_and(|code| !crate::java_text::java_is_blank(code)))
+                    .is_some_and(|code| !java_is_blank(code)))
     }) else {
-        let mut failure = TerminalAnswer::error(
+        let mut failure = ForwardResponse::error(
             "OFFLOAD_FAILED",
             format!("Cloud returned HTTP {status} without a usable result"),
             Some(if decided { 502 } else { gateway_status }),
@@ -295,8 +352,8 @@ pub(crate) fn cloud_response(
     };
 
     let mut result = match envelope.status.as_deref() {
-        Some("success") => TerminalAnswer {
-            state: TerminalState::Success,
+        Some("success") => ForwardResponse {
+            state: ForwardState::Success,
             output: envelope
                 .output
                 .map(|output| OutputValue::Raw(Arc::from(output))),
@@ -304,17 +361,13 @@ pub(crate) fn cloud_response(
             status_code: envelope.status_code,
             headers: None,
             encoding: envelope.encoding,
-            cold_start: false,
-            init_duration_ms: None,
-            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
             offload_metadata: None,
-            retry_hint: None,
         },
         Some("timeout") => {
-            TerminalAnswer::error("REMOTE_TIMEOUT", "remote execution timed out".into(), None)
+            ForwardResponse::error("REMOTE_TIMEOUT", "remote execution timed out".into(), None)
         }
         status => {
-            let mut answer = TerminalAnswer::error(
+            let mut answer = ForwardResponse::error(
                 "REMOTE_ERROR",
                 format!(
                     "remote execution failed with status {}",
@@ -335,7 +388,7 @@ pub(crate) fn cloud_response(
         result.status_code = Some(gateway_status);
     }
     let mut result_headers = envelope.headers.unwrap_or_default();
-    let execution_node = crate::invocation::EXECUTION_NODE_HEADER;
+    let execution_node = EXECUTION_NODE_HEADER;
     result_headers.retain(|name, _| {
         !name.eq_ignore_ascii_case("x-nanofaas-terminal-execution-id")
             && !name.eq_ignore_ascii_case(execution_node)
@@ -350,30 +403,24 @@ pub(crate) fn cloud_response(
         result_headers.insert("x-nanofaas-terminal-execution-id".to_owned(), id);
     }
     result.headers = Some(result_headers);
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
-    if let Some(expected) = _expected_node {
+    if let Some(expected) = expected_node {
         let mut claims = headers.get_all(execution_node).into_iter();
         if claims
             .next()
             .is_some_and(|node| node.as_bytes() == expected.as_bytes())
             && claims.next().is_none()
+            && !java_is_blank(expected)
+            && expected.encode_utf16().count() <= 256
+            && HeaderValue::from_str(expected).is_ok()
         {
-            result.attribute_execution_node(expected);
+            result.offload_metadata = Some(OffloadMetadata::ExecutionNode(Arc::from(expected)));
         }
     }
     result
 }
 
 #[test]
-#[cfg(all(
-    test,
-    any(offload_one_shot, all(unix, feature = "forecasting", offload_profiles))
-))]
 fn planned_node_attribution_requires_one_matching_transport_header() {
-    use crate::invocation::EXECUTION_NODE_HEADER;
     use axum::http::HeaderValue;
 
     let body = br#"{"executionId":"remote","status":"success","output":7,"headers":{"X-NanoFaaS-Execution-Node":"application-value"}}"#;
@@ -420,17 +467,16 @@ fn planned_node_attribution_requires_one_matching_transport_header() {
     );
 }
 
-#[cfg(all(test, feature = "ordinary-offload-preview", feature = "sync-queue"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::OrdinaryOffloadConfig;
     use nanofaas_protocol::OffloadPolicy;
 
     #[test]
     fn legacy_remote_response_decodes_without_envelope_extensions() {
         let body = br#"{"executionId":"ex-4","status":"success","output":"ok","error":null}"#;
         let answer = cloud_response(200, &HeaderMap::new(), body, None);
-        assert!(matches!(answer.state, TerminalState::Success));
+        assert!(matches!(answer.state, ForwardState::Success));
         assert_eq!(serde_json::to_value(answer.output).unwrap(), "ok");
         assert!(answer.error.is_none());
         assert_eq!(answer.status_code, None);
@@ -439,40 +485,6 @@ mod tests {
             answer.headers.unwrap(),
             BTreeMap::from([("x-nanofaas-terminal-execution-id".into(), "ex-4".into())])
         );
-    }
-
-    #[test]
-    fn forwarding_preserves_first_values_and_excludes_transport_headers() {
-        use axum::http::HeaderValue;
-
-        let mut caller = HeaderMap::new();
-        caller.append("x-test", HeaderValue::from_bytes(b"caf\xe9").unwrap());
-        caller.append("x-test", HeaderValue::from_static("later"));
-        for (name, value) in [
-            ("traceparent", "parent"),
-            ("connection", "x-skip"),
-            ("x-skip", "connection option"),
-            ("proxy-authorization", "transport"),
-            ("proxy-connection", "transport"),
-            ("x-nanofaas-offload-hop", "caller hop"),
-            ("x-nanofaas-terminal-execution-id", "caller-id"),
-            ("accept", "transport preference"),
-            ("content-encoding", "gzip"),
-            ("accept-encoding", "gzip, br"),
-            ("expect", "100-continue"),
-            ("upgrade", "websocket"),
-            ("trailer", "x-size"),
-            ("te", "trailers"),
-        ] {
-            caller.insert(name, HeaderValue::from_static(value));
-        }
-        let mut forwarded = HeaderMap::new();
-        forwarded.insert("x-nanofaas-offload-hop", HeaderValue::from_static("1"));
-        copy_forwarded_caller_headers(&caller, &mut forwarded);
-        assert_eq!(forwarded.len(), 3);
-        assert_eq!(forwarded["x-test"].as_bytes(), b"caf\xe9");
-        assert_eq!(forwarded["traceparent"], "parent");
-        assert_eq!(forwarded["x-nanofaas-offload-hop"], "1");
     }
 
     #[test]
@@ -501,7 +513,7 @@ mod tests {
                 &serde_json::to_vec(&envelope).unwrap(),
                 None,
             );
-            assert!(matches!(answer.state, TerminalState::Success));
+            assert!(matches!(answer.state, ForwardState::Success));
             assert_eq!(answer.status_code, Some(201));
             assert_eq!(
                 serde_json::to_value(answer.output).unwrap(),
@@ -536,7 +548,7 @@ mod tests {
             axum::http::HeaderValue::from_static("true"),
         );
         let marked = cloud_response(422, &headers, body, None);
-        assert!(matches!(marked.state, TerminalState::Success));
+        assert!(matches!(marked.state, ForwardState::Success));
         assert_eq!(marked.status_code, Some(422));
         assert_eq!(serde_json::to_value(marked.output).unwrap(), "chosen");
 
@@ -593,19 +605,20 @@ mod tests {
 
     #[test]
     fn global_target_is_fallback_for_pressure_and_eager_policy() {
-        let settings = OrdinaryOffloadConfig {
-            target_url: Some("http://cloud.example:8080//".into()),
-            ..OrdinaryOffloadConfig::default()
+        let settings = OrdinarySettings {
+            enabled: true,
+            pressure_enabled: true,
+            target_url: Some("http://cloud.example:8080//"),
         };
         let headers = HeaderMap::new();
         let fallback = "http://cloud.example:8080";
         assert_eq!(
-            OrdinaryTarget::pressure(&settings, None, &headers)
+            OrdinaryTarget::pressure(settings, None, &headers)
                 .unwrap()
                 .target,
             fallback
         );
-        assert!(OrdinaryTarget::eager(&settings, None, &headers).is_none());
+        assert!(OrdinaryTarget::eager(settings, None, &headers).is_none());
 
         let mut policy = OffloadPolicy {
             enabled: None,
@@ -613,33 +626,33 @@ mod tests {
             target_url: Some("http://preferred.example:8080".into()),
         };
         assert_eq!(
-            OrdinaryTarget::eager(&settings, Some(&policy), &headers)
+            OrdinaryTarget::eager(settings, Some(&policy), &headers)
                 .unwrap()
                 .target,
             "http://preferred.example:8080"
         );
         policy.target_url = Some("  ".into());
         assert_eq!(
-            OrdinaryTarget::eager(&settings, Some(&policy), &headers)
+            OrdinaryTarget::eager(settings, Some(&policy), &headers)
                 .unwrap()
                 .target,
             fallback
         );
         policy.target_url = Some("ftp://incorrect.example".into());
-        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
-        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(settings, Some(&policy), &headers).is_none());
         policy.target_url = None;
         policy.enabled = Some(false);
-        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
-        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(settings, Some(&policy), &headers).is_none());
     }
 
     #[test]
     fn pressure_switch_does_not_disable_eager_but_master_switch_disables_both() {
-        let mut settings = OrdinaryOffloadConfig {
-            target_url: Some("http://cloud.example:8080".into()),
+        let mut settings = OrdinarySettings {
+            enabled: true,
             pressure_enabled: false,
-            ..OrdinaryOffloadConfig::default()
+            target_url: Some("http://cloud.example:8080"),
         };
         let policy = OffloadPolicy {
             enabled: None,
@@ -647,11 +660,11 @@ mod tests {
             target_url: None,
         };
         let headers = HeaderMap::new();
-        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_some());
-        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(settings, Some(&policy), &headers).is_some());
+        assert!(OrdinaryTarget::pressure(settings, Some(&policy), &headers).is_none());
         settings.pressure_enabled = true;
         settings.enabled = false;
-        assert!(OrdinaryTarget::eager(&settings, Some(&policy), &headers).is_none());
-        assert!(OrdinaryTarget::pressure(&settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::eager(settings, Some(&policy), &headers).is_none());
+        assert!(OrdinaryTarget::pressure(settings, Some(&policy), &headers).is_none());
     }
 }

@@ -1,3 +1,11 @@
+mod client;
+mod command;
+
+pub use client::{Method, Request, ResponseError, response};
+pub use command::{
+    Command, HELP_CONFIG, HELP_CONFIG_GET, HELP_CONFIG_PATCH, HELP_CONFIG_VALIDATE, run,
+};
+
 use serde_json::{Map, Value};
 
 #[derive(Debug, Eq, PartialEq)]

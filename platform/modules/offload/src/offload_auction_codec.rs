@@ -9,15 +9,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::java_json::{JsonObject, decimal_seconds_nanos, finite_number, object};
-use crate::java_text::java_is_blank;
 use crate::offload_auction_state::{Assignment, AuctionState, ReceivedBid, RoundEnvelope};
 use crate::offload_bids::{Bid, MAX_EXACT_UNITS, Offer};
+use nanofaas_core_api::java_text::java_is_blank;
 
-pub(crate) const MAX_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_BATCH_MESSAGES: usize = 1000;
+pub const MAX_BYTES: usize = 1024 * 1024;
+pub const MAX_BATCH_MESSAGES: usize = 1000;
 
 #[derive(Debug)]
-pub(crate) enum CodecError {
+pub enum CodecError {
     Size,
     Json(serde_json::Error),
     InvalidBatch,
@@ -25,7 +25,7 @@ pub(crate) enum CodecError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum Phase {
+pub enum Phase {
     Hello,
     Offers,
     Bids,
@@ -58,7 +58,7 @@ impl Phase {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Batch {
+pub struct Batch {
     schema_version: u32,
     sender_id: String,
     incarnation: String,
@@ -78,7 +78,7 @@ pub(crate) struct Batch {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LogicalBatch {
+pub struct LogicalBatch {
     schema_version: u32,
     session_id: String,
     max_rounds: i32,
@@ -372,7 +372,7 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, CodecError> {
     }
 }
 
-pub(crate) enum RoundPayload<'a> {
+pub enum RoundPayload<'a> {
     Hello,
     Offers(&'a [Offer]),
     Bids(&'a [Bid]),
@@ -383,7 +383,7 @@ pub(crate) enum RoundPayload<'a> {
 }
 
 impl RoundPayload<'_> {
-    pub(crate) fn phase(&self) -> Phase {
+    pub fn phase(&self) -> Phase {
         match self {
             Self::Hello => Phase::Hello,
             Self::Offers(_) => Phase::Offers,
@@ -397,7 +397,7 @@ impl RoundPayload<'_> {
 }
 
 impl Batch {
-    pub(crate) fn outgoing(
+    pub fn outgoing(
         envelope: &RoundEnvelope,
         quantum: f64,
         payload: RoundPayload<'_>,
@@ -495,7 +495,7 @@ impl Batch {
         })
     }
 
-    pub(crate) fn confirmations(&self) -> impl Iterator<Item = (&str, &Assignment)> {
+    pub fn confirmations(&self) -> impl Iterator<Item = (&str, &Assignment)> {
         self.messages.iter().filter_map(|message| {
             message
                 .assignment
@@ -504,21 +504,15 @@ impl Batch {
         })
     }
 
-    pub(crate) fn sender(&self) -> (&str, &str) {
+    pub fn sender(&self) -> (&str, &str) {
         (&self.sender_id, &self.incarnation)
     }
 
-    pub(crate) fn position(&self) -> (i32, Phase) {
+    pub fn position(&self) -> (i32, Phase) {
         (self.round, self.phase)
     }
 
-    pub(crate) fn matches_epoch(
-        &self,
-        epoch: i64,
-        starts_at: i128,
-        ends_at: i128,
-        quantum: f64,
-    ) -> bool {
+    pub fn matches_epoch(&self, epoch: i64, starts_at: i128, ends_at: i128, quantum: f64) -> bool {
         self.epoch == epoch
             && self.starts_at.as_nanosecond() == starts_at
             && self.ends_at.as_nanosecond() == ends_at
@@ -537,7 +531,7 @@ impl Batch {
             && self.messages.iter().all(|message| message.valid(self))
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let batch: Self = decode(bytes)?;
         batch
             .valid()
@@ -545,7 +539,7 @@ impl Batch {
             .ok_or(CodecError::InvalidBatch)
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, CodecError> {
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         if !self.valid() {
             return Err(CodecError::InvalidBatch);
         }
@@ -554,7 +548,7 @@ impl Batch {
 
     /// The caller checks peer, session and phase before delivering the batch.
     /// READY and READY_ACK belong to the separate actuation exchange.
-    pub(crate) fn apply_round(self, auction: &mut AuctionState) -> usize {
+    pub fn apply_round(self, auction: &mut AuctionState) -> usize {
         self.messages
             .into_iter()
             .map(|message| usize::from(message.apply(auction)))
@@ -563,7 +557,7 @@ impl Batch {
 }
 
 impl LogicalBatch {
-    pub(crate) fn outgoing(session_id: String, max_rounds: i32, batch: Batch) -> Self {
+    pub fn outgoing(session_id: String, max_rounds: i32, batch: Batch) -> Self {
         Self {
             schema_version: 2,
             session_id,
@@ -572,7 +566,7 @@ impl LogicalBatch {
         }
     }
 
-    pub(crate) fn for_session(self, session: &str, max_rounds: i32) -> Option<Batch> {
+    pub fn for_session(self, session: &str, max_rounds: i32) -> Option<Batch> {
         (self.session_id == session && self.max_rounds == max_rounds).then_some(self.batch)
     }
 
@@ -584,7 +578,7 @@ impl LogicalBatch {
             && self.batch.valid()
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let batch: Self = decode(bytes)?;
         batch
             .valid()
@@ -592,7 +586,7 @@ impl LogicalBatch {
             .ok_or(CodecError::InvalidBatch)
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, CodecError> {
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         if !self.valid() {
             return Err(CodecError::InvalidBatch);
         }

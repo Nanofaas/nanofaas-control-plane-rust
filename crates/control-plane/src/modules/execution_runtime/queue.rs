@@ -381,9 +381,12 @@ struct QueueObservation {
 impl QueueObservation {
     fn new(logging: &LoggingConfig) -> Option<Arc<Self>> {
         static PROCESS: OnceLock<(Instant, String)> = OnceLock::new();
-        (logging.level <= LogLevel::Info).then(|| {
+        logging.queue_observation.then(|| {
             Arc::new(Self {
-                logging: logging.clone(),
+                logging: LoggingConfig {
+                    level: LogLevel::Info,
+                    ..logging.clone()
+                },
                 process: PROCESS.get_or_init(|| {
                     (
                         Instant::now(),
@@ -428,7 +431,7 @@ impl QueueObservation {
         }
         let mut event = LogEvent::new(
             LogLevel::Info,
-            "it.unimib.datai.nanofaas.execution.QueueObservation",
+            "it.unimib.datai.nanofaas.scheduler.QueueObservation",
             "queue observation",
         );
         event.attributes = Some(&attributes);
@@ -473,10 +476,25 @@ impl QueueRuntime {
         }
         let observation = QueueObservation::new(&config.logging);
         #[cfg(feature = "sync-queue")]
-        let sync = Some(
-            SyncQueueModule::new(config, config.admission_profile)
+        let sync = {
+            let settings = config.sync_queue;
+            Some(
+                SyncQueueModule::new(
+                    crate::sync_queue_api::SyncQueueRuntimeSettings {
+                        enabled: settings.enabled,
+                        admission_enabled: settings.admission_enabled,
+                        max_estimated_wait_nanos: settings.max_estimated_wait_nanos,
+                        max_queue_wait_nanos: settings.max_queue_wait_nanos,
+                        retry_after_seconds: settings.retry_after_seconds,
+                    },
+                    settings.max_depth,
+                    settings.throughput_window_nanos,
+                    settings.per_function_min_samples,
+                    config.admission_profile == AdmissionProfile::SyncQueue,
+                )
                 .map_err(|error| QueueError::Sync(error.to_string()))?,
-        );
+            )
+        };
         let control: Arc<OnceLock<Arc<WorkerControl>>> = Arc::new(OnceLock::new());
         // Only the immutable `SYNC_QUEUE` profile has a production estimator
         // writer and reader; FUNCTION_QUEUE and DIRECT tickets never sample.
@@ -599,11 +617,18 @@ impl QueueRuntime {
             .as_ref()
             .and(ticket.ownership.queue_trace.as_ref())
             .cloned();
-        match self.engine.enqueue(
-            PendingEntry::new(scheduling, Arc::new(ticket)),
-            per_function_cap,
-        ) {
-            Ok(ticket) => {
+        let entry = PendingEntry::new(scheduling, Arc::new(ticket));
+        let result = if self.observation.is_some() {
+            self.engine
+                .enqueue_observed(entry, per_function_cap)
+                .map(|(ticket, at)| (ticket, Some(at)))
+        } else {
+            self.engine
+                .enqueue(entry, per_function_cap)
+                .map(|ticket| (ticket, None))
+        };
+        match result {
+            Ok((ticket, accepted_at)) => {
                 #[cfg(external_queue)]
                 {
                     // The worker can claim immediately. This admission itself
@@ -615,10 +640,9 @@ impl QueueRuntime {
                         self.engine.reserved_count_for(function).max(1),
                     );
                 }
-                if let Some(observation) = &self.observation {
-                    // The worker may already be submitting. Use the ticket's
-                    // timestamp, so ordering does not depend on stdout order.
-                    observation.record("QUEUED", &ticket, trace.as_deref(), ticket.enqueued_at);
+                if let (Some(observation), Some(at)) = (&self.observation, accepted_at) {
+                    // Dispatch may log first. Record the admission instant from inside the gate.
+                    observation.record("QUEUED", &ticket, trace.as_deref(), at);
                 }
                 Ok(())
             }

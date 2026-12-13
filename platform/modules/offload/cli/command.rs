@@ -1,18 +1,89 @@
-pub(super) const COMMAND: super::Entry = (
-    "offload",
-    "offload status | events EPOCH [--after N] [--limit N] | config --revision N -f FILE | profile ID --revision N -f FILE | clock-health -f FILE | prepare EPOCH -f FILE | drain-and-release | session start ID -f FILE | session prepare ID EPOCH -f FILE | session activate ID EPOCH",
-    parse,
-);
-use super::{Request, document};
-use crate::CliError;
-use reqwest::Method;
 use ring::digest::{SHA256, digest};
+use serde_json::Value;
+
+pub const COMMAND: &str = "offload";
+pub const USAGE: &str = "offload status | events EPOCH [--after N] [--limit N] | config --revision N -f FILE | profile ID --revision N -f FILE | clock-health -f FILE | prepare EPOCH -f FILE | drain-and-release | session start ID -f FILE | session prepare ID EPOCH -f FILE | session activate ID EPOCH";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Method {
+    Get,
+    Put,
+    Post,
+}
+
+#[derive(Debug)]
+pub struct Request<'a> {
+    pub method: Method,
+    pub path: String,
+    pub upload: Option<Upload<'a>>,
+    pub response: ResponsePolicy,
+}
+
+impl Request<'_> {
+    fn new(method: Method, path: String) -> Self {
+        Self {
+            method,
+            path,
+            upload: None,
+            response: ResponsePolicy::Default,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Upload<'a> {
+    pub file: &'a str,
+    revision: Option<i64>,
+    profile: bool,
+}
+
+impl Upload<'_> {
+    pub fn headers(&self, bytes: &[u8]) -> Vec<(&'static str, String)> {
+        let mut headers = Vec::new();
+        if let Some(revision) = self.revision {
+            headers.push(("If-Match", revision.to_string()));
+        }
+        if self.profile {
+            let hash = digest(&SHA256, bytes);
+            headers.push(("X-Content-SHA256", format!("sha256:{}", hex(hash.as_ref()))));
+        }
+        headers
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResponsePolicy {
+    Default,
+    Status,
+    Drain,
+    Activation,
+}
+
+impl ResponsePolicy {
+    pub fn error_message(self, status: u16) -> Option<&'static str> {
+        (self == Self::Status && status == 404).then_some(
+            "One-shot offload status is unavailable (the offload admin API may be disabled).",
+        )
+    }
+
+    pub fn exit_code(self, body: &Value) -> i32 {
+        match self {
+            Self::Drain => i32::from(body.as_bool() != Some(true)),
+            Self::Activation => i32::from(body["status"] == "FAILED"),
+            _ => 0,
+        }
+    }
+}
 
 const BASE: &str = "v1/admin/offload/one-shot/";
 
-pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
+pub fn parse<'a>(
+    args: &'a [String],
+    encode: impl Fn(&str) -> String,
+) -> Result<Request<'a>, String> {
+    let segment = |value: &str| segment(value, &encode);
     let mut request = match args {
-        [op] if op == "status" => Ok(Request::new(Method::GET, format!("{BASE}status"))),
+        [op] if op == "status" => Ok(Request::new(Method::Get, format!("{BASE}status"))),
         [op, epoch, rest @ ..] if op == "events" => {
             let epoch = parse_nonnegative(epoch, "Epoch")?;
             let mut after = 0i64;
@@ -22,23 +93,21 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
                 let target = match rest[i].as_str() {
                     "--after" => &mut after,
                     "--limit" => &mut limit,
-                    other => return Err(CliError::Usage(format!("Unknown option: '{other}'"))),
+                    other => return Err(format!("Unknown option: '{other}'")),
                 };
                 i += 1;
                 *target = rest
                     .get(i)
-                    .ok_or_else(|| CliError::Usage("Missing option value".into()))?
+                    .ok_or_else(|| "Missing option value".to_owned())?
                     .parse()
-                    .map_err(|_| CliError::Usage("Invalid events option value".into()))?;
+                    .map_err(|_| "Invalid events option value".to_owned())?;
                 i += 1;
             }
             if after < 0 || !(1..=1000).contains(&limit) {
-                return Err(CliError::Usage(
-                    "Expected --after >= 0 and --limit between 1 and 1000".into(),
-                ));
+                return Err("Expected --after >= 0 and --limit between 1 and 1000".into());
             }
             Ok(Request::new(
-                Method::GET,
+                Method::Get,
                 format!("{BASE}epochs/{epoch}/events?after={after}&limit={limit}"),
             ))
         }
@@ -47,21 +116,21 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
             upload_with_revision(rest, &format!("profiles/{}", segment(id)?), true)
         }
         [op, rest @ ..] if op == "clock-health" => {
-            upload_with_file(rest, "clock-health", Method::PUT)
+            upload_with_file(rest, "clock-health", Method::Put)
         }
         [op, epoch, rest @ ..] if op == "prepare" => {
             let epoch = parse_nonnegative(epoch, "Epoch")?;
-            upload_with_file(rest, &format!("epochs/{epoch}/prepare"), Method::POST)
+            upload_with_file(rest, &format!("epochs/{epoch}/prepare"), Method::Post)
         }
         [op] if op == "drain-and-release" => Ok(Request::new(
-            Method::POST,
+            Method::Post,
             format!("{BASE}drain-and-release"),
         )),
         [command, sub, id, rest @ ..] if command == "session" && sub == "start" => {
             upload_with_file(
                 rest,
                 &format!("sessions/{}/start", segment(id)?),
-                Method::POST,
+                Method::Post,
             )
         }
         [command, sub, id, epoch, rest @ ..] if command == "session" && sub == "prepare" => {
@@ -69,13 +138,13 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
             upload_with_file(
                 rest,
                 &format!("sessions/{}/{}/prepare", segment(id)?, epoch_path(epoch)),
-                Method::POST,
+                Method::Post,
             )
         }
         [command, sub, id, epoch] if command == "session" && sub == "activate" => {
             let epoch = parse_nonnegative(epoch, "Epoch")?;
             Ok(Request::new(
-                Method::POST,
+                Method::Post,
                 format!(
                     "{BASE}sessions/{}/{}/activate",
                     segment(id)?,
@@ -83,59 +152,50 @@ pub(super) fn parse(args: &[String]) -> Result<Request, CliError> {
                 ),
             ))
         }
-        _ => Err(CliError::Usage("Invalid offload command arguments".into())),
+        _ => Err("Invalid offload command arguments".to_owned()),
     }?;
-    // Attach response handling to the command rather than inferring it from a URL.
-    request.finish = match args {
-        [op] if op == "status" => |reply| match reply {
-            Err(crate::ClientError::Http { status: 404, .. }) => Err(CliError::Runtime(
-                "One-shot offload status is unavailable (the offload admin API may be disabled)."
-                    .into(),
-            )),
-            other => other
-                .map(|body| (body, 0))
-                .map_err(crate::ClientError::into_cli),
-        },
-        [op] if op == "drain-and-release" => |reply| {
-            let body = reply.map_err(crate::ClientError::into_cli)?;
-            let exit = i32::from(body != true);
-            Ok((body, exit))
-        },
-        [op, ..] if op == "prepare" => activation_result,
+    request.response = match args {
+        [op] if op == "status" => ResponsePolicy::Status,
+        [op] if op == "drain-and-release" => ResponsePolicy::Drain,
+        [op, ..] if op == "prepare" => ResponsePolicy::Activation,
         [op, sub, ..] if op == "session" && matches!(sub.as_str(), "prepare" | "activate") => {
-            activation_result
+            ResponsePolicy::Activation
         }
-        _ => request.finish,
+        _ => ResponsePolicy::Default,
     };
     Ok(request)
 }
 
-fn activation_result(reply: super::Reply) -> Result<(serde_json::Value, i32), CliError> {
-    let body = reply.map_err(crate::ClientError::into_cli)?;
-    let exit = i32::from(body["status"] == "FAILED");
-    Ok((body, exit))
-}
-
-fn upload_with_revision(
-    args: &[String],
+fn upload_with_revision<'a>(
+    args: &'a [String],
     relative: &str,
     profile: bool,
-) -> Result<Request, CliError> {
+) -> Result<Request<'a>, String> {
     let (revision, file) = options(args, true)?;
-    let bytes = document(file)?;
-    let mut request = Request::new(Method::PUT, format!("{BASE}{relative}"))
-        .header("If-Match", revision.unwrap().to_string());
-    if profile {
-        let hash = digest(&SHA256, &bytes);
-        request = request.header("X-Content-SHA256", format!("sha256:{}", hex(hash.as_ref())));
-    }
-    Ok(request.bytes(bytes))
+    let mut request = Request::new(Method::Put, format!("{BASE}{relative}"));
+    request.upload = Some(Upload {
+        file,
+        revision,
+        profile,
+    });
+    Ok(request)
 }
-fn upload_with_file(args: &[String], relative: &str, method: Method) -> Result<Request, CliError> {
-    let (_, file) = options(args, false)?;
-    Ok(Request::new(method, format!("{BASE}{relative}")).bytes(document(file)?))
+
+fn upload_with_file<'a>(
+    args: &'a [String],
+    relative: &str,
+    method: Method,
+) -> Result<Request<'a>, String> {
+    let (revision, file) = options(args, false)?;
+    let mut request = Request::new(method, format!("{BASE}{relative}"));
+    request.upload = Some(Upload {
+        file,
+        revision,
+        profile: false,
+    });
+    Ok(request)
 }
-fn options(args: &[String], revision_required: bool) -> Result<(Option<i64>, &str), CliError> {
+fn options(args: &[String], revision_required: bool) -> Result<(Option<i64>, &str), String> {
     let mut revision = None;
     let mut file = None;
     let mut i = 0;
@@ -145,106 +205,63 @@ fn options(args: &[String], revision_required: bool) -> Result<(Option<i64>, &st
                 i += 1;
                 let v = args
                     .get(i)
-                    .ok_or_else(|| CliError::Usage("Missing --revision value".into()))?;
+                    .ok_or_else(|| "Missing --revision value".to_owned())?;
                 revision = Some(
                     v.parse::<i64>()
-                        .map_err(|_| CliError::Usage("Revision must be non-negative".into()))?,
+                        .map_err(|_| "Revision must be non-negative".to_owned())?,
                 );
             }
-            "--revision" => return Err(CliError::Usage("Duplicate '--revision' option".into())),
+            "--revision" => return Err("Duplicate '--revision' option".into()),
             "-f" | "--file" if file.is_none() => {
                 i += 1;
                 file = Some(
                     args.get(i)
-                        .ok_or_else(|| CliError::Usage("Missing file value".into()))?
+                        .ok_or_else(|| "Missing file value".to_owned())?
                         .as_str(),
                 );
             }
             value if value.starts_with('-') => {
-                return Err(CliError::Usage(format!("Unknown option: '{value}'")));
+                return Err(format!("Unknown option: '{value}'"));
             }
-            value => return Err(CliError::Usage(format!("Unexpected argument: '{value}'"))),
+            value => return Err(format!("Unexpected argument: '{value}'")),
         }
         i += 1;
     }
     if revision_required && revision.is_none() {
-        return Err(CliError::Usage(
-            "Missing required option: '--revision'".into(),
-        ));
+        return Err("Missing required option: '--revision'".into());
     }
     if !revision_required && revision.is_some() {
-        return Err(CliError::Usage(
-            "'--revision' is not supported for this command".into(),
-        ));
+        return Err("'--revision' is not supported for this command".into());
     }
     if revision.is_some_and(|value| value < 0) {
-        return Err(CliError::Usage("Revision must be non-negative".into()));
+        return Err("Revision must be non-negative".to_owned());
     }
     Ok((
         revision,
-        file.ok_or_else(|| CliError::Usage("Missing required option: '--file'".into()))?,
+        file.ok_or_else(|| "Missing required option: '--file'".to_owned())?,
     ))
 }
-fn parse_nonnegative(value: &str, label: &str) -> Result<i64, CliError> {
+fn parse_nonnegative(value: &str, label: &str) -> Result<i64, String> {
     let parsed = value
         .parse::<i64>()
-        .map_err(|_| CliError::Usage(format!("{label} must be non-negative")))?;
+        .map_err(|_| format!("{label} must be non-negative"))?;
     if parsed < 0 {
-        return Err(CliError::Usage(format!("{label} must be non-negative")));
+        return Err(format!("{label} must be non-negative"));
     }
     Ok(parsed)
 }
-fn segment(value: &str) -> Result<String, CliError> {
+fn segment(value: &str, encode: impl Fn(&str) -> String) -> Result<String, String> {
     if value.chars().count() > 256 {
-        return Err(CliError::Usage("Expected an ID of 1–256 characters".into()));
+        return Err("Expected an ID of 1–256 characters".into());
     }
-    super::segment(value)
+    if value.trim().is_empty() || matches!(value, "." | "..") {
+        return Err("Expected a non-empty resource ID".into());
+    }
+    Ok(encode(value))
 }
 fn epoch_path(epoch: i64) -> String {
     format!("epochs/{epoch}")
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[cfg(not(composed_modules))]
-#[path = "mod.rs"]
-mod routing;
-#[cfg(composed_modules)]
-pub(crate) use nanofaas_offload::cli::show_routing;
-#[cfg(not(composed_modules))]
-pub(crate) use routing::show_routing;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|v| (*v).into()).collect()
-    }
-    #[test]
-    fn parses_events_defaults_and_ranges() {
-        let req = parse(&args(&["events", "4"])).unwrap();
-        assert_eq!(req.path, format!("{BASE}epochs/4/events?after=0&limit=100"));
-        assert!(parse(&args(&["events", "4", "--limit", "1001"])).is_err());
-        assert!(parse(&args(&["events", "-1"])).is_err());
-    }
-    #[test]
-    fn response_policy_follows_the_command() {
-        let exit = |args_list: &[&str], body| {
-            let request = parse(&args(args_list)).unwrap();
-            (request.finish)(Ok(body)).unwrap().1
-        };
-        let failed = serde_json::json!({"status":"FAILED"});
-        assert_eq!(exit(&["events", "1"], failed.clone()), 0);
-        assert_eq!(exit(&["session", "activate", "id", "1"], failed), 1);
-        assert_eq!(exit(&["drain-and-release"], false.into()), 1);
-        assert_eq!(exit(&["drain-and-release"], true.into()), 0);
-    }
-    #[test]
-    fn computes_expected_sha256_hex() {
-        assert_eq!(
-            hex(digest(&SHA256, b"abc").as_ref()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
 }

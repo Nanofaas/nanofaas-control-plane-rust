@@ -7,20 +7,20 @@ use aws_lc_rs::digest::{SHA256, digest};
 use crate::offload_auction_codec::{Batch, LogicalBatch, Phase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Receipt {
+pub enum Receipt {
     Rejected,
     Accepted,
 }
 
 impl Receipt {
-    pub(crate) fn wire(self) -> [u8; 1] {
+    pub fn wire(self) -> [u8; 1] {
         [u8::from(self == Self::Accepted)]
     }
 }
 
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EpochTopic {
+pub enum EpochTopic {
     LegacyAuction,
     LegacyReadiness,
     Auction,
@@ -29,7 +29,7 @@ pub(crate) enum EpochTopic {
 
 #[cfg(unix)]
 impl EpochTopic {
-    pub(crate) const fn wire(self) -> &'static str {
+    pub const fn wire(self) -> &'static str {
         match self {
             Self::LegacyAuction => "nanofaas.oneshot.v1",
             Self::LegacyReadiness => "nanofaas.oneshot.ready.v1",
@@ -38,7 +38,7 @@ impl EpochTopic {
         }
     }
 
-    pub(crate) const fn auction(logical: bool) -> Self {
+    pub const fn auction(logical: bool) -> Self {
         if logical {
             Self::Auction
         } else {
@@ -47,23 +47,15 @@ impl EpochTopic {
     }
 }
 
-#[cfg(unix)]
-pub(crate) struct InboundPeer {
-    pub(crate) topic: EpochTopic,
-    pub(crate) sender: String,
-    pub(crate) bytes: Arc<[u8]>,
-    pub(crate) reply: tokio::sync::oneshot::Sender<Receipt>,
-}
-
 #[derive(Clone)]
-pub(crate) struct RoundEpoch {
-    pub(crate) epoch: i64,
-    pub(crate) starts_at: i128,
-    pub(crate) ends_at: i128,
-    pub(crate) quantum: f64,
-    pub(crate) session: Option<String>,
-    pub(crate) max_rounds: i32,
-    pub(crate) deadline: i64,
+pub struct RoundEpoch {
+    pub epoch: i64,
+    pub starts_at: i128,
+    pub ends_at: i128,
+    pub quantum: f64,
+    pub session: Option<String>,
+    pub max_rounds: i32,
+    pub deadline: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +72,7 @@ struct Accepted {
     batch: Option<Box<Batch>>,
 }
 
-pub(crate) struct RoundInbox {
+pub struct RoundInbox {
     epoch: RoundEpoch,
     peers: Arc<BTreeMap<String, String>>,
     accepted: BTreeMap<Key, Accepted>,
@@ -91,7 +83,7 @@ pub(crate) struct RoundInbox {
 }
 
 impl RoundInbox {
-    pub(crate) fn new(
+    pub fn new(
         epoch: RoundEpoch,
         peers: Arc<BTreeMap<String, String>>,
         capacity: usize,
@@ -118,18 +110,18 @@ impl RoundInbox {
         })
     }
 
-    pub(crate) fn epoch(&self) -> &RoundEpoch {
+    pub fn epoch(&self) -> &RoundEpoch {
         &self.epoch
     }
 
-    #[cfg(all(unix, feature = "forecasting", offload_profiles))]
-    pub(crate) fn capacity(&self) -> usize {
+    #[cfg(unix)]
+    pub fn capacity(&self) -> usize {
         self.capacity
     }
 
     /// The caller checks the live peer snapshot and activation window.
     /// The transport supplies the authenticated sender independently of JSON.
-    pub(crate) fn receive(
+    pub fn receive(
         &mut self,
         sender: &str,
         bytes: &[u8],
@@ -174,7 +166,7 @@ impl RoundInbox {
     }
 
     #[cfg(unix)]
-    pub(crate) fn replay(&self, sender: &str, bytes: &[u8]) -> Receipt {
+    pub fn replay(&self, sender: &str, bytes: &[u8]) -> Receipt {
         self.incoming(sender, bytes)
             .and_then(|(key, _)| self.existing_receipt(&key, bytes))
             .unwrap_or(Receipt::Rejected)
@@ -218,7 +210,7 @@ impl RoundInbox {
         })
     }
 
-    pub(crate) fn take_phase(&mut self, phase: Phase) -> Vec<Batch> {
+    pub fn take_phase(&mut self, phase: Phase) -> Vec<Batch> {
         let start = Key {
             round: self.round,
             phase,
@@ -244,7 +236,7 @@ impl RoundInbox {
         batches
     }
 
-    pub(crate) fn next_round(&mut self) -> bool {
+    pub fn next_round(&mut self) -> bool {
         if self.closed || self.round + 1 >= self.epoch.max_rounds {
             return false;
         }
@@ -258,7 +250,7 @@ impl RoundInbox {
         true
     }
 
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.closed = true;
         for entry in self.accepted.values_mut() {
             entry.batch = None;

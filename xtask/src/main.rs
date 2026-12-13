@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use xtask::verify::Scope;
 use xtask::{Profile, describe_selection, resolve_selection, run_selected_build, run_selected_cli};
 use xtask::{modules::repository_root, selection::Selection};
 
@@ -53,6 +54,7 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             );
         }
     };
+    let mut explicit_verify = false;
     let mut recipe_path = None;
     let mut output = None;
     let mut profile = None;
@@ -68,6 +70,11 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             if output.replace(PathBuf::from(value)).is_some() {
                 return Err("--output specified more than once".into());
             }
+        } else if argument == "--verify"
+            && !explicit_verify
+            && matches!(command, RecipeCommand::Assemble | RecipeCommand::Cli)
+        {
+            explicit_verify = true;
         } else if command == RecipeCommand::Convert
             && let Some(value) = take_option_value(options, &mut index, "--profile")?
         {
@@ -96,30 +103,44 @@ fn recipe_command(args: &[String]) -> Result<(), String> {
             let recipe = recipe::Recipe::load(&path)?;
             let output = output.ok_or("--output <directory> is required")?;
             let repo = repository_root()?;
-            let server_output = if recipe.cli {
-                xtask::preflight_output(&output)?;
-                output.join("control-plane")
-            } else {
-                output.clone()
-            };
-            let result =
-                run_selected_build(&recipe.modules, recipe.profile, &server_output, &repo)?;
-            println!("artifact manifest: {}", result.manifest_path.display());
+            let state = verify_inputs(&repo, &output, &recipe.modules, Scope::Distribution)?;
             if recipe.cli {
-                let cli =
-                    run_selected_cli(&recipe.modules, recipe.profile, &output.join("cli"), &repo)?;
+                let (server, cli) = xtask::bundle::assemble_at(
+                    &recipe.modules,
+                    recipe.profile,
+                    &output,
+                    &repo,
+                    &state,
+                )?;
+                report(&server)?;
+                report(&cli)?;
+                println!("artifact manifest: {}", server.display());
                 println!("CLI artifact manifest: {}", cli.display());
+            } else {
+                let server = run_selected_build(
+                    &recipe.modules,
+                    recipe.profile,
+                    &output,
+                    &repo,
+                    Some(&state),
+                )?;
+                report(&server.manifest_path)?;
+                println!("artifact manifest: {}", server.manifest_path.display());
             }
         }
         RecipeCommand::Cli => {
             let recipe = recipe::Recipe::load(&recipe_path.ok_or("--recipe <file> is required")?)?;
             let output = output.ok_or("--output <directory> is required")?;
+            let repo = repository_root()?;
+            let state = verify_inputs(&repo, &output, &recipe.modules, Scope::Cli)?;
             let manifest = run_selected_cli(
                 &recipe.modules,
                 recipe.profile,
                 &output,
-                &repository_root()?,
+                &repo,
+                Some(&state),
             )?;
+            report(&manifest)?;
             println!("CLI artifact manifest: {}", manifest.display());
         }
         RecipeCommand::Convert => {
@@ -151,6 +172,42 @@ fn modules_command(args: &[String]) -> Result<(), String> {
     let options = parse_selector_options(&args[1..])?;
     let requested = options.resolve()?;
     println!("{}", describe_selection(&requested.ids));
+    Ok(())
+}
+
+fn verify_inputs(
+    root: &Path,
+    output: &Path,
+    selection: &Selection,
+    scope: Scope,
+) -> Result<xtask::SourceState, String> {
+    if output.is_symlink() {
+        return Err("output must not be a symbolic link".into());
+    }
+    xtask::preflight_output(output)?;
+    let before = xtask::read_source_state(root)?;
+    if before.dirty {
+        return Err("source tree is dirty; verification requires a clean checkout".into());
+    }
+    selection.check_sources()?;
+    xtask::verify::run_for(root, selection, scope)?;
+    selection.check_sources()?;
+    xtask::verify_source_unchanged(&before, &xtask::read_source_state(root)?)?;
+    Ok(before)
+}
+
+fn report(path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let manifest: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    println!(
+        "Verified {}: revision={} sources={} profile={} target={} sha256={}",
+        path.display(),
+        manifest["sourceCommit"],
+        manifest["moduleSources"],
+        manifest["profile"],
+        manifest["target"],
+        manifest["binarySha256"]
+    );
     Ok(())
 }
 
@@ -188,10 +245,15 @@ fn build_command(args: &[String]) -> Result<(), String> {
     let requested = selector.resolve()?;
     let output = output.ok_or_else(|| "--output <directory> is required".to_string())?;
     let repo = repository_root()?;
+    let state = verify
+        .then(|| verify_inputs(&repo, &output, &requested, Scope::Distribution))
+        .transpose()?;
+    let outcome = run_selected_build(&requested, profile, &output, &repo, state.as_ref())?;
     if verify {
-        xtask::verify::run(&repo, &requested)?;
+        report(&outcome.manifest_path)?;
+    } else {
+        println!("Fast build without recipe verification");
     }
-    let outcome = run_selected_build(&requested, profile, &output, &repo)?;
     println!(
         "artifact manifest: {}\nmodules: {}\nbinary sha256: {}",
         outcome.manifest_path.display(),
@@ -311,8 +373,8 @@ fn print_usage() {
     println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");
     println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
     println!("  xtask recipe validate --recipe <file>");
-    println!("  xtask recipe assemble --recipe <file> --output <directory>");
-    println!("  xtask recipe cli --recipe <file> --output <directory>");
+    println!("  xtask recipe assemble [--verify] --recipe <file> --output <directory>");
+    println!("  xtask recipe cli [--verify] --recipe <file> --output <directory>");
     println!(
         "  xtask recipe convert --recipe <java-file> --profile release|dev --output <new-file>"
     );

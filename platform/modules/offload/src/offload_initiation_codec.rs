@@ -8,16 +8,16 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::java_json::JsonObject;
-use crate::java_text::java_is_blank;
 use crate::offload_settings::{duration_nanos, instant};
+use nanofaas_core_api::java_text::java_is_blank;
 
-pub(super) const MAX_PACKET_BYTES: usize = 8192;
+pub const MAX_PACKET_BYTES: usize = 8192;
 const MAX_TEXT_UNITS: usize = 256;
 const MAX_DELAY: SignedDuration = SignedDuration::from_secs(86_400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(super) enum Kind {
+pub enum Kind {
     Propose,
     StatusRequest,
     Status,
@@ -25,23 +25,23 @@ pub(super) enum Kind {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Message {
-    pub(super) schema_version: i32,
-    pub(super) kind: Kind,
-    pub(super) session_id: String,
-    pub(super) sender_id: String,
-    pub(super) incarnation: String,
-    pub(super) epoch: i64,
+pub struct Message {
+    pub schema_version: i32,
+    pub kind: Kind,
+    pub session_id: String,
+    pub sender_id: String,
+    pub incarnation: String,
+    pub epoch: i64,
     #[serde(deserialize_with = "instant", serialize_with = "serialize_text")]
-    pub(super) starts_at: Timestamp,
+    pub starts_at: Timestamp,
     #[serde(deserialize_with = "instant", serialize_with = "serialize_text")]
-    pub(super) ends_at: Timestamp,
+    pub ends_at: Timestamp,
     #[serde(deserialize_with = "duration", serialize_with = "serialize_text")]
-    pub(super) activation_delay: SignedDuration,
+    pub activation_delay: SignedDuration,
 }
 
 impl Message {
-    pub(super) fn decode(bytes: &[u8]) -> Option<Self> {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.is_empty() || bytes.len() > MAX_PACKET_BYTES {
             return None;
         }
@@ -49,7 +49,7 @@ impl Message {
         message.valid().then_some(message)
     }
 
-    pub(super) fn encode(&self) -> Option<Vec<u8>> {
+    pub fn encode(&self) -> Option<Vec<u8>> {
         if !self.valid() {
             return None;
         }
@@ -68,7 +68,7 @@ impl Message {
     }
 }
 
-pub(super) fn valid_activation_delay(delay: SignedDuration) -> bool {
+pub fn valid_activation_delay(delay: SignedDuration) -> bool {
     delay > SignedDuration::ZERO && delay <= MAX_DELAY
 }
 

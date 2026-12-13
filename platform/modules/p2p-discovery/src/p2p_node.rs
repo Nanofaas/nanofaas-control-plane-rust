@@ -10,13 +10,13 @@ use crate::{
 
 /// The service serializes access to this value. It captures the peer's ping
 /// ticket before network work and returns with the same ticket on completion.
-pub(crate) struct P2pNode {
+pub struct P2pNode {
     peers: PeerTable,
     vivaldi: Vivaldi,
 }
 
 impl P2pNode {
-    pub(crate) fn new(peers: PeerTable, vivaldi: Vivaldi) -> Self {
+    pub fn new(peers: PeerTable, vivaldi: Vivaldi) -> Self {
         Self { peers, vivaldi }
     }
 
@@ -30,7 +30,7 @@ impl P2pNode {
         &mut self.peers
     }
 
-    pub(crate) fn ping_payload(&self) -> [u8; 32] {
+    pub fn ping_payload(&self) -> [u8; 32] {
         p2p_latency::encode(self.vivaldi.coord(), self.vivaldi.error())
     }
 

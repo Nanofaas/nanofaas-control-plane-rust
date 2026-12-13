@@ -8,12 +8,13 @@ use tokio::{
 };
 
 use super::LogicalEpochs;
-use crate::AppState;
+use crate::offload_actuation::EpochHost;
 use crate::offload_actuation::{ActivationOutcome, ActuationError, generation_is_current};
 use crate::offload_auction_codec::Phase;
 use crate::offload_coordinator::epoch_tick;
+use crate::offload_inbound::InboundPeer;
 use crate::offload_readiness::{AckFailure, Readiness};
-use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+use crate::offload_round_inbox::{EpochTopic, Receipt};
 
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 
@@ -22,7 +23,7 @@ impl LogicalEpochs {
     /// A replay of this epoch shares the installed plan and skips all mutations.
     pub(crate) async fn activate<S, F>(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         session: &str,
         epoch: i64,
         inbound: &mut mpsc::Receiver<InboundPeer>,
@@ -72,10 +73,9 @@ impl LogicalEpochs {
         Ok(outcome)
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) async fn confirm_v1<S, F>(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         epoch: i64,
         inbound: &mut mpsc::Receiver<InboundPeer>,
         send: &S,
@@ -121,10 +121,9 @@ impl LogicalEpochs {
         self.finish_v1(state, epoch, complete)
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(crate) fn receive_legacy_readiness(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         incoming: InboundPeer,
         utc: Option<jiff::Timestamp>,
     ) {
@@ -150,7 +149,7 @@ impl LogicalEpochs {
     /// Keep processing correlated retries after finalizing the published picker.
     pub(crate) fn receive_readiness(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         session: &str,
         epoch: i64,
         incoming: InboundPeer,
@@ -239,7 +238,6 @@ where
                             (self.peers_current)(),
                             &self.generation,
                         ));
-                #[cfg(all(feature = "forecasting", offload_profiles))]
                 if phase == Phase::ReadyAck
                     && !acknowledged
                     && let Some(result) = result
@@ -496,7 +494,6 @@ async fn confirmation_retries_without_routing_an_unacknowledged_grant() {
             buyer.committed().next().map(|grant| grant.quantity),
             (!all_replies_lost).then_some(2)
         );
-        #[cfg(all(feature = "forecasting", offload_profiles))]
         {
             let (assignment, observed) = buyer.observations().next().unwrap();
             assert_eq!(assignment.id, "capacity");

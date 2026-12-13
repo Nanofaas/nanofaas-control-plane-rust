@@ -16,8 +16,6 @@ use tokio::{
 };
 
 use crate::{
-    AppState,
-    p2p_node_collector::{ResourceCollector, collect_functions, collect_images},
     p2p_node_information::{
         self, Category, CategoryData, FunctionInfo, ImageInventory, NodeInformation, ResourceInfo,
     },
@@ -81,13 +79,13 @@ impl Samples {
 }
 
 #[derive(Clone)]
-pub(crate) struct LocalInformationReader {
+pub struct LocalInformationReader {
     node_id: String,
     samples: watch::Receiver<Samples>,
 }
 
 impl LocalInformationReader {
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, p2p_node_information::CodecError> {
+    pub fn encode(&self) -> Result<Vec<u8>, p2p_node_information::CodecError> {
         let samples = self.samples.borrow().clone();
         let now = Instant::now();
         p2p_node_information::encode_bounded(&NodeInformation {
@@ -100,7 +98,7 @@ impl LocalInformationReader {
         })
     }
 
-    pub(crate) fn route(&self) -> Router {
+    pub fn route(&self) -> Router {
         let reader = self.clone();
         Router::new().route(
             "/v1/admin/p2p/information",
@@ -116,16 +114,29 @@ impl LocalInformationReader {
     }
 }
 
-pub(crate) struct LocalNodeInformation {
-    state: AppState,
+/// Supplies detached observations while the cache owns sampling and publication.
+/// The resource collector is recreated for each participation/sharing epoch.
+pub trait LocalInformationSource: Clone + Send + Sync + 'static {
+    type ResourceCollector: Default + Send;
+
+    fn functions(&self, now: Timestamp) -> Category<Vec<FunctionInfo>>;
+    fn images(&self) -> impl Future<Output = Category<ImageInventory>> + Send;
+    fn resources(
+        &self,
+        collector: Self::ResourceCollector,
+    ) -> impl Future<Output = (Category<ResourceInfo>, Self::ResourceCollector)> + Send;
+}
+
+pub struct LocalNodeInformation<S> {
+    source: S,
     reader: LocalInformationReader,
     updates: watch::Sender<Samples>,
     stop: watch::Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
 
-impl LocalNodeInformation {
-    pub(crate) fn start(state: AppState, node_id: String, sharing: Sharing) -> Self {
+impl<S: LocalInformationSource> LocalNodeInformation<S> {
+    pub fn start(source: S, node_id: String, sharing: Sharing) -> Self {
         let now = Instant::now();
         let (updates, samples) = watch::channel(Samples {
             active: true,
@@ -135,7 +146,7 @@ impl LocalNodeInformation {
         });
         let (stop, _) = watch::channel(());
         let mut information = Self {
-            state,
+            source,
             reader: LocalInformationReader { node_id, samples },
             updates,
             stop,
@@ -187,7 +198,7 @@ impl LocalNodeInformation {
     }
 
     fn spawn_worker(&self) -> JoinHandle<()> {
-        let state = self.state.clone();
+        let source = self.source.clone();
         let updates = self.updates.clone();
         let stopping = self.stop.subscribe();
         tokio::spawn(async move {
@@ -198,7 +209,7 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.functions,
                     |samples| &mut samples.functions,
-                    |()| async { (collect_functions(&state, Timestamp::now()), ()) }
+                    |()| async { (source.functions(Timestamp::now()), ()) }
                 ),
                 refresh(
                     updates.subscribe(),
@@ -206,7 +217,7 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.images,
                     |samples| &mut samples.images,
-                    |()| async { (collect_images(&state).await, ()) }
+                    |()| async { (source.images().await, ()) }
                 ),
                 refresh(
                     updates.subscribe(),
@@ -214,23 +225,17 @@ impl LocalNodeInformation {
                     &updates,
                     |samples| &samples.resources,
                     |samples| &mut samples.resources,
-                    |mut collector: ResourceCollector| {
-                        let state = &state;
-                        async move {
-                            let category = collector.collect(state).await;
-                            (category, collector)
-                        }
-                    }
+                    |collector| source.resources(collector)
                 ),
             );
         })
     }
 
-    pub(crate) fn reader(&self) -> LocalInformationReader {
+    pub fn reader(&self) -> LocalInformationReader {
         self.reader.clone()
     }
 
-    pub(crate) async fn close(self) -> io::Result<()> {
+    pub async fn close(self) -> io::Result<()> {
         drop(self.stop);
         if let Some(worker) = self.worker {
             worker.await.map_err(io::Error::other)?;
@@ -342,23 +347,62 @@ mod tests {
     use super::*;
     use crate::p2p_node_information::CategoryStatus;
 
+    #[derive(Clone, Copy)]
+    struct TestSource;
+
+    fn observed<T>(data: T, now: Timestamp) -> Category<T> {
+        Category {
+            status: CategoryStatus::Available,
+            collected_at: Some(now),
+            source: Some("fixture".into()),
+            scope: Some("local-node".into()),
+            reason_code: None,
+            data: Some(data),
+            age_millis: 0,
+        }
+    }
+
+    impl LocalInformationSource for TestSource {
+        type ResourceCollector = ();
+
+        fn functions(&self, now: Timestamp) -> Category<Vec<FunctionInfo>> {
+            observed(Vec::new(), now)
+        }
+
+        async fn images(&self) -> Category<ImageInventory> {
+            Category::unavailable("NO_PROVIDER")
+        }
+
+        async fn resources(&self, _: ()) -> (Category<ResourceInfo>, ()) {
+            (
+                observed(
+                    ResourceInfo {
+                        environment_cpu_ratio: Some(0.0),
+                        environment_memory_used_bytes: None,
+                        environment_memory_total_bytes: None,
+                        process_cpu_ratio: None,
+                        jvm_heap_used_bytes: None,
+                        jvm_heap_max_bytes: None,
+                        functions: Vec::new(),
+                    },
+                    Timestamp::now(),
+                ),
+                (),
+            )
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn enabling_images_preserves_function_and_resource_samples_and_cadence() {
         use tokio::time::{advance, timeout, timeout_at};
 
-        let state = AppState::new(crate::Config {
-            experimental_in_memory: true,
-            ..crate::Config::default()
-        })
-        .await
-        .unwrap();
         let initial_sharing = Sharing {
             functions: true,
             images: false,
             resources: true,
         };
         let mut information =
-            LocalNodeInformation::start(state.clone(), "local".into(), initial_sharing);
+            LocalNodeInformation::start(TestSource, "local".into(), initial_sharing);
         let mut samples = information.reader().samples;
         let before = timeout(
             Duration::from_secs(2),
@@ -423,20 +467,12 @@ mod tests {
         .expect("unchanged samplers must refresh on their original schedule")
         .unwrap();
         information.close().await.unwrap();
-        state.begin_shutdown();
-        state.join_shutdown().await.unwrap();
     }
 
     #[tokio::test]
     async fn the_same_local_reader_applies_all_eight_sharing_masks_immediately() {
-        let state = AppState::new(crate::Config {
-            experimental_in_memory: true,
-            ..crate::Config::default()
-        })
-        .await
-        .unwrap();
         let mut information =
-            LocalNodeInformation::start(state.clone(), "local".into(), Sharing::default());
+            LocalNodeInformation::start(TestSource, "local".into(), Sharing::default());
         let reader = information.reader();
         for mask in 0..8 {
             let sharing = Sharing {
@@ -469,8 +505,6 @@ mod tests {
             }
         }
         information.close().await.unwrap();
-        state.begin_shutdown();
-        state.join_shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -483,11 +517,10 @@ mod tests {
         use serde_json::Value;
         use tower::ServiceExt;
 
-        let wire =
-            include_str!("../../../../../tools/java-oracles/p2p-node-information/wire.jsonl")
-                .lines()
-                .next()
-                .unwrap();
+        let wire = include_str!("../../../../tools/java-oracles/p2p-node-information/wire.jsonl")
+            .lines()
+            .next()
+            .unwrap();
         let mut fixture = p2p_node_information::decode(wire.as_bytes(), "peer-a").unwrap();
         fixture.functions.data = Some(
             (0..100)

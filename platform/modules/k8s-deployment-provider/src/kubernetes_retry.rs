@@ -18,7 +18,8 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-pub(crate) fn backoff(retry_index: u32) -> Duration {
+/// Returns the bounded delay before retrying a Kubernetes management request.
+pub fn backoff(retry_index: u32) -> Duration {
     Duration::from_millis(BASE_BACKOFF_MILLIS << retry_index.min(MAX_BACKOFF_EXPONENT))
 }
 

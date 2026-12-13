@@ -3,14 +3,16 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
-use crate::container_names::{ContainerHandle, OwnedReplica};
-use crate::docker_engine::{
+use super::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
+use super::container_names::{ContainerHandle, OwnedReplica};
+use super::docker_engine::{
     DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
 };
 
+pub const DOCKER_IMAGE_INVENTORY_BYTES: usize = 300 * 1024;
+
 #[derive(Clone)]
-pub(crate) enum DockerRuntime {
+pub enum DockerRuntime {
     Engine(DockerEngineClient),
     Cli(Arc<CliContainerRuntime>),
 }
@@ -21,7 +23,7 @@ impl From<DockerEngineClient> for DockerRuntime {
     }
 }
 
-pub(crate) enum RuntimeError {
+pub enum RuntimeError {
     Engine(DockerEngineError),
     Cli(CliError),
 }
@@ -36,7 +38,7 @@ impl fmt::Display for RuntimeError {
 }
 
 impl RuntimeError {
-    pub(crate) fn failed_start_id(&self) -> Option<&str> {
+    pub fn failed_start_id(&self) -> Option<&str> {
         match self {
             Self::Engine(DockerEngineError::StartFailed { id, .. }) => Some(id),
             Self::Cli(CliError::StartFailed { id, .. }) => Some(id),
@@ -46,16 +48,15 @@ impl RuntimeError {
 }
 
 impl DockerRuntime {
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
-    pub(crate) async fn image_inventory(
+    pub async fn image_inventory(
         &self,
         timeout: std::time::Duration,
         limit: usize,
     ) -> Result<
-        crate::deployment_result::ImageInventorySnapshot,
-        crate::deployment_result::ImageInventoryError,
+        nanofaas_execution_runtime::deployment::ImageInventorySnapshot,
+        nanofaas_execution_runtime::deployment::ImageInventoryError,
     > {
-        use crate::deployment_result::{ImageInventoryKind, ImageInventorySnapshot};
+        use nanofaas_execution_runtime::deployment::{ImageInventoryKind, ImageInventorySnapshot};
         let entries = match self {
             Self::Engine(engine) => engine.image_inventory(timeout, limit).await?,
             Self::Cli(cli) => cli.image_inventory(timeout, limit).await?,
@@ -67,14 +68,14 @@ impl DockerRuntime {
         })
     }
 
-    pub(crate) fn cli_adapter(&self) -> Option<&std::ffi::OsStr> {
+    pub fn cli_adapter(&self) -> Option<&std::ffi::OsStr> {
         match self {
             Self::Engine(_) => None,
             Self::Cli(cli) => Some(cli.executable()),
         }
     }
 
-    pub(crate) async fn ensure_image(&self, image: &str) -> Result<(), RuntimeError> {
+    pub async fn ensure_image(&self, image: &str) -> Result<(), RuntimeError> {
         match self {
             Self::Engine(engine) => engine
                 .ensure_image(image)
@@ -84,7 +85,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn create_container(
+    pub async fn create_container(
         &self,
         spec: RunContainerSpec,
     ) -> Result<ContainerHandle, RuntimeError> {
@@ -100,10 +101,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn start_container(
-        &self,
-        handle: &ContainerHandle,
-    ) -> Result<(), RuntimeError> {
+    pub async fn start_container(&self, handle: &ContainerHandle) -> Result<(), RuntimeError> {
         match self {
             Self::Engine(engine) => engine
                 .start_container(handle)
@@ -116,7 +114,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn run_container(
+    pub async fn run_container(
         &self,
         spec: RunContainerSpec,
     ) -> Result<ContainerHandle, RuntimeError> {
@@ -141,7 +139,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn list_owned(
+    pub async fn list_owned(
         &self,
         function_label: &str,
         saved_prefix: &str,
@@ -163,7 +161,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, RuntimeError> {
+    pub async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, RuntimeError> {
         match self {
             Self::Engine(engine) => engine
                 .container_timeout_ms(id)
@@ -176,7 +174,7 @@ impl DockerRuntime {
         }
     }
 
-    pub(crate) async fn remove_container(&self, id: &str) -> Result<(), RuntimeError> {
+    pub async fn remove_container(&self, id: &str) -> Result<(), RuntimeError> {
         match self {
             Self::Engine(engine) => engine
                 .remove_container(id)

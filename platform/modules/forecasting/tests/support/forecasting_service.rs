@@ -1,7 +1,10 @@
 use super::*;
 use crate::config::ForecastingConfig;
-use crate::forecast_observations::ForecastSettings;
+use crate::execution_runtime_api::FunctionGeneration;
+#[cfg(feature = "forecasting-wasm")]
+use crate::forecast_observations::ForecastModel;
 use crate::forecast_oracle::{OracleEntry, OracleTrace};
+use crate::forecasting::api::ForecastRead;
 use serde_json::json;
 use std::time::Duration;
 
@@ -222,11 +225,12 @@ fn wasm_service(window: Duration, clock: fn() -> i128) -> Forecasting {
 #[cfg(feature = "forecasting-wasm")]
 fn record_first_arrival(service: &Forecasting, generation: &FunctionGeneration) {
     service.reconcile(std::slice::from_ref(generation), 0);
-    service
-        .observations
-        .lock()
-        .unwrap()
-        .record(&generation.function, generation.id, 0, 0);
+    service.observations_for_test().lock().unwrap().record(
+        &generation.function,
+        generation.id,
+        0,
+        0,
+    );
 }
 
 #[cfg(feature = "forecasting-wasm")]
@@ -342,7 +346,7 @@ fn wasm_forecast_weights_partial_windows_and_holds_the_capped_tail() {
     record_first_arrival(&service, &generation);
     for _ in 0..2 {
         service
-            .observations
+            .observations_for_test()
             .lock()
             .unwrap()
             .record("f", 1, SECOND, SECOND);
@@ -472,7 +476,7 @@ fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
         .collect();
     service.reconcile(&generations, 0);
     {
-        let mut observations = service.observations.lock().unwrap();
+        let mut observations = service.observations_for_test().lock().unwrap();
         for (index, generation) in generations.iter().enumerate() {
             for _ in 0..=index {
                 observations.record(&generation.function, generation.id, 0, 0);
@@ -504,7 +508,7 @@ fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
 async fn runtime_config_switches_native_forecasts_and_restores_the_original_selection() {
     use crate::config::{Config, ForecastProvider};
     use crate::forecasting::api::ForecastStatus;
-    use crate::runtime_config::{RuntimeConfig, routes};
+    use crate::runtime_config::{routes, start};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
     use http_body_util::BodyExt;
@@ -557,13 +561,13 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
     })
     .await
     .unwrap();
-    let runtime = RuntimeConfig::start(
+    let runtime = start(
         Arc::clone(state.invocation()),
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         Arc::clone(state.queue()),
         Some(Arc::clone(&service)),
     );
-    let admin = routes::<()>(Arc::clone(&runtime), 4096);
+    let admin = routes::<_, ()>(Arc::clone(&runtime), 4096);
     let request = |method, body: Value| {
         let admin = admin.clone();
         async move {
@@ -744,7 +748,7 @@ fn switching_between_oracle_and_native_sources_retains_observed_arrivals() {
     let generation = FunctionGeneration::new("f", 1).unwrap();
     forecast.reconcile(std::slice::from_ref(&generation), observed_start);
     forecast
-        .observations
+        .observations_for_test()
         .lock()
         .unwrap()
         .record("f", 1, observed_start, observed_start);

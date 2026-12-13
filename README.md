@@ -21,10 +21,22 @@ servito, i manifest e i checksum.
 
 ## CLI selezionata dalla ricetta
 
+Le ricette `assemble` verificano sempre i moduli risolti e le suite degli
+host prima della pubblicazione. L'opzione facoltativa `--verify` rende
+esplicito lo stesso comportamento. `recipe cli` verifica API e CLI senza
+compilare il server. Per una compilazione rapida usare `xtask build` senza
+`--verify`. Il plugin usa `build --verify`.
+
 Da un checkout pulito, `cargo run --locked -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-offload`
 produce `target/cli-offload/nanofaas` e il manifest. La build autonoma non
 compila il server. Con `controlPlane.cli: true`, `recipe assemble` produce
 anche lo stesso eseguibile nella directory `cli/` accanto a `control-plane/`.
+I due manifest devono corrispondere alla stessa revisione, al lockfile del
+repository e alla selezione richiesta. Il bundle diventa visibile con una
+sola rinomina nella destinazione nuova o vuota, anche su un altro volume.
+In caso di errore si può riprovare nello stesso percorso. Un output riuscito
+in `dist/` rende il checkout sporco per la build successiva. Per build ripetute
+usare `target/` o una directory esterna al checkout.
 La [guida della CLI](docs/testing/cli-recipes.md) descrive i comandi e il
 confronto delle 36 operazioni pubbliche con Java.
 

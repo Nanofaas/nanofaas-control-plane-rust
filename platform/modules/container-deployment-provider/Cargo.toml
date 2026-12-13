@@ -6,8 +6,39 @@ publish = false
 
 [features]
 default = []
-server = ["dep:aws-lc-rs"]
+server = [
+    "dep:aws-lc-rs",
+    "dep:nanofaas-core-api",
+    "dep:nanofaas-execution-runtime",
+    "dep:nanofaas-protocol",
+    "dep:percent-encoding",
+    "dep:rand",
+    "dep:reqwest",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:url",
+]
+test-support = [
+    "server",
+    "nanofaas-execution-runtime/container-runtime-test",
+    "nanofaas-execution-runtime/managed-replica-test",
+]
 cli = []
 
 [dependencies]
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
+nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-execution-runtime = { path = "../../core/execution-runtime", features = ["bounded-command", "container-runtime", "deployment", "managed-replica-drain"], optional = true }
+nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
+percent-encoding = { version = "2", optional = true }
+rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision"], optional = true }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
+url = { version = "2", optional = true }
+
+[lints.rust]
+# The same sources support direct control-plane development builds.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("container-deployment-provider"))'] }

@@ -137,3 +137,26 @@ globale del repository. I suoi risultati distinguono violazioni, errori fatali
 e riferimenti non verificati. Il plugin esegue i controlli circoscritti alla
 ricetta. Il [censimento iniziale](../testing/module-migration-baseline.md)
 documenta il confronto con Java prima della migrazione.
+
+## Distribution verification
+
+`recipe assemble` and `build --verify` run the same checks against a single
+resolved selection. Each queue distribution must pass tests in both
+`pending_work` and `pending_work_root_review`. A successful Cargo exit with
+no executed cases is insufficient. `recipe cli` runs API and CLI tests and the
+CLI host suite. Neither operation accepts a dirty checkout or an occupied
+destination. Verification logs include the revision, selected sources, target,
+profile and digest of each product. Plain `build` remains a development path.
+
+## Composed host source boundaries
+
+Run `python3 scripts/check_selected_crates.py --selected async-queue sync-queue`
+to check a composition. The source walk follows explicit module declarations,
+`#[path]`, and literal or concatenated `include!` paths. It evaluates production
+cfgs for the supported host profiles. It does not expand arbitrary macros or
+generated code. Cargo and process tests check the compiled result separately.
+
+Production compositions must use the selected module crate for both server
+and CLI code. Any active host inclusion of module source fails the check,
+including references to omitted modules. There are no migration exceptions.
+Direct developer builds and test-only sources can still use explicit paths.

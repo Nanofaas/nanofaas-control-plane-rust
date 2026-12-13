@@ -14,21 +14,22 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::atomic_file::{self, JsonEncodeError, ReplaceError};
+use nanofaas_core_services::atomic_file::{self, ReplaceError};
+use nanofaas_core_services::bounded_json::{JsonEncodeError, serialize_json_bounded};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CniAttachmentRecord {
+pub struct CniAttachmentRecord {
     token: String,
     namespace: String,
     container_id: String,
-    pub(crate) conflist: Value,
+    pub conflist: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) add_result: Option<Value>,
+    pub add_result: Option<Value>,
 }
 
 #[derive(Debug)]
-pub(crate) enum CniAttachmentError {
+pub enum CniAttachmentError {
     Missing,
     InvalidToken,
     InvalidInput(&'static str),
@@ -42,20 +43,20 @@ pub(crate) enum CniAttachmentError {
     CommitUncertain(io::Error),
 }
 
-pub(crate) struct CniAttachmentStore {
+pub struct CniAttachmentStore {
     state_directory: PathBuf,
     max_bytes: usize,
 }
 
 impl CniAttachmentStore {
-    pub(crate) fn new(state_directory: impl Into<PathBuf>, max_bytes: usize) -> Self {
+    pub fn new(state_directory: impl Into<PathBuf>, max_bytes: usize) -> Self {
         Self {
             state_directory: state_directory.into(),
             max_bytes,
         }
     }
 
-    pub(crate) fn create(
+    pub fn create(
         &self,
         token: &str,
         namespace: &str,
@@ -85,7 +86,7 @@ impl CniAttachmentStore {
         )
     }
 
-    pub(crate) fn read_owned(
+    pub fn read_owned(
         &self,
         token: &str,
         namespace: &str,
@@ -95,7 +96,7 @@ impl CniAttachmentStore {
         self.read_matching(&path, token, namespace, container_id)
     }
 
-    pub(crate) fn update_result(
+    pub fn update_result(
         &self,
         token: &str,
         namespace: &str,
@@ -113,7 +114,7 @@ impl CniAttachmentStore {
         self.save(&path, &record)
     }
 
-    pub(crate) fn remove(
+    pub fn remove(
         &self,
         token: &str,
         namespace: &str,
@@ -187,12 +188,11 @@ impl CniAttachmentStore {
     }
 
     fn save(&self, path: &Path, record: &CniAttachmentRecord) -> Result<(), CniAttachmentError> {
-        let bytes = atomic_file::serialize_json_bounded(record, self.max_bytes).map_err(
-            |error| match error {
+        let bytes =
+            serialize_json_bounded(record, self.max_bytes).map_err(|error| match error {
                 JsonEncodeError::TooLarge { limit } => CniAttachmentError::TooLarge { limit },
                 JsonEncodeError::Serialize(error) => CniAttachmentError::Serialize(error),
-            },
-        )?;
+            })?;
         atomic_file::replace(path, &bytes, ".cni-attachment-", ".json.tmp").map_err(|error| {
             match error {
                 ReplaceError::NotCommitted(error) => CniAttachmentError::NotCommitted(error),
@@ -237,7 +237,7 @@ impl std::error::Error for CniAttachmentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atomic_file::test_hooks::{FaultPoint, arm};
+    use nanofaas_core_services::atomic_file::test_hooks::{FaultPoint, arm};
     use serde_json::json;
     use std::{
         os::unix::fs::symlink,

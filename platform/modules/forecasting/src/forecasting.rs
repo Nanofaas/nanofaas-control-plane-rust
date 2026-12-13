@@ -1,13 +1,17 @@
-//! Forecasting service and the Holt update shared with concurrency control.
+//! Forecasting service and its Oracle trace surface.
 
 #[path = "api.rs"]
-pub(crate) mod api;
+pub mod api;
 
-#[cfg(feature = "forecasting")]
+#[path = "forecast_oracle_http.rs"]
+mod oracle_http;
+
 #[path = "forecast_selection.rs"]
 mod selection;
 
 #[path = "forecasting_service.rs"]
 mod service;
 
-pub(crate) use service::Forecasting;
+pub use service::Forecasting;
+#[cfg(feature = "forecasting-wasm")]
+pub use service::WasmForecast;

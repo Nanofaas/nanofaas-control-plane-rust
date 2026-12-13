@@ -1,9 +1,9 @@
 use super::{FakeDocker, ResponseSpec, version_response};
+use crate::container_module::docker_engine::DockerEngineClient;
+use crate::container_module::docker_provider::{DockerPlacement, DockerProviderError};
 use crate::container_names::container_prefix;
 use crate::container_readiness::ReadinessProbe;
-use crate::docker_engine::DockerEngineClient;
 use crate::docker_lifecycle::DockerLifecycle;
-use crate::docker_provider::{DockerPlacement, DockerProviderError};
 use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
@@ -225,14 +225,14 @@ async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
         ..ContainerLocalConfig::default()
     };
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::Identity(_))
     ));
 
     settings.namespace = None;
     settings.readiness_timeout = Duration::MAX;
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::InvalidSpec(message)) if message.contains("readiness-timeout")
     ));
     settings.readiness_timeout = Duration::from_secs(20);
@@ -243,13 +243,13 @@ async fn invalid_docker_startup_settings_are_rejected_before_engine_io() {
         OsStr::from_bytes(b"unix:///tmp/\xff.sock"),
     ] {
         assert!(matches!(
-            DockerLifecycle::from_config(&settings, Some(bad_host)).await,
+            crate::docker_lifecycle::from_config(&settings, Some(bad_host)).await,
             Err(DockerProviderError::InvalidSpec(message)) if message.contains("DOCKER_HOST")
         ));
     }
     settings.runtime_adapter = "/nonexistent/nanofaas-docker-test".to_owned();
     assert!(matches!(
-        DockerLifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
+        crate::docker_lifecycle::from_config(&settings, Some(OsStr::new(&host))).await,
         Err(DockerProviderError::InvalidSpec(message)) if message.contains("named network requires docker-java")
     ));
     assert!(fake.requests().is_empty());
@@ -2236,7 +2236,7 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
     assert!(epoch.finish(&state, true).is_err());
     assert!(!capacity.can_dispatch(&target));
 
-    epoch.open_local(&state).await.unwrap();
+    epoch.open_local().await.unwrap();
     assert!(capacity.can_dispatch(&target));
     assert!(epoch.readiness().is_some());
     epoch.finish(&state, true).unwrap();
@@ -2322,7 +2322,8 @@ async fn offload_ack_loss_and_recovery_are_published_by_the_activation_route() {
     use crate::offload_auction_state::AuctionEpoch;
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
-    use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+    use crate::offload_inbound::InboundPeer;
+    use crate::offload_round_inbox::{EpochTopic, Receipt};
     use crate::offload_solver::{LocalReplicaSolver, SolveLimits};
     use crate::{AppState, Config};
     use axum::{
@@ -4310,7 +4311,8 @@ async fn offload_v1_shutdown_closes_the_old_auction_inbox_and_allows_a_successor
     use crate::config::ForecastProvider;
     use crate::offload_auction_codec::Batch;
     use crate::offload_epoch_lifecycle::{LogicalEpochService, LogicalEpochs, PeerContact};
-    use crate::offload_round_inbox::{EpochTopic, InboundPeer, Receipt};
+    use crate::offload_inbound::InboundPeer;
+    use crate::offload_round_inbox::{EpochTopic, Receipt};
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -6345,8 +6347,13 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use crate::offload_coordinator::Progress;
     use crate::offload_epoch_input::InputError;
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochService, LogicalEpochs};
-    use crate::offload_p2p_ingress::{AuctionIngress, READY_TOPIC, TOPIC};
-    use crate::offload_round_inbox::{InboundPeer, Receipt};
+    use crate::offload_inbound::InboundPeer;
+    use crate::offload_p2p_ingress::AuctionIngress;
+    use crate::offload_round_inbox::EpochTopic;
+    use crate::offload_runtime::auction_route;
+    const TOPIC: &str = EpochTopic::Auction.wire();
+    const READY_TOPIC: &str = EpochTopic::Readiness.wire();
+    use crate::offload_round_inbox::Receipt;
     use crate::offload_router::{Origin, Route};
     use crate::offload_settings::{OneShotSettings, SettingsError};
     use crate::offload_solver::SolveStatus;
@@ -6675,8 +6682,18 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         8,
         None,
         Some(ApplicationResponder::new(vec![
-            edge_ingress.route(|p| p.id == "neighbor", peer_timeout),
-            edge_readiness.readiness_route(|p| p.id == "neighbor", peer_timeout),
+            auction_route(
+                edge_ingress.replies(),
+                EpochTopic::Auction,
+                |p| p.id == "neighbor",
+                peer_timeout,
+            ),
+            auction_route(
+                edge_readiness.replies(),
+                EpochTopic::Readiness,
+                |p| p.id == "neighbor",
+                peer_timeout,
+            ),
         ])),
     )
     .await
@@ -6690,8 +6707,18 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         8,
         None,
         Some(ApplicationResponder::new(vec![
-            neighbor_ingress.route(|p| p.id == "edge", peer_timeout),
-            neighbor_readiness.readiness_route(|p| p.id == "edge", peer_timeout),
+            auction_route(
+                neighbor_ingress.replies(),
+                EpochTopic::Auction,
+                |p| p.id == "edge",
+                peer_timeout,
+            ),
+            auction_route(
+                neighbor_readiness.replies(),
+                EpochTopic::Readiness,
+                |p| p.id == "edge",
+                peer_timeout,
+            ),
         ])),
     )
     .await
@@ -7060,9 +7087,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 #[tokio::test]
 async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_generation() {
-    use crate::offload_actuation::{ActivationStatus, LegacyWindow};
+    use crate::offload_actuation::ActivationStatus;
     use crate::offload_auction_state::SellerPrices;
     use crate::offload_bids::BidOptions;
+    use crate::offload_configured_epoch::LegacyWindow;
     use crate::offload_coordinator::{EpochCoordinator, Progress};
     use crate::offload_epoch_lifecycle::{
         InvocationRoute, LogicalEpochService, LogicalEpochs, PeerContact,
@@ -7284,9 +7312,9 @@ async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_v1_handoff_keeps_the_reserved_window_and_protocol() {
-    use crate::offload_actuation::LegacyWindow;
     use crate::offload_auction_state::SellerPrices;
     use crate::offload_bids::BidOptions;
+    use crate::offload_configured_epoch::LegacyWindow;
     use crate::offload_coordinator::{EpochCoordinator, Progress};
     use crate::offload_epoch_lifecycle::{InvocationRoute, LogicalEpochs};
     use crate::offload_round_inbox::RoundEpoch;
@@ -9141,7 +9169,7 @@ async fn docker_only_provisioned_one_shot_functions_issue_admission_tokens() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
-    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+    use crate::container_module::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -9223,7 +9251,7 @@ async fn docker_one_shot_pause_preserves_leases_and_rejects_stale_resume() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
-    use crate::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
+    use crate::container_module::docker_provider::ResumeAdmission::{RequireIdle, RetainOccupied};
 
     let fake = FakeDocker::start(vec![
         version_response(),
@@ -9261,7 +9289,7 @@ async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
 #[tokio::test]
 #[cfg(offload_one_shot)]
 async fn docker_one_shot_pause_invalidates_in_flight_ready_observation() {
-    use crate::docker_provider::ResumeAdmission::RequireIdle;
+    use crate::container_module::docker_provider::ResumeAdmission::RequireIdle;
     use crate::kubernetes_http_fixture::Gate;
     use std::{sync::Arc, time::Duration};
 
@@ -9607,7 +9635,7 @@ impl OriginalSdkWorker {
         use std::time::Duration;
         use tokio::time::timeout;
 
-        let crate::docker_lifecycle::DockerLease::OneShot(mut lease) = self
+        let crate::container_module::docker_lifecycle::DockerLease::OneShot(mut lease) = self
             .lifecycle
             .acquire("echo", id, 1)
             .expect("the same slot is available")
@@ -10051,7 +10079,7 @@ async fn terminal_cloud_errors_require_correlated_execution_evidence_on_replay()
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 #[tokio::test]
 async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
-    use crate::docker_lifecycle::DockerLease;
+    use crate::container_module::docker_lifecycle::DockerLease;
     use axum::{
         body::{Body, to_bytes},
         http::Request,
@@ -10072,10 +10100,15 @@ async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
             .all(|request| request.method == "GET")
     );
     worker.runtime.shutdown().await;
-    // Keep ownership of the address while leaving it unable to accept TCP connections.
+    // Reserve the worker address as the source of an outbound connection.
+    // On Darwin a bound but unconnected socket silently drops incoming SYNs
+    // instead of returning the connection refusal this test exercises.
+    let sink = tokio::net::TcpListener::bind((addr.ip(), 0)).await.unwrap();
     let bound = TcpSocket::new_v4().unwrap();
     bound.set_reuseaddr(true).unwrap();
     bound.bind(addr).unwrap();
+    let bound = bound.connect(sink.local_addr().unwrap()).await.unwrap();
+    let (peer, _) = sink.accept().await.unwrap();
 
     let app = crate::router(state.clone());
     let request = || {
@@ -10114,6 +10147,7 @@ async fn managed_connection_refusal_returns_unsent_one_shot_replica() {
         "the slot must be free while a physical receipt is still impossible"
     );
 
+    drop(peer);
     drop(bound);
     let restored = Fixture::start_at(addr).await;
     restored.set_method_reply(

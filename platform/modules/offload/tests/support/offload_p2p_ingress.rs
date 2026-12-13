@@ -4,11 +4,15 @@ use serde_json::Value;
 use tokio::{sync::mpsc, task::yield_now, time::timeout};
 
 use crate::{
-    offload_p2p_ingress::{AuctionIngress, TOPIC},
+    offload_p2p_ingress::AuctionIngress,
     offload_round_inbox::{EpochTopic, RoundEpoch, RoundInbox},
+    offload_runtime::auction_route,
     p2p_membership_service::{ApplicationResponder, MembershipService},
     p2p_membership_sync::Member,
 };
+
+const TOPIC: &str = EpochTopic::Auction.wire();
+const READY_TOPIC: &str = EpochTopic::Readiness.wire();
 
 fn member(id: &str) -> Member {
     Member {
@@ -61,13 +65,12 @@ async fn run_live_v1_auction(
     profile_hashes: [char; 3],
 ) -> Vec<Vec<crate::offload_auction_state::Assignment>> {
     use crate::{
-        config::ForecastProvider,
         execution_runtime_api::FunctionGeneration,
         offload_auction_codec::Phase,
         offload_auction_state::RoundStatus,
         offload_configured_epoch::ConfiguredEpoch,
         offload_coordinator::Progress,
-        offload_epoch_input::{PreparedEpoch, PreparedFunctionIdentity},
+        offload_epoch_input::{ForecastProvider, PreparedEpoch, PreparedFunctionIdentity},
         offload_settings::{OneShotSettings, Snapshot},
         offload_solver::{Function, LocalProblem, Model},
     };
@@ -97,7 +100,8 @@ async fn run_live_v1_auction(
             seeds,
             8,
             None,
-            Some(ApplicationResponder::new(vec![ingress.route_for(
+            Some(ApplicationResponder::new(vec![auction_route(
+                ingress.replies(),
                 EpochTopic::LegacyAuction,
                 move |peer| selected.contains(peer.id.as_str()),
                 request_limit,
@@ -289,7 +293,8 @@ async fn v2_auction_receipts_cross_the_owned_p2p_services() {
                 EpochTopic::LegacyReadiness,
             ]
             .map(|topic| {
-                ingress.route_for(
+                auction_route(
+                    ingress.replies(),
                     topic,
                     |member| member.id == "edge-a",
                     Duration::from_secs(2),
@@ -456,7 +461,6 @@ async fn v2_ready_ack_can_commit_the_seller_without_confirming_the_buyer() {
     use crate::{
         offload_auction_codec::Phase,
         offload_auction_state::{Assignment, RoundEnvelope},
-        offload_p2p_ingress::READY_TOPIC,
         offload_readiness::Readiness,
         offload_round_inbox::Receipt,
     };
@@ -471,9 +475,12 @@ async fn v2_ready_ack_can_commit_the_seller_without_confirming_the_buyer() {
         vec![],
         8,
         None,
-        Some(ApplicationResponder::new(vec![
-            buyer_ingress.readiness_route(|member| member.id == "seller", hold_limit),
-        ])),
+        Some(ApplicationResponder::new(vec![auction_route(
+            buyer_ingress.replies(),
+            EpochTopic::Readiness,
+            |member| member.id == "seller",
+            hold_limit,
+        )])),
     )
     .await
     .unwrap();
@@ -483,9 +490,12 @@ async fn v2_ready_ack_can_commit_the_seller_without_confirming_the_buyer() {
         vec![buyer.address().to_string()],
         8,
         None,
-        Some(ApplicationResponder::new(vec![
-            seller_ingress.readiness_route(|member| member.id == "buyer", hold_limit),
-        ])),
+        Some(ApplicationResponder::new(vec![auction_route(
+            seller_ingress.replies(),
+            EpochTopic::Readiness,
+            |member| member.id == "buyer",
+            hold_limit,
+        )])),
     )
     .await
     .unwrap();

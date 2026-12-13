@@ -8,6 +8,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from selected_host_paths import HOSTS, MODULES, host_paths, module_owner
+
 ROOT = Path(__file__).resolve().parents[1]
 HOST_PARTS = {"control-plane", "cli", "xtask", "scheduler"}
 # Generated host compositions supply this probe crate to the provider adapter.
@@ -64,6 +66,22 @@ def source_files(package: Path):
         yield lib
 
 
+def host_path_errors(root: Path, selected: list[str], external_queue: bool) -> list[str]:
+    errors = []
+    selected_set = set(selected)
+    for side in HOSTS:
+        try:
+            actual = host_paths(root, selected, side, external_queue=external_queue)
+        except ValueError as error:
+            errors.append(f"{side} host source scan: {error}")
+            continue
+        for host, source in sorted(actual):
+            owner = module_owner(Path(source))
+            reason = "production host inclusion" if owner in selected_set else "production host includes omitted module"
+            errors.append(f"{owner}: {side} {reason}: {host} -> {source}")
+    return errors
+
+
 def check(root: Path, selected: list[str], external: dict[str, Path] | None = None) -> list[str]:
     errors = []
     external = external or {}
@@ -75,10 +93,14 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
     unknown.extend(sorted(selected_set - roots.keys()))
     if unknown:
         errors.append(f"selected modules have no standalone Cargo crate: {', '.join(unknown)}")
-    for module_id in sorted(selected_set & roots.keys()):
+    external_queue = False
+    for module_id in sorted(roots.keys() - set(unknown)):
         package = roots[module_id]
         manifest_path = package / "Cargo.toml"
         manifest = read_manifest(manifest_path)
+        if module_id in external:
+            metadata = manifest["package"].get("metadata", {}).get("nanofaas", {})
+            external_queue |= metadata.get("role") == "queue"
         own_crate = rust_name(manifest.get("lib", {}).get("name", manifest["package"]["name"]))
         allowed_imports = {
             own_crate,
@@ -112,12 +134,13 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
                 if any(part in HOST_PARTS for part in destination.parts):
                     errors.append(f"{module_id}: {kind} dependency {dep_name} points into host crate {destination}")
                     continue
+                if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
+                    errors.append(f"{module_id}: path dependency {dep_name} reaches another module implementation")
+                    continue
                 dep_manifest = destination / "Cargo.toml"
                 if not dep_manifest.is_file():
                     errors.append(f"{module_id}: {kind} path dependency {dep_name} has no Cargo.toml")
                     continue
-                if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
-                    errors.append(f"{module_id}: path dependency {dep_name} reaches another module implementation")
                 queue.append(dep_manifest)
 
         descriptor = package / "module.properties"
@@ -162,7 +185,7 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
                 )
                 if not empty_commands:
                     errors.append(f"{module_id}: cli=false must expose an empty cli::COMMANDS")
-    return errors
+    return errors + host_path_errors(root, selected, external_queue)
 
 
 def self_test() -> bool:
@@ -170,15 +193,15 @@ def self_test() -> bool:
     import tempfile
 
     def fixture(module_source="", api_source="//! API\n", cli_source="pub const COMMANDS: &[&str] = &[];\n",
-                manifest_extra="", descriptor="cli=false\n"):
+                manifest_extra="", descriptor="cli=false\n", module_id="sample"):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
-        package = root / "platform/modules/sample"
+        package = root / MODULES / module_id
         (package / "src").mkdir(parents=True)
         (package / "api").mkdir()
         (package / "cli").mkdir()
         (package / "Cargo.toml").write_text(
-            '[package]\nname="nanofaas-sample"\nversion="0.1.0"\nedition="2024"\n'
+            f'[package]\nname="nanofaas-{module_id}"\nversion="0.1.0"\nedition="2024"\n'
             + manifest_extra,
             encoding="utf-8",
         )
@@ -223,7 +246,91 @@ def self_test() -> bool:
             print("self-test passed: generated host adapter import is allowed")
     finally:
         temp.cleanup()
+    temp, root = fixture(module_id="async-queue", module_source="mod strategy;\n")
+    with temp:
+        selected_path_mutations(root)
+    print("self-test passed: selected host source paths")
     return passed
+
+
+def selected_path_mutations(root: Path):
+    import json
+
+    selected = ["async-queue"]
+    source = MODULES / "async-queue/src/strategy.rs"
+    (root / source).write_text("pub struct Strategy;\n", encoding="utf-8")
+    host = Path("crates/control-plane/src/lib.rs")
+    (root / host).parent.mkdir(parents=True)
+    baseline = '''
+        #[cfg(test)]
+        mod tests {
+            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../platform/modules/async-queue/src/strategy.rs"));
+        }
+        #[cfg(all(feature = "async-queue", not(composed_modules)))]
+        #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+        mod direct;
+        #[cfg(feature = "omitted")]
+        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        mod missing;
+        /* #[path = "../../../platform/modules/async-queue/src/strategy.rs"] mod commented; */
+        const EXAMPLE: &str = r#"include!("../../../platform/modules/async-queue/src/strategy.rs");"#;
+    '''
+    (root / host).write_text(baseline, encoding="utf-8")
+    assert not host_paths(root, selected, "server")
+    assert not check(root, selected)
+
+    omitted = root / MODULES / "omitted"
+    omitted.mkdir()
+    (omitted / "Cargo.toml").write_text("deliberately invalid", encoding="utf-8")
+    assert not check(root, selected)
+    (root / host).write_text(baseline + '''
+        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        mod missing;
+    ''', encoding="utf-8")
+    errors = check(root, selected)
+    assert len(errors) == 1 and "production host includes omitted module" in errors[0], errors
+
+    mutations = [
+        '''#[cfg(all(composed_modules, feature = "async-queue"))]
+           #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+           mod duplicate;''',
+        '''#[cfg(composed_modules)]
+           include!(r"../../../platform/modules/async-queue/src/../src/strategy.rs");''',
+        '''#[cfg_attr(composed_modules, path = "../../../platform/modules/async-queue/src/strategy.rs")]
+           mod duplicate;''',
+        '''#[cfg(all(unix, debug_assertions))]
+           mod active {
+               #[path = "../../../../platform/modules/async-queue/src/strategy.rs"]
+               mod duplicate;
+           }''',
+    ]
+    pair = (host.as_posix(), source.as_posix())
+    for mutation in mutations:
+        (root / host).write_text(baseline + mutation, encoding="utf-8")
+        actual = host_paths(root, selected, "server")
+        assert actual == {pair}, actual
+        errors = check(root, selected)
+        assert errors == [f"async-queue: server production host inclusion: {host} -> {source}"], errors
+
+    old_inventory = root / "scripts/host-module-paths.json"
+    old_inventory.parent.mkdir()
+    row = {"side": "server", "module": "async-queue", "host": host.as_posix(),
+           "source": source.as_posix(), "removal": "3.2"}
+    old_inventory.write_text(json.dumps([row]), encoding="utf-8")
+    # Even restoring an old migration exception cannot admit a production edge.
+    errors = check(root, selected)
+    assert errors == [f"async-queue: server production host inclusion: {host} -> {source}"], errors
+    (root / host).write_text(baseline, encoding="utf-8")
+    cli = Path("crates/cli/src/main.rs")
+    (root / cli).parent.mkdir(parents=True)
+    (root / cli).write_text(
+        '#[cfg(feature = "recipe")]\n#[path = "../../../platform/modules/async-queue/cli/mod.rs"] mod commands;\n',
+        encoding="utf-8",
+    )
+    errors = check(root, selected)
+    assert errors == [
+        f"async-queue: cli production host inclusion: {cli} -> platform/modules/async-queue/cli/mod.rs"
+    ], errors
 
 
 def main(argv=None) -> int:

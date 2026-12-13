@@ -396,6 +396,27 @@ where
         entry: PendingEntry<Arc<T>>,
         per_function_cap: usize,
     ) -> Result<SchedulingTicket, PendingEntry<Arc<T>>> {
+        self.admit(entry, per_function_cap, std::convert::identity)
+    }
+
+    /// The second timestamp is the reservation time. The ticket clock remains
+    /// authoritative for eligibility, ordering, retries and deadlines.
+    #[allow(clippy::result_large_err)]
+    pub fn enqueue_observed(
+        &self,
+        entry: PendingEntry<Arc<T>>,
+        per_function_cap: usize,
+    ) -> Result<(SchedulingTicket, Instant), PendingEntry<Arc<T>>> {
+        self.admit(entry, per_function_cap, |ticket| (ticket, (self.now)()))
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn admit<R>(
+        &self,
+        entry: PendingEntry<Arc<T>>,
+        per_function_cap: usize,
+        accepted: impl FnOnce(SchedulingTicket) -> R,
+    ) -> Result<R, PendingEntry<Arc<T>>> {
         assert!(per_function_cap > 0, "perFunctionCap must be positive");
         let now = (self.now)();
         let accepted = {
@@ -428,8 +449,9 @@ where
                 return Err(removed);
             }
             state.track(&ticket);
+            let result = accepted(ticket);
             state.blocked.clear();
-            ticket
+            result
         };
         self.worker.wake();
         Ok(accepted)

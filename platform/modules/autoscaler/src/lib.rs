@@ -8,3 +8,5 @@ pub mod cli;
 pub mod scaling_decision;
 #[cfg(feature = "server")]
 pub mod scaling_observation;
+#[cfg(feature = "server")]
+pub mod worker;

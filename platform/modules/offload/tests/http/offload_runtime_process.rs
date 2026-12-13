@@ -191,8 +191,11 @@ async fn one_shot_routes_mount_only_when_enabled_and_start_unconfigured() {
             assert_eq!(*endpoint, json!({}), "state {state}");
         }
         if state == "LEFT" {
-            let occupied = std::net::TcpListener::bind(p2p_address)
-                .expect("leaving releases the P2P listener");
+            // P2P listens on the wildcard address. Darwin can allow a wildcard
+            // listener alongside one bound only to loopback on the same port.
+            let occupied =
+                std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, p2p_address.port()))
+                    .expect("leaving releases the P2P listener");
             assert_eq!(set_state("ACTIVE").await.status, 409);
             let response = request(api, "GET", STATUS, &[], &[]).await;
             assert_eq!(response.status, 200, "{}", response.text());

@@ -3,9 +3,20 @@ use super::*;
 
 #[tokio::test(start_paused = true)]
 async fn maintenance_reaps_after_500ms_and_stops_after_join() {
-    let mut config = Config::default();
-    config.sync_queue.throughput_window_nanos = 0;
-    let module = SyncQueueModule::new(&config, AdmissionProfile::SyncQueue).unwrap();
+    let module = SyncQueueModule::new(
+        SyncQueueRuntimeSettings {
+            enabled: true,
+            admission_enabled: true,
+            max_estimated_wait_nanos: 0,
+            max_queue_wait_nanos: 0,
+            retry_after_seconds: 1,
+        },
+        10,
+        0,
+        1,
+        true,
+    )
+    .unwrap();
     module.record_dispatched("old", EpochTime::new(0, 0));
     assert_eq!(module.estimator.retention_snapshot().function_states, 1);
     tokio::task::yield_now().await;

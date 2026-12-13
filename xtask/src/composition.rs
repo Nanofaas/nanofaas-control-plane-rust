@@ -80,6 +80,11 @@ impl Composition {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let target = std::env::temp_dir();
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        // Cargo resolves the workspace through its physical path. Use that same
+        // path for external dependencies even when TMPDIR is a symlink.
+        let target = target
+            .canonicalize()
+            .map_err(|e| format!("resolving temporary directory {}: {e}", target.display()))?;
         let root = loop {
             let path = target.join(format!(
                 "nanofaas-recipe-{}-{}",
@@ -208,6 +213,14 @@ impl Composition {
                         .unwrap()
                         .push(Value::String("nanofaas-sync-queue/runtime-config".into()));
                 }
+                if id == "forecasting" && side == "server" {
+                    for feature in ["runtime-config", "forecasting-wasm"] {
+                        manifest["features"][feature]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(Value::String(format!("nanofaas-forecasting/{feature}")));
+                    }
+                }
                 if side == "server" {
                     let source = root.join("platform/modules").join(id).join("Cargo.toml");
                     let package: Value =
@@ -318,6 +331,7 @@ mod tests {
         let repo = crate::modules::repository_root().unwrap();
         let original = crate::hash_file(&repo.join("Cargo.lock")).unwrap();
         let workspace = Composition::prepare(&repo, &["async-queue".to_owned()]).unwrap();
+        assert_eq!(workspace.path(), workspace.path().canonicalize().unwrap());
         assert!(
             !workspace
                 .path()

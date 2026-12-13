@@ -16,19 +16,19 @@ use jiff::Timestamp;
 ///
 /// Regular outcomes borrow their existing status literal; catch-up outcomes
 /// own one formatted status.
-pub(super) struct Sample {
-    pub(super) epoch: i64,
-    pub(super) node_id: Arc<str>,
-    pub(super) incarnation: Arc<str>,
-    pub(super) status: Cow<'static, str>,
-    pub(super) censored: bool,
-    pub(super) elapsed: Duration,
-    pub(super) at: Timestamp,
+pub struct Sample {
+    pub epoch: i64,
+    pub node_id: Arc<str>,
+    pub incarnation: Arc<str>,
+    pub status: Cow<'static, str>,
+    pub censored: bool,
+    pub elapsed: Duration,
+    pub at: Timestamp,
 }
 
 impl Sample {
     /// Record the epochs skipped before resuming at `epoch`.
-    pub(super) fn catch_up(epoch: i64, last_prepared: Option<i64>, at: Timestamp) -> Self {
+    pub fn catch_up(epoch: i64, last_prepared: Option<i64>, at: Timestamp) -> Self {
         let skipped = (i128::from(epoch) - i128::from(last_prepared.unwrap_or(-1)) - 1).max(0);
         Self {
             epoch,
@@ -43,9 +43,9 @@ impl Sample {
 }
 
 /// A retained sample together with its process-global cursor.
-pub(super) struct Entry {
-    pub(super) cursor: i64,
-    pub(super) sample: Sample,
+pub struct Entry {
+    pub cursor: i64,
+    pub sample: Sample,
 }
 
 struct State {
@@ -54,7 +54,7 @@ struct State {
 }
 
 /// A bounded FIFO shared by the epoch owner (writer) and HTTP readers.
-pub(super) struct EventLog {
+pub struct EventLog {
     capacity: usize,
     state: Mutex<State>,
 }
@@ -62,7 +62,7 @@ pub(super) struct EventLog {
 impl EventLog {
     /// `capacity` is trusted: callers pass a nonzero bound (10,000 in
     /// production, small values in tests). The deque is lazily allocated.
-    pub(super) fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
             state: Mutex::new(State {
@@ -73,7 +73,7 @@ impl EventLog {
     }
 
     /// Append one sample, evicting the oldest entry once the bound is reached.
-    pub(super) fn record(&self, sample: Sample) {
+    pub fn record(&self, sample: Sample) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let cursor = state.cursor.checked_add(1).expect("event cursor overflow");
         state.cursor = cursor;
@@ -89,7 +89,7 @@ impl EventLog {
     /// The caller validates `limit` (`1..=1000`). Only the `Arc` handles are
     /// cloned while the lock is held, so repeated strings and full entries are
     /// not copied under it.
-    pub(super) fn page(&self, epoch: i64, after: i64, limit: usize) -> Vec<Arc<Entry>> {
+    pub fn page(&self, epoch: i64, after: i64, limit: usize) -> Vec<Arc<Entry>> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state
             .entries

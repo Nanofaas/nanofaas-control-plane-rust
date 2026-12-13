@@ -65,6 +65,31 @@ CLI riporta la selezione completa, le feature Cargo, la revisione, il target,
 il profilo, le dimensioni e SHA-256. La pubblicazione è separata per artefatto.
 Se la seconda build fallisce, il server può essere già presente.
 
+## Verifica continua del contratto Java
+
+La CI di push e pull request verifica le tre ricette contro il commit
+`848c842156e41e2ac1263815e39059600245a526`. Il workflow
+[Java CLI contract](../../.github/workflows/cli-api.yml) esegue lo stesso
+controllo ogni lunedì alle 05:21 UTC e su richiesta. Risolve `main` Java una
+volta, registra lo SHA e lo usa sia per il checkout sia per le sonde.
+L’esecuzione programmata include solo la verifica CLI, con permessi di
+lettura e senza segreti di pubblicazione.
+
+Per ripetere una verifica programmata, usare un checkout Java separato
+allo SHA registrato nel log e riutilizzare i tre binari già compilati.
+
+```sh
+python3 scripts/verify-cli-api.py --java-root "$JAVA_ROOT" --bin-root target/check \
+  --expected-java-sha "$JAVA_SHA"
+python3 -m unittest discover -s scripts -p 'test_cli_reference.py'
+```
+
+Il verificatore segnala separatamente un checkout o un oracolo Java
+incompatibile, le coppie metodo e percorso mancanti in Java o in Rust
+e i comportamenti diversi osservati eseguendo la CLI Rust contro il server
+simulato. La suite Python esercita anche il rifiuto di una rotta rimossa
+dal documento Java.
+
 ## Comandi
 
 | Ricetta | Funzioni disponibili |

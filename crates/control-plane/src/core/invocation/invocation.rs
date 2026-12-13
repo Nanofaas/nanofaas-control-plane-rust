@@ -227,11 +227,7 @@ impl TerminalAnswer {
                 .is_some_and(|code| (200..=599).contains(&code))
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     pub(crate) fn attribute_execution_node(&mut self, node: &str) {
         if !crate::java_text::java_is_blank(node)
             && node.encode_utf16().count() <= 256
@@ -457,6 +453,20 @@ pub fn filtered_caller_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
     application_request_headers(headers)
         .map(|(name, value)| (name.as_str().to_owned(), latin1_header_value(value)))
         .collect()
+}
+
+#[cfg(feature = "ordinary-offload-preview")]
+pub(crate) fn ordinary_forward(
+    target: crate::offload_api::OrdinaryTarget,
+    name: &str,
+    caller: &HeaderMap,
+) -> crate::offload_api::OrdinaryCloudForward {
+    crate::offload_api::OrdinaryCloudForward::new(
+        target,
+        name,
+        caller,
+        crate::offload_http::visit_application_headers,
+    )
 }
 
 pub(crate) fn application_request_headers(
@@ -3393,27 +3403,13 @@ pub struct OrdinaryPressure {
 #[derive(Debug, Clone)]
 pub enum DispatchInput {
     External(Bytes),
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     TerminalCloudHttp(Bytes),
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     TerminalCloudEcho(Arc<RawValue>),
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     PlannedRemote(Bytes, Box<crate::offload_invocation::TerminalForward>),
     /// A generation-checked ordinary hop. Unlike `PlannedRemote`, it carries no
     /// one-shot epoch fence.
@@ -3424,10 +3420,7 @@ pub enum DispatchInput {
     /// EST_WAIT. TIMEOUT and every other refusal keep the local path.
     #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
     PlannedOrdinaryPressure(Box<OrdinaryPressure>),
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::TerminalForward>),
     Local(Arc<RawValue>),
 }
@@ -3435,10 +3428,7 @@ pub enum DispatchInput {
 impl DispatchInput {
     pub(crate) fn bypasses_local_capacity(&self) -> bool {
         match self {
-            #[cfg(any(
-                offload_one_shot,
-                all(test, unix, feature = "forecasting", offload_profiles)
-            ))]
+            #[cfg(offload_one_shot)]
             Self::PlannedRemote(..) => true,
             #[cfg(feature = "ordinary-offload-preview")]
             Self::PlannedOrdinaryCloud(..) => true,
@@ -3451,10 +3441,7 @@ impl DispatchInput {
         &mut self,
         offload: Option<crate::offload_api::OffloadTrigger>,
     ) -> bool {
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         if let Self::PlannedLocalThenCloud(body, forward) = self {
             *self = if let Some(trigger) = offload {
                 let mut forward = forward.clone();
@@ -4057,11 +4044,7 @@ fn spawn_attempt(
         trace_id,
     };
     let shared = Arc::clone(shared);
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let generation = context.generation;
     in_flight.spawn(async move {
         // This transport keeps the canonical input charged until its future is
@@ -4102,21 +4085,13 @@ fn spawn_attempt(
                 let answer = if let Some(slot) = &slot {
                     dispatch(&shared, attempt_context, slot.generation()).await
                 } else {
-                    #[cfg(any(
-                        offload_one_shot,
-                        feature = "ordinary-offload-preview",
-                        all(test, unix, feature = "forecasting", offload_profiles)
-                    ))]
+                    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
                     {
                         let target = FunctionGeneration::new(&attempt_ownership.name, generation)
                             .expect("admitted function generation");
                         dispatch_cloud(&shared, attempt_context, &target).await
                     }
-                    #[cfg(not(any(
-                        offload_one_shot,
-                        feature = "ordinary-offload-preview",
-                        all(test, unix, feature = "forecasting", offload_profiles)
-                    )))]
+                    #[cfg(not(any(offload_one_shot, feature = "ordinary-offload-preview")))]
                     unreachable!("only a terminal forward bypasses the local lease")
                 };
                 drop(input_reference);
@@ -4370,11 +4345,7 @@ async fn dispatch(
                 event.emit(&shared.config.logging);
                 local_answer(input)
             }
-            #[cfg(any(
-                offload_one_shot,
-                feature = "ordinary-offload-preview",
-                all(test, unix, feature = "forecasting", offload_profiles)
-            ))]
+            #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
             DispatchInput::TerminalCloudEcho(input) => {
                 let mut answer = local_answer(input);
                 answer.attribute_execution_node("cloud");
@@ -4427,15 +4398,12 @@ async fn dispatch(
                 };
                 let mut context = context;
                 let endpoint = DispatchReplica::endpoint_url(&replica);
-                #[cfg(any(
-                    offload_one_shot,
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(offload_one_shot)]
                 let local_fence = match &context.input {
                     DispatchInput::PlannedLocal(_, fence) => Some(fence.clone()),
                     _ => None,
                 };
-                #[cfg(all(test, unix, feature = "forecasting", offload_profiles))]
+                #[cfg(all(test, offload_one_shot))]
                 let endpoint = if local_fence.is_some() {
                     provider
                         .test_invocation_endpoint(&endpoint)
@@ -4443,35 +4411,21 @@ async fn dispatch(
                 } else {
                     endpoint
                 };
-                #[cfg(any(
-                    offload_one_shot,
-                    feature = "ordinary-offload-preview",
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
                 let execution_node = match &context.input {
                     DispatchInput::TerminalCloudHttp(_) => Some("cloud"),
-                    #[cfg(any(
-                        offload_one_shot,
-                        all(test, unix, feature = "forecasting", offload_profiles)
-                    ))]
+                    #[cfg(offload_one_shot)]
                     DispatchInput::PlannedLocal(..) => {
                         local_fence.as_ref().map(|fence| fence.local_node())
                     }
                     _ => None,
                 };
-                #[cfg(any(
-                    offload_one_shot,
-                    feature = "ordinary-offload-preview",
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
                 let proof_budget = Duration::from_millis(context.spec.timeout_ms.max(1) as u64);
                 context.spec.endpoint_url = Some(endpoint);
                 let outcome = dispatch_http_outcome(shared, context, deadline, || {
                     let mut mark = || active() && DispatchReplica::mark_dispatched(&mut replica);
-                    #[cfg(any(
-                        offload_one_shot,
-                        all(test, unix, feature = "forecasting", offload_profiles)
-                    ))]
+                    #[cfg(offload_one_shot)]
                     if let Some(fence) = &local_fence {
                         return fence
                             .admit(generation, mark)
@@ -4481,11 +4435,7 @@ async fn dispatch(
                     mark().then_some(()).ok_or(PoolError::AdmissionRefused)
                 })
                 .await;
-                #[cfg(any(
-                    offload_one_shot,
-                    feature = "ordinary-offload-preview",
-                    all(test, unix, feature = "forecasting", offload_profiles)
-                ))]
+                #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
                 if let HttpDispatch::ReceivedError(mut answer) = outcome {
                     // The exchange has finished. A failed or slow receipt
                     // probe must leave the already decoded answer intact.
@@ -4903,31 +4853,21 @@ async fn dispatch_http_outcome(
     }
 }
 
-#[cfg(any(
-    offload_one_shot,
-    feature = "ordinary-offload-preview",
-    all(test, unix, feature = "forecasting", offload_profiles)
-))]
+#[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
 async fn dispatch_cloud(
     shared: &Arc<InvocationShared>,
     mut context: AttemptContext,
     target: &FunctionGeneration,
 ) -> TerminalAnswer {
     let (endpoint, trigger) = match &context.input {
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         DispatchInput::PlannedRemote(_, forward) => (forward.endpoint.clone(), forward.trigger),
         #[cfg(feature = "ordinary-offload-preview")]
         DispatchInput::PlannedOrdinaryCloud(_, cloud) => (cloud.endpoint.clone(), cloud.trigger),
         _ => unreachable!("only a terminal forward bypasses the local lease"),
     };
     context.spec.endpoint_url = Some(endpoint);
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     let fence = match &context.input {
         DispatchInput::PlannedRemote(_, forward) => Some(forward.fence.clone()),
         _ => None,
@@ -4937,10 +4877,7 @@ async fn dispatch_cloud(
     context.spec.timeout_ms = timeout_ms;
     let exchange = dispatch_attempt(shared, context, || {
         let is_current = || shared.generation_is_current(&target.function, target.id);
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         if let Some(fence) = fence {
             return fence
                 .admit(target, is_current)
@@ -5001,43 +4938,22 @@ async fn dispatch_attempt(
         idempotency_header,
         trace_id,
     } = context;
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let mut cloud_forward = None;
-    #[cfg(any(
-        offload_one_shot,
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(offload_one_shot)]
     let mut route_fence = None;
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let terminal_cloud = matches!(&input, DispatchInput::TerminalCloudHttp(_));
     let body = match input {
         DispatchInput::External(body) => body,
-        #[cfg(any(
-            offload_one_shot,
-            feature = "ordinary-offload-preview",
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
         DispatchInput::TerminalCloudHttp(body) => body,
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         DispatchInput::PlannedLocal(body, fence) => {
             route_fence = Some(fence);
             body
         }
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         DispatchInput::PlannedRemote(body, forward) => {
             route_fence = Some(forward.fence);
             cloud_forward = Some((forward.target, forward.headers));
@@ -5049,18 +4965,11 @@ async fn dispatch_attempt(
             body
         }
 
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         DispatchInput::PlannedLocalThenCloud(..) => unreachable!("resolved at admission"),
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
         DispatchInput::PlannedOrdinaryPressure(..) => unreachable!("resolved at admission"),
-        #[cfg(any(
-            offload_one_shot,
-            feature = "ordinary-offload-preview",
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
         DispatchInput::TerminalCloudEcho(_) => unreachable!("terminal cloud echo stays local"),
         DispatchInput::Local(_) => {
             return Ok(HttpDispatch::Outcome(TerminalAnswer::error(
@@ -5086,11 +4995,7 @@ async fn dispatch_attempt(
     let mut lease = match shared.pool.acquire(endpoint).await {
         Ok(lease) => lease,
         Err(error) => {
-            #[cfg(any(
-                offload_one_shot,
-                feature = "ordinary-offload-preview",
-                all(test, unix, feature = "forecasting", offload_profiles)
-            ))]
+            #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
             if cloud_forward.is_some() {
                 return Err(error.to_string());
             }
@@ -5104,25 +5009,13 @@ async fn dispatch_attempt(
         .header("x-execution-id", execution_id.as_str())
         .header("x-dispatch-attempt", attempt.to_string())
         .header("content-type", "application/json");
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let cloud = cloud_forward.is_some();
     // The local execution owns idempotency. Cloud receives a single invocation,
     // with an independent remote execution ID.
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let idempotency_header = if cloud { None } else { idempotency_header };
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let cloud_target = cloud_forward.map(|(target, headers)| {
         builder
             .headers_mut()
@@ -5173,11 +5066,7 @@ async fn dispatch_attempt(
         Ok(body) => Ok(body),
         Err(PoolError::Response(message)) => Err(message),
         Err(error) => {
-            #[cfg(any(
-                offload_one_shot,
-                feature = "ordinary-offload-preview",
-                all(test, unix, feature = "forecasting", offload_profiles)
-            ))]
+            #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
             if cloud {
                 return Err(error.to_string());
             }
@@ -5190,26 +5079,16 @@ async fn dispatch_attempt(
         received_wall,
         received_mono,
     } = response_head.expect("a body result has a response head");
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     if let Some(target) = cloud_target {
         let expected_node = {
-            #[cfg(any(
-                offload_one_shot,
-                all(test, unix, feature = "forecasting", offload_profiles)
-            ))]
+            #[cfg(offload_one_shot)]
             {
                 route_fence
                     .as_ref()
                     .map(crate::offload_invocation::RouteFence::remote_node)
             }
-            #[cfg(not(any(
-                offload_one_shot,
-                all(test, unix, feature = "forecasting", offload_profiles)
-            )))]
+            #[cfg(not(offload_one_shot))]
             {
                 None
             }
@@ -5251,20 +5130,13 @@ async fn dispatch_attempt(
             HttpDispatch::Outcome(answer)
         });
     };
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(test, unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     let answer = {
         let mut answer = answer;
         if terminal_cloud {
             answer.attribute_execution_node("cloud");
         }
-        #[cfg(any(
-            offload_one_shot,
-            all(test, unix, feature = "forecasting", offload_profiles)
-        ))]
+        #[cfg(offload_one_shot)]
         if let Some(fence) = route_fence {
             answer.attribute_execution_node(fence.local_node());
         }
@@ -5824,7 +5696,7 @@ mod tests {
     fn ordinary_pressure_keeps_local_raw_input_until_redirect() {
         let input: Arc<RawValue> = Arc::from(RawValue::from_string("[ 12, 34 ]".into()).unwrap());
         let target = crate::offload_api::OrdinaryTarget::pressure(
-            &crate::config::OrdinaryOffloadConfig::default(),
+            (&crate::config::OrdinaryOffloadConfig::default()).into(),
             Some(&nanofaas_protocol::OffloadPolicy {
                 enabled: None,
                 target_url: Some("http://127.0.0.1:8080".into()),
@@ -5839,11 +5711,7 @@ mod tests {
                 metadata: Some(BTreeMap::from([("trace".into(), "fixture".into())])),
                 headers: BTreeMap::new(),
             },
-            forward: crate::offload_api::OrdinaryCloudForward::new(
-                target,
-                "echo",
-                &HeaderMap::new(),
-            ),
+            forward: crate::invocation::ordinary_forward(target, "echo", &HeaderMap::new()),
         }));
 
         let mut queued = candidate.clone();
@@ -6142,11 +6010,7 @@ mod tests {
         assert!(terminal["finishedAt"].is_string());
     }
 
-    #[cfg(any(
-        offload_one_shot,
-        feature = "ordinary-offload-preview",
-        all(unix, feature = "forecasting", offload_profiles)
-    ))]
+    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     #[tokio::test]
     async fn waiter_timeout_reads_the_confirmed_node_after_terminal_settlement() {
         for outcome_bytes in [1, Config::default().outcome_bytes] {

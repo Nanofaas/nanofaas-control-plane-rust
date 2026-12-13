@@ -26,7 +26,7 @@ use crate::offload_settings::LogicalWindow;
 type Request = Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
 type SendRequest = Arc<dyn Fn(String, Arc<[u8]>) -> Request + Send + Sync>;
 
-pub(crate) struct ScheduleTransport {
+pub struct ScheduleTransport {
     local: LocalContact,
     membership: Membership,
     send: SendRequest,
@@ -61,10 +61,10 @@ pub(super) struct Packet {
 }
 
 #[derive(Clone)]
-pub(crate) struct ScheduleInbox(mpsc::Sender<Packet>);
+pub struct ScheduleInbox(mpsc::Sender<Packet>);
 
 impl ScheduleInbox {
-    pub(crate) fn enqueue(&self, sender: &str, bytes: &[u8]) -> Option<oneshot::Receiver<Vec<u8>>> {
+    pub fn enqueue(&self, sender: &str, bytes: &[u8]) -> Option<oneshot::Receiver<Vec<u8>>> {
         if bytes.is_empty() || bytes.len() > super::initiation_codec::MAX_PACKET_BYTES {
             return None;
         }
@@ -82,7 +82,7 @@ impl ScheduleInbox {
 impl ScheduleTransport {
     /// The caller binds the initiation topic separately from auction requests.
     /// The supplied future must be cancellable by dropping it.
-    pub(crate) fn new<F>(
+    pub fn new<F>(
         local: impl Fn() -> Option<PeerContact> + Send + Sync + 'static,
         membership: impl Fn() -> Members + Send + Sync + 'static,
         send: impl Fn(String, Arc<[u8]>) -> F + Send + Sync + 'static,
@@ -700,10 +700,13 @@ async fn v2_scheduled_packets_use_the_selected_peer_application_channel() {
         vec![],
         8,
         None,
-        Some(ApplicationResponder::new(vec![ingress.route(
-            move |member| member.id == "edge-a" && selected.load(Ordering::Acquire),
-            Duration::from_secs(2),
-        )])),
+        Some(ApplicationResponder::new(vec![
+            crate::offload_runtime::schedule_route(
+                ingress.replies(),
+                move |member| member.id == "edge-a" && selected.load(Ordering::Acquire),
+                Duration::from_secs(2),
+            ),
+        ])),
     )
     .await
     .unwrap();

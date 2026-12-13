@@ -9,27 +9,23 @@ mod exchange;
 
 #[path = "offload_epoch_service.rs"]
 mod service;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use service::ClockHealth;
-pub(crate) use service::LogicalEpochService;
-#[cfg(offload_one_shot)]
-pub(crate) use service::ScheduleInbox;
-#[cfg(all(test, feature = "forecasting", offload_profiles))]
-pub(crate) use service::legacy_timing_test_service;
-#[cfg(all(feature = "forecasting", offload_profiles))]
-pub(crate) use service::{PeerContact, ScheduleTransport};
-#[path = "offload_route_view.rs"]
-mod route_view;
-pub(crate) use route_view::{InvocationRoute, RouteView};
+use crate::offload_route_view as route_view;
+pub use route_view::{InvocationRoute, RouteView};
 use route_view::{LegacyRouteClock, RoutePublication};
+pub use service::ClockHealth;
+pub use service::LogicalEpochService;
+pub use service::ScheduleInbox;
+#[cfg(all(test, offload_one_shot))]
+pub(crate) use service::legacy_timing_test_service;
+pub use service::{PeerContact, ScheduleTransport};
 
-use crate::AppState;
-use crate::offload_actuation::{ActuationError, EpochActuation, LegacyWindow};
+use crate::offload_actuation::EpochHost;
+use crate::offload_actuation::{ActuationError, EpochActuation};
 use crate::offload_auction_state::AuctionState;
+use crate::offload_configured_epoch::LegacyWindow;
 use crate::offload_coordinator::{ClosedAuction, EpochCoordinator};
 use crate::offload_readiness::Readiness;
-#[cfg(offload_one_shot)]
-pub(crate) use crate::offload_round_inbox::EpochTopic;
+pub use crate::offload_round_inbox::EpochTopic;
 use crate::offload_round_inbox::Receipt;
 use crate::offload_router::PlanRouter;
 use crate::offload_settings::Snapshot;
@@ -52,7 +48,7 @@ impl Pending {
         }
     }
 
-    async fn prepare_local(&mut self, state: &AppState) -> Result<(), ActuationError> {
+    async fn prepare_local(&mut self, state: &dyn EpochHost) -> Result<(), ActuationError> {
         let forecasts = self
             .forecasts
             .iter()
@@ -70,7 +66,7 @@ struct Active {
     configuration: Option<Arc<Snapshot>>,
 }
 
-pub(crate) struct LogicalEpochs {
+pub struct LogicalEpochs {
     session: Option<Arc<str>>,
     drain_grace: Duration,
     preparation_budget: Duration,
@@ -87,7 +83,7 @@ pub(crate) struct LogicalEpochs {
 }
 
 impl LogicalEpochs {
-    pub(crate) fn new(
+    pub fn new(
         session: String,
         drain_grace: Duration,
         preparation_budget: Duration,
@@ -101,8 +97,7 @@ impl LogicalEpochs {
         )
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
-    pub(crate) fn unclaimed(
+    pub fn unclaimed(
         drain_grace: Duration,
         preparation_budget: Duration,
         peer_timeout: Duration,
@@ -135,9 +130,9 @@ impl LogicalEpochs {
 
     /// Accept a finished negotiation, releasing any expired partial activation first.
     /// Successful and still-preparing epochs keep their existing handoff rules.
-    pub(crate) async fn stage(
+    pub async fn stage(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         mut coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
         local_fallback: bool,
@@ -195,9 +190,9 @@ impl LogicalEpochs {
 
     /// Stage a sessionless V1 auction. The caller supplies the monotonic
     /// projection of the frozen UTC window; readiness closes at its start.
-    pub(crate) async fn stage_v1(
+    pub async fn stage_v1(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         mut coordinator: EpochCoordinator,
         forecasts: BTreeMap<String, f64>,
         local_fallback: bool,
@@ -247,7 +242,7 @@ impl LogicalEpochs {
 
     async fn install_pending(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         pending: Pending,
         receipts: ClosedAuction,
         activation_deadline: tokio::time::Instant,
@@ -271,7 +266,7 @@ impl LogicalEpochs {
     }
 
     fn accepts_session(&self, session: &str) -> bool {
-        !crate::java_text::java_is_blank(session)
+        !nanofaas_core_api::java_text::java_is_blank(session)
             && (self.session.is_some() || self.latest.is_none())
             && self
                 .session
@@ -320,12 +315,7 @@ impl LogicalEpochs {
             })
     }
 
-    pub(crate) fn replay_auction_receipt(
-        &self,
-        peer: &str,
-        bytes: &[u8],
-        peers_current: bool,
-    ) -> Receipt {
+    pub fn replay_auction_receipt(&self, peer: &str, bytes: &[u8], peers_current: bool) -> Receipt {
         self.last_closed
             .as_ref()
             .map_or(Receipt::Rejected, |closed| {
@@ -333,11 +323,11 @@ impl LogicalEpochs {
             })
     }
 
-    pub(crate) fn router(&self) -> Option<&PlanRouter> {
+    pub fn router(&self) -> Option<&PlanRouter> {
         self.active.as_ref()?.actuation.router().map(Arc::as_ref)
     }
 
-    pub(crate) fn route_view(&self) -> RouteView {
+    pub fn route_view(&self) -> RouteView {
         RouteView(self.routes.subscribe())
     }
 
@@ -386,9 +376,9 @@ impl LogicalEpochs {
 
     /// Transfer the old route out of service before changing any allocation.
     /// Keep ownership in this driver across awaits so cancellation can be retried.
-    pub(crate) async fn activate_local(
+    pub async fn activate_local(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         session: &str,
         epoch: i64,
     ) -> Result<(), ActuationError> {
@@ -458,9 +448,9 @@ impl LogicalEpochs {
 
     /// Prepare the staged V1 auction without publishing its route. The legacy
     /// window keeps the plan unroutable until `starts_at`.
-    pub(crate) async fn prepare_v1(
+    pub async fn prepare_v1(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         epoch: i64,
     ) -> Result<(), ActuationError> {
         if self.draining || self.session.is_some() || self.latest != Some(epoch) {
@@ -493,9 +483,9 @@ impl LogicalEpochs {
 
     /// Finalize the V1 readiness exchange before `starts_at` without publishing
     /// the route. Activation remains a separate caller-owned seam.
-    pub(crate) fn finish_v1(
+    pub fn finish_v1(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         epoch: i64,
         exchange_complete: bool,
     ) -> Result<crate::offload_actuation::ActivationOutcome, ActuationError> {
@@ -512,7 +502,6 @@ impl LogicalEpochs {
         actuation.activation_outcome().ok_or(ActuationError::Phase)
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     pub(super) fn legacy_publication_window(
         &self,
     ) -> Option<(tokio::time::Instant, tokio::time::Instant)> {
@@ -521,7 +510,7 @@ impl LogicalEpochs {
 
     /// Transfer the V1 plan at the start of its reserved window. Preparation
     /// owns all catalog changes. Publication only moves the completed state.
-    pub(crate) fn activate_v1(&mut self, clock: &LegacyRouteClock) -> bool {
+    pub fn activate_v1(&mut self, clock: &LegacyRouteClock) -> bool {
         if self.draining || self.session.is_some() || self.previous.is_some() {
             return false;
         }
@@ -561,13 +550,13 @@ impl LogicalEpochs {
         ))
     }
 
-    pub(crate) fn readiness(&mut self, session: &str, epoch: i64) -> Option<&mut Readiness> {
+    pub fn readiness(&mut self, session: &str, epoch: i64) -> Option<&mut Readiness> {
         self.active_for(session, epoch)?.readiness()
     }
 
-    pub(crate) fn finish(
+    pub fn finish(
         &mut self,
-        state: &AppState,
+        state: &dyn EpochHost,
         session: &str,
         epoch: i64,
     ) -> Result<(), ActuationError> {
@@ -589,7 +578,7 @@ impl LogicalEpochs {
     }
 
     /// Clean up replicas that the successor did not take, after the handoff.
-    pub(crate) async fn retire_previous(&mut self, state: &AppState) -> Result<(), ActuationError> {
+    pub async fn retire_previous(&mut self, state: &dyn EpochHost) -> Result<(), ActuationError> {
         if self
             .pending
             .as_ref()
@@ -604,7 +593,7 @@ impl LogicalEpochs {
         Ok(())
     }
 
-    pub(crate) async fn drain(&mut self, state: &AppState) -> Result<(), ActuationError> {
+    pub async fn drain(&mut self, state: &dyn EpochHost) -> Result<(), ActuationError> {
         self.draining = true;
         self.publish(RoutePublication::Draining);
         self.last_closed = None;
@@ -625,7 +614,6 @@ impl LogicalEpochs {
         Ok(())
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn can_release(&self) -> bool {
         let now = jiff::Timestamp::now().as_nanosecond();
         self.legacy_reserved_until.is_none_or(|until| now >= until)
@@ -639,7 +627,6 @@ impl LogicalEpochs {
                 .is_none_or(|active| !active.actuation.has_live_commitment())
     }
 
-    #[cfg(all(feature = "forecasting", offload_profiles))]
     fn reopen_after_release(&self) {
         debug_assert!(!self.draining && self.active.is_none() && self.pending.is_none());
         self.publish(RoutePublication::Idle);

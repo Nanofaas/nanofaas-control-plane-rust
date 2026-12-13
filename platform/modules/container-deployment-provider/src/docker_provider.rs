@@ -34,32 +34,32 @@ use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, sleep};
 
-use crate::cli_container::CliError;
-use crate::container_cleanup::{CleanupFailure, cleanup_owned};
-use crate::container_env::runtime_environment;
-use crate::container_names::{
+use super::cli_container::CliError;
+use super::container_cleanup::{CleanupFailure, cleanup_owned};
+use super::container_names::{
     ContainerHandle, ContainerIdentity, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica,
 };
-use crate::container_one_shot::{OneShotLease, OneShotReplica};
-use crate::container_ports::HostPortAllocator;
-use crate::container_readiness::ReadinessProbe;
-use crate::deployment_result::{ProvisionResult, ReplicaStatus};
-use crate::docker_engine::{DockerEngineError, ReplicaAddressing, RunContainerSpec};
-use crate::docker_runtime::{DockerRuntime, RuntimeError};
-use crate::managed_replica_pool::{
+use super::docker_engine::{DockerEngineError, ReplicaAddressing, RunContainerSpec};
+use super::docker_runtime::{DockerRuntime, RuntimeError};
+use nanofaas_execution_runtime::container_env::runtime_environment;
+use nanofaas_execution_runtime::container_one_shot::{OneShotLease, OneShotReplica};
+use nanofaas_execution_runtime::container_ports::HostPortAllocator;
+use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
+use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus};
+use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
-pub(crate) const BACKEND_ID: &str = "container-local";
-pub(crate) const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
-pub(crate) const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
+pub const BACKEND_ID: &str = "container-local";
+pub const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
+pub const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
 const READINESS_POLL: Duration = Duration::from_millis(250);
 /// Java ordinary teardown fallback when the function timeout is absent.
 const DEFAULT_FUNCTION_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) enum DockerProviderError {
+pub enum DockerProviderError {
     Engine(DockerEngineError),
     Cli(CliError),
     Identity(&'static str),
@@ -140,7 +140,7 @@ impl std::error::Error for DockerProviderError {
 }
 
 impl DockerProviderError {
-    pub(crate) fn is_image_pull_failure(&self) -> bool {
+    pub fn is_image_pull_failure(&self) -> bool {
         matches!(
             self,
             Self::Engine(DockerEngineError::PullFailed(_))
@@ -155,7 +155,7 @@ impl DockerProviderError {
     /// Callers retain these exact identities in the catalog recovery record so
     /// a later delete or restart can retry them. `None` means the provider owns
     /// no residual identity (or the failure is not a cleanup failure).
-    pub(crate) fn cleanup_resources(&self) -> Option<Vec<String>> {
+    pub fn cleanup_resources(&self) -> Option<Vec<String>> {
         match self {
             Self::Rollback { residual_ids, .. } if !residual_ids.is_empty() => {
                 Some(residual_ids.clone())
@@ -225,13 +225,12 @@ enum ObservedPhase {
 struct Admission {
     epoch: u64,
     paused: bool,
-    #[cfg(any(offload_one_shot, test))]
+
     expires_at: Option<Instant>,
 }
 
 impl Admission {
     fn is_open(self) -> bool {
-        #[cfg(any(offload_one_shot, test))]
         if self
             .expires_at
             .is_some_and(|deadline| deadline <= Instant::now())
@@ -242,14 +241,12 @@ impl Admission {
     }
 }
 
-#[cfg(any(offload_one_shot, test))]
-pub(crate) struct AdmissionPause {
+pub struct AdmissionPause {
     epoch: u64,
     slots: Vec<std::sync::Weak<OneShotReplica>>,
 }
 
-#[cfg(any(offload_one_shot, test))]
-pub(crate) enum ResumeAdmission {
+pub enum ResumeAdmission {
     RequireIdle,
     RetainOccupied,
 }
@@ -317,22 +314,22 @@ impl ObservedState {
 
 /// Concrete ordinary admission lease plus the URL resolved from the same
 /// observed Engine ID under the provider lock.
-pub(crate) struct OrdinaryLease {
+pub struct OrdinaryLease {
     lease: ManagedReplicaLease,
     endpoint_url: String,
 }
 
 impl OrdinaryLease {
-    pub(crate) fn endpoint_url(&self) -> &str {
+    pub fn endpoint_url(&self) -> &str {
         &self.endpoint_url
     }
 
-    pub(crate) fn mark_dispatched(&mut self) -> bool {
+    pub fn mark_dispatched(&mut self) -> bool {
         self.lease.mark_dispatched()
     }
 
-    #[cfg(test)]
-    pub(crate) fn backend(&self) -> &str {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn backend(&self) -> &str {
         self.lease.backend()
     }
 }
@@ -355,7 +352,7 @@ enum OneShotAdmission {
 }
 
 #[derive(Clone)]
-pub(crate) enum DockerPlacement {
+pub enum DockerPlacement {
     Network(String),
     Host {
         ip: IpAddr,
@@ -363,7 +360,7 @@ pub(crate) enum DockerPlacement {
     },
 }
 
-pub(crate) struct DockerProvider {
+pub struct DockerProvider {
     runtime: DockerRuntime,
     function: String,
     identity: ContainerIdentity,
@@ -372,8 +369,8 @@ pub(crate) struct DockerProvider {
     one_shot: bool,
     cpuset: Option<String>,
     strict_memory: bool,
-    pub(crate) readiness_deadline: Duration,
-    pub(crate) readiness_poll: Duration,
+    pub readiness_deadline: Duration,
+    pub readiness_poll: Duration,
     state: Mutex<ObservedState>,
     /// Buffered send wake consumed by the single release observer. Slots share
     /// this handle; no per-attempt task or occupancy map is introduced.
@@ -382,7 +379,7 @@ pub(crate) struct DockerProvider {
 }
 
 impl DockerProvider {
-    pub(crate) fn new(
+    pub fn new(
         runtime: impl Into<DockerRuntime>,
         function: &str,
         namespace: Option<&str>,
@@ -415,27 +412,23 @@ impl DockerProvider {
         })
     }
 
-    pub(crate) fn with_runtime_constraints(
-        mut self,
-        cpuset: Option<String>,
-        strict_memory: bool,
-    ) -> Self {
-        self.cpuset = cpuset.filter(|value| !crate::java_text::java_is_blank(value));
+    pub fn with_runtime_constraints(mut self, cpuset: Option<String>, strict_memory: bool) -> Self {
+        self.cpuset = cpuset.filter(|value| !nanofaas_core_api::java_text::java_is_blank(value));
         self.strict_memory = strict_memory;
         self
     }
 
-    pub(crate) fn saved_prefix(&self) -> &str {
+    pub fn saved_prefix(&self) -> &str {
         self.identity.prefix()
     }
 
-    pub(crate) fn is_one_shot(&self) -> bool {
+    pub fn is_one_shot(&self) -> bool {
         self.one_shot
     }
 
     /// Only a vacant provider without outstanding cleanup can be forgotten
     /// after a failed registration.
-    pub(crate) fn is_vacant(&self) -> bool {
+    pub fn is_vacant(&self) -> bool {
         let state = self.state();
         matches!(state.phase, ObservedPhase::Vacant) && state.cleanup.is_empty()
     }
@@ -446,7 +439,7 @@ impl DockerProvider {
     /// The task waits on a buffered send wake, so an idle provider performs no
     /// slot clone or runtime request. Once woken it polls only while at least
     /// one slot is Sent, then returns to the idle wait.
-    pub(crate) fn start_release_observer(self: &Arc<Self>) {
+    pub fn start_release_observer(self: &Arc<Self>) {
         if !self.one_shot {
             return;
         }
@@ -512,13 +505,13 @@ impl DockerProvider {
         }
     }
 
-    pub(crate) fn begin_shutdown(&self) {
+    pub fn begin_shutdown(&self) {
         if let Some(observer) = self.observer.get() {
             observer.abort.abort();
         }
     }
 
-    pub(crate) async fn join_shutdown(&self) -> Result<(), String> {
+    pub async fn join_shutdown(&self) -> Result<(), String> {
         self.begin_shutdown();
         let Some(observer) = self.observer.get() else {
             return Ok(());
@@ -585,7 +578,7 @@ impl DockerProvider {
     /// Ordinary admission selects an immutable Engine ID from the derived
     /// pool and resolves its observed URL under the provider lock. A retired
     /// ID cannot resolve to a replacement at the same endpoint URL.
-    pub(crate) fn acquire_ordinary(&self) -> Option<OrdinaryLease> {
+    pub fn acquire_ordinary(&self) -> Option<OrdinaryLease> {
         if self.one_shot {
             return None;
         }
@@ -609,18 +602,14 @@ impl DockerProvider {
     /// Serializes the function-wide ownership check and the reservation under
     /// the provider lock. A slot that owns the execution denies every other
     /// route, including a different attempt or a different idle replica.
-    pub(crate) fn acquire_one_shot(
-        &self,
-        execution_id: &str,
-        attempt: i32,
-    ) -> Option<OneShotLease> {
+    pub fn acquire_one_shot(&self, execution_id: &str, attempt: i32) -> Option<OneShotLease> {
         match self.try_one_shot(execution_id, attempt, false, None) {
             OneShotAdmission::Granted(lease) => Some(lease),
             _ => None,
         }
     }
 
-    pub(crate) async fn acquire_releasing_one_shot(
+    pub async fn acquire_releasing_one_shot(
         &self,
         execution_id: &str,
         attempt: i32,
@@ -710,8 +699,11 @@ impl DockerProvider {
 
     /// Observe the dispatch in this function without blocking on other
     /// replicas. The slot rechecks its attempt after the provider lock drops.
-    #[cfg(test)]
-    pub(crate) async fn observe_release(
+    #[cfg(any(
+        feature = "test-support",
+        all(test, feature = "container-deployment-provider")
+    ))]
+    pub async fn observe_release(
         &self,
         execution_id: &str,
         attempt: i32,
@@ -747,7 +739,7 @@ impl DockerProvider {
 
     /// Idempotent on published ready state. A fresh target is allocated only
     /// for a new deployment generation; the published target is reused.
-    pub(crate) async fn provision(
+    pub async fn provision(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -783,7 +775,7 @@ impl DockerProvider {
     /// Candidates are built directly by index from verified discovery and new
     /// ready handles; stale observations never suppress replacement. State is
     /// published only after all actions succeed.
-    pub(crate) async fn reconcile(
+    pub async fn reconcile(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -974,7 +966,7 @@ impl DockerProvider {
     /// replicas are removed highest index first under the existing invocation
     /// target. A failed drain or removal stops the operation and keeps every
     /// surviving ID tracked. Failed one-shot departures stay fenced.
-    pub(crate) async fn scale_down(
+    pub async fn scale_down(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -1076,7 +1068,7 @@ impl DockerProvider {
     /// ordinary pool authority stay unchanged. Successful startup commits a
     /// contiguous prefix; a failure cleans only the unpublished handle by its
     /// exact Engine ID and leaves healthy retained replicas serving.
-    pub(crate) async fn scale_up(
+    pub async fn scale_up(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -1117,7 +1109,7 @@ impl DockerProvider {
     /// Install a public PATCH in the existing invocation target. Retry the
     /// desired specification against observed replicas, even when the catalog
     /// already saved the same specification on a previous call.
-    pub(crate) async fn update_spec(
+    pub async fn update_spec(
         &self,
         spec: &FunctionSpec,
         desired_replicas: i32,
@@ -1302,8 +1294,8 @@ impl DockerProvider {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn seed_observed_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_observed_for_test(
         &self,
         spec: &FunctionSpec,
         replicas: Vec<(i32, String, String)>,
@@ -1341,13 +1333,12 @@ impl DockerProvider {
         target
     }
 
-    #[cfg(any(offload_one_shot, test))]
-    pub(crate) fn pause_admission(&self) -> Option<AdmissionPause> {
+    pub fn pause_admission(&self) -> Option<AdmissionPause> {
         let mut state = self.state();
         if !self.one_shot || !matches!(state.phase, ObservedPhase::Ready { .. }) {
             return None;
         }
-        let epoch = crate::generation::allocate()?;
+        let epoch = nanofaas_execution_runtime::generation::allocate()?;
         let slots = state
             .replicas
             .values()
@@ -1364,8 +1355,8 @@ impl DockerProvider {
         Some(AdmissionPause { epoch, slots })
     }
 
-    #[cfg(test)]
-    pub(crate) fn resume_admission(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn resume_admission(
         &self,
         token: &AdmissionPause,
         mode: ResumeAdmission,
@@ -1374,8 +1365,7 @@ impl DockerProvider {
         self.resume_admission_before(token, mode, expires_at, expires_at)
     }
 
-    #[cfg(any(offload_one_shot, test))]
-    pub(crate) fn resume_admission_before(
+    pub fn resume_admission_before(
         &self,
         token: &AdmissionPause,
         mode: ResumeAdmission,
@@ -1424,7 +1414,7 @@ impl DockerProvider {
             .filter(|slot| slot.routable())
     }
 
-    pub(crate) fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
+    pub fn replica_status(&self, desired_replicas: i32) -> ReplicaStatus {
         let ready_replicas = self
             .state()
             .replicas
@@ -1437,10 +1427,7 @@ impl DockerProvider {
         }
     }
 
-    pub(crate) async fn observe_replica_status(
-        &self,
-        desired_replicas: i32,
-    ) -> Option<ReplicaStatus> {
+    pub async fn observe_replica_status(&self, desired_replicas: i32) -> Option<ReplicaStatus> {
         if !self.one_shot {
             return Some(self.replica_status(desired_replicas));
         }
@@ -1489,7 +1476,7 @@ impl DockerProvider {
     /// shared cleanup path. Failed discovery keeps the Java deprovision
     /// contract: known immutable IDs are still attempted and failures remain
     /// pending. A successful cleanup resets the phase to vacant.
-    pub(crate) async fn deprovision(&self) -> Result<(), DockerProviderError> {
+    pub async fn deprovision(&self) -> Result<(), DockerProviderError> {
         let (pending, ordinary_pool, function_timeout) = {
             let mut state = self.state();
             let pending = match &state.phase {
@@ -1782,7 +1769,7 @@ fn function_timeout(spec: &FunctionSpec) -> Duration {
 }
 
 fn fresh_target() -> String {
-    crate::generation::format_uuid_v4(rand::random())
+    nanofaas_execution_runtime::generation::format_uuid_v4(rand::random())
 }
 
 fn failed_handle(identity: &ContainerIdentity, index: i32, id: &str) -> ContainerHandle {

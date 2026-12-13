@@ -1,3 +1,11 @@
+mod client;
+mod command;
+
+pub use client::{OPERATION, request_path, response_error};
+#[allow(unused_imports)] // Also exposed for callers that inspect the contract.
+pub use command::check_available;
+pub use command::run;
+
 pub const HELP_ENQUEUE: &str = "\
 Usage: nanofaas enqueue <name> -d <data> [options]
 

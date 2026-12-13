@@ -76,8 +76,8 @@ fn tick(state: &AppState, now_ms: i64) -> [i32; 2] {
     govern_once(
         state.with_registry(|registry| registry.control_snapshot()),
         Default::default(),
-        capacity,
-        state.queue(),
+        capacity.as_ref(),
+        state.queue().as_ref(),
         1,
         budget,
         || now_ms,

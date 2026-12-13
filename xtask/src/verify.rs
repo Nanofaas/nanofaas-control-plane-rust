@@ -4,7 +4,31 @@ use crate::{modules, selection::Selection};
 use std::path::Path;
 use std::process::Command;
 
-pub fn run(root: &Path, selection: &Selection) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Distribution,
+    Cli,
+}
+
+impl Scope {
+    fn targets(self) -> &'static [&'static str] {
+        match self {
+            Self::Distribution => &["api", "server", "cli"],
+            Self::Cli => &["api", "cli"],
+        }
+    }
+}
+
+fn has_passed_cases(log: &str) -> bool {
+    log.lines().any(|line| {
+        line.strip_prefix("test result: ok. ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|count| count.parse::<usize>().ok())
+            .is_some_and(|count| count > 0)
+    })
+}
+
+pub fn run_for(root: &Path, selection: &Selection, scope: Scope) -> Result<(), String> {
     // Integration tests launch CARGO_BIN_EXE from the shared target directory.
     // Cargo releases its lock before those tests finish. Two concurrent
     // selections must not replace one another's server or CLI mid-test.
@@ -43,33 +67,53 @@ pub fn run(root: &Path, selection: &Selection) -> Result<(), String> {
     }
     for id in ids {
         if let Some(module) = selection.external.get(id) {
-            verify_package(&module.source.root, id, &module.version)?;
+            verify_package(&module.source.root, id, &module.version, scope)?;
         } else {
             let path = modules::module_root(id)?;
-            verify_package(&path, id, env!("CARGO_PKG_VERSION"))?;
+            verify_package(&path, id, env!("CARGO_PKG_VERSION"), scope)?;
         }
     }
-    let status = Command::new("python3")
-        .current_dir(root)
-        .args(["scripts/check_architecture_dependencies.py", "--selected"])
-        .args(&official)
-        .status()
-        .map_err(|e| format!("Cannot verify architecture: {e}"))?;
-    if !status.success() {
-        return Err(format!("Architecture check failed for {ids:?}: {status}"));
-    }
-    if selection.has_external_queue()
-        || ids
-            .iter()
-            .any(|id| matches!(id.as_str(), "async-queue" | "sync-queue"))
-    {
-        let status = Command::new("cargo")
+    if scope == Scope::Distribution {
+        let status = Command::new("python3")
             .current_dir(root)
-            .args(["test", "--locked", "-p", "nanofaas-scheduler"])
+            .args(["scripts/check_architecture_dependencies.py", "--selected"])
+            .args(&official)
             .status()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Cannot verify architecture: {e}"))?;
         if !status.success() {
-            return Err(format!("Scheduler tests failed: {status}"));
+            return Err(format!("Architecture check failed for {ids:?}: {status}"));
+        }
+        if selection.has_external_queue()
+            || ids
+                .iter()
+                .any(|id| matches!(id.as_str(), "async-queue" | "sync-queue"))
+        {
+            for suite in ["pending_work", "pending_work_root_review"] {
+                let result = Command::new("cargo")
+                    .current_dir(root)
+                    .env("CARGO_TARGET_DIR", &target)
+                    .args([
+                        "test",
+                        "--locked",
+                        "-p",
+                        "nanofaas-scheduler",
+                        "--test",
+                        suite,
+                    ])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                let log = String::from_utf8_lossy(&result.stdout);
+                if !result.status.success() {
+                    return Err(format!(
+                        "Scheduler {suite} failed: {}\n{log}",
+                        String::from_utf8_lossy(&result.stderr)
+                    ));
+                }
+                if !has_passed_cases(&log) {
+                    return Err(format!("Scheduler {suite}: no tests executed"));
+                }
+                report(suite, &log);
+            }
         }
     }
     let workspace = crate::composition::Composition::selected(root, selection)?;
@@ -97,6 +141,9 @@ pub fn run(root: &Path, selection: &Selection) -> Result<(), String> {
     }
     suites.push(("nanofaas-control-plane", server, has_provider));
     for (package, features, provider_suite) in suites {
+        if scope == Scope::Cli && package != "nanofaas-cli" {
+            continue;
+        }
         println!("Verification: {package} [{features}]");
         let test_command = || {
             let mut command = Command::new("cargo");
@@ -170,7 +217,7 @@ pub fn run(root: &Path, selection: &Selection) -> Result<(), String> {
 
 /// Keep client-only and server-only builds separate, including their tests.
 /// A combined build would allow Cargo feature unification to mask a bad import.
-fn verify_package(path: &Path, id: &str, version: &str) -> Result<(), String> {
+fn verify_package(path: &Path, id: &str, version: &str, scope: Scope) -> Result<(), String> {
     for relative in [
         "Cargo.toml",
         "api/mod.rs",
@@ -182,7 +229,7 @@ fn verify_package(path: &Path, id: &str, version: &str) -> Result<(), String> {
             return Err(format!("{id}: missing {relative}"));
         }
     }
-    for target in ["api", "server", "cli"] {
+    for &target in scope.targets() {
         let file = format!("tests/{target}.rs");
         if !path.join(&file).is_file() {
             return Err(format!("{id}: missing {file}"));
@@ -200,7 +247,7 @@ fn verify_package(path: &Path, id: &str, version: &str) -> Result<(), String> {
             "{id}: expected version {version}, found {declared:?}"
         ));
     }
-    for target in ["api", "server", "cli"] {
+    for &target in scope.targets() {
         let mut cargo = Command::new("cargo");
         if std::env::var_os("CARGO_TARGET_DIR").is_none() {
             cargo.env(
@@ -237,19 +284,21 @@ fn verify_package(path: &Path, id: &str, version: &str) -> Result<(), String> {
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
-            if focused
-                && !log.lines().any(|line| {
-                    line.strip_prefix("test result: ok. ")
-                        .and_then(|rest| rest.split_whitespace().next())
-                        .and_then(|count| count.parse::<usize>().ok())
-                        .is_some_and(|count| count > 0)
-                })
-            {
+            if focused {
+                report(&format!("{id}/{target}"), &log);
+            }
+            if focused && !has_passed_cases(&log) {
                 return Err(format!("{id}: no tests executed for {target}"));
             }
         }
     }
     Ok(())
+}
+
+fn report(suite: &str, log: &str) {
+    for result in log.lines().filter(|l| l.starts_with("test result:")) {
+        println!("Verification: {suite} {result}");
+    }
 }
 
 #[cfg(test)]
@@ -259,12 +308,21 @@ mod tests {
     fn features_have_independent_test_runs() {
         for id in ["async-queue", "sync-queue"] {
             let path = modules::module_root(id).unwrap();
-            verify_package(&path, id, env!("CARGO_PKG_VERSION")).unwrap();
+            verify_package(&path, id, env!("CARGO_PKG_VERSION"), Scope::Distribution).unwrap();
             assert!(
-                verify_package(&path, id, "0.0.0")
+                verify_package(&path, id, "0.0.0", Scope::Distribution)
                     .unwrap_err()
                     .contains("expected version")
             );
         }
+    }
+
+    #[test]
+    fn empty_scheduler_suite_is_rejected() {
+        assert!(!has_passed_cases("test result: ok. 0 passed; 1 ignored"));
+        assert!(!has_passed_cases("test result: FAILED. 1 passed; 1 failed"));
+        assert!(has_passed_cases(
+            "running tests\ntest result: ok. 13 passed; 1 ignored"
+        ));
     }
 }

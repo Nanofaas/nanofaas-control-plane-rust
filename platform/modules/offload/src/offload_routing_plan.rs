@@ -8,42 +8,42 @@ use crate::offload_bids::MAX_EXACT_UNITS;
 use crate::offload_readiness::Readiness;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ReplicaObservation {
-    pub(crate) generation: i64,
-    pub(crate) ready: i32,
+pub struct ReplicaObservation {
+    pub generation: i64,
+    pub ready: i32,
 }
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct FunctionPlan {
-    pub(crate) version: String,
-    pub(crate) generation: i64,
-    pub(crate) ready_replicas: i32,
-    pub(crate) local_rate: f64,
-    pub(crate) cloud_rate: f64,
-    pub(crate) forecast_rate: f64,
+pub struct FunctionPlan {
+    pub version: String,
+    pub generation: i64,
+    pub ready_replicas: i32,
+    pub local_rate: f64,
+    pub cloud_rate: f64,
+    pub forecast_rate: f64,
     #[serde(rename = "memoryMiB")]
-    pub(crate) memory_mib: i64,
-    pub(crate) demand_seconds: f64,
-    pub(crate) utilization: f64,
-    pub(crate) inbound: Vec<Assignment>,
-    pub(crate) outbound: Vec<Assignment>,
+    pub memory_mib: i64,
+    pub demand_seconds: f64,
+    pub utilization: f64,
+    pub inbound: Vec<Assignment>,
+    pub outbound: Vec<Assignment>,
 }
 
 #[derive(Clone)]
-pub(crate) struct RoutingPlan {
-    pub(crate) local: RoundEnvelope,
-    pub(crate) quantum: f64,
-    pub(crate) functions: BTreeMap<String, FunctionPlan>,
+pub struct RoutingPlan {
+    pub local: RoundEnvelope,
+    pub quantum: f64,
+    pub functions: BTreeMap<String, FunctionPlan>,
 }
 
-pub(crate) struct PreparedRouting {
+pub struct PreparedRouting {
     plan: Arc<RoutingPlan>,
     advertised: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RoutingError {
+pub enum RoutingError {
     WrongEpoch,
     InvalidObservation(String),
     InvalidForecast(String),
@@ -51,7 +51,7 @@ pub(crate) enum RoutingError {
     Infeasible(String),
 }
 
-pub(crate) fn same_epoch(left: &RoundEnvelope, right: &RoundEnvelope) -> bool {
+pub fn same_epoch(left: &RoundEnvelope, right: &RoundEnvelope) -> bool {
     left.sender == right.sender
         && left.incarnation == right.incarnation
         && (left.epoch, left.round, left.revision, left.start, left.end)
@@ -64,7 +64,7 @@ pub(crate) fn same_epoch(left: &RoundEnvelope, right: &RoundEnvelope) -> bool {
             )
 }
 
-pub(crate) fn prepare_local(
+pub fn prepare_local(
     auction: &AuctionState,
     readiness: &Readiness,
     observed: &BTreeMap<&str, ReplicaObservation>,
@@ -165,16 +165,16 @@ pub(crate) fn prepare_local(
 }
 
 impl PreparedRouting {
-    pub(crate) fn local_plan(&self) -> &Arc<RoutingPlan> {
+    pub fn local_plan(&self) -> &Arc<RoutingPlan> {
         &self.plan
     }
 
-    pub(crate) fn advertised(&self) -> bool {
+    pub fn advertised(&self) -> bool {
         self.advertised
     }
 
     /// The caller first installs the seller plan and its admission fences.
-    pub(crate) fn advertise(&mut self, readiness: &mut Readiness) -> Result<(), RoutingError> {
+    pub fn advertise(&mut self, readiness: &mut Readiness) -> Result<(), RoutingError> {
         let (local, quantum) = readiness.context();
         if !same_epoch(&self.plan.local, local) || self.plan.quantum != quantum {
             return Err(RoutingError::WrongEpoch);
@@ -193,7 +193,7 @@ impl PreparedRouting {
         Ok(())
     }
 
-    pub(crate) fn publish(
+    pub fn publish(
         &self,
         readiness: &Readiness,
         generation_is_current: impl Fn(&str, i64) -> bool,
@@ -264,7 +264,7 @@ impl RoutingPlan {
         Ok(())
     }
 
-    pub(crate) fn valid_at(&self, now: i128) -> bool {
+    pub fn valid_at(&self, now: i128) -> bool {
         (self.local.start..self.local.end).contains(&now)
     }
 }

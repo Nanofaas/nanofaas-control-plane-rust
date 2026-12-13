@@ -505,7 +505,7 @@ impl ContainerdDeploymentOverrides {
 }
 
 #[cfg(feature = "forecasting")]
-pub use crate::forecasting::api::ForecastProvider;
+pub use crate::forecasting_module::server::api::ForecastProvider;
 
 /// Experimental control-plane configuration.
 ///
@@ -860,6 +860,7 @@ impl MetricsProfile {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LoggingConfig {
+    pub queue_observation: bool,
     pub format: LogFormat,
     pub level: LogLevel,
     pub service: String,
@@ -868,6 +869,7 @@ pub struct LoggingConfig {
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
+            queue_observation: false,
             format: LogFormat::Text,
             level: LogLevel::Info,
             service: "control-plane".into(),

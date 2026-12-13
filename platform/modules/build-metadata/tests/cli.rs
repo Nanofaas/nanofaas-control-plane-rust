@@ -12,3 +12,12 @@ fn cli_extension_has_a_stable_command_and_request_contract() {
         Err(cli::USAGE)
     );
 }
+
+#[test]
+fn metadata_lookup_distinguishes_an_absent_document_from_http_errors() {
+    use cli::{ResponseKind, response_kind};
+
+    assert!(matches!(response_kind(200), ResponseKind::Document));
+    assert!(matches!(response_kind(404), ResponseKind::Missing));
+    assert!(matches!(response_kind(500), ResponseKind::Error));
+}
