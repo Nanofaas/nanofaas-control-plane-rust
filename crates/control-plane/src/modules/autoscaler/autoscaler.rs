@@ -115,11 +115,11 @@ use crate::autoscaler_module::{
 #[cfg(test)]
 use tokio::time::Instant;
 #[cfg(test)]
-#[path = "../../../../platform/modules/autoscaler/tests/support/active_generation.rs"]
+#[path = "../../../../../platform/modules/autoscaler/tests/support/active_generation.rs"]
 mod active_generation;
 #[cfg(all(test, feature = "k8s-deployment-provider"))]
-#[path = "../../../../platform/modules/autoscaler/tests/support/autoscaler_idle_window.rs"]
+#[path = "../../../../../platform/modules/autoscaler/tests/support/autoscaler_idle_window.rs"]
 mod idle_window_tests;
 #[cfg(test)]
-#[path = "../../../../platform/modules/autoscaler/tests/support/worker_host.rs"]
+#[path = "../../../../../platform/modules/autoscaler/tests/support/worker_host.rs"]
 mod tests;

@@ -155,7 +155,7 @@ mod concurrency_control;
 use nanofaas_concurrency_control as concurrency_control;
 
 #[cfg(feature = "concurrency-control")]
-#[path = "modules/concurrency_governor.rs"]
+#[path = "modules/concurrency_control/concurrency_governor.rs"]
 mod concurrency_governor;
 
 #[path = "core/invocation/admission.rs"]
@@ -174,18 +174,15 @@ use nanofaas_offload as offload_module;
 #[path = "../../../platform/modules/offload/src/api.rs"]
 mod forwarding;
 #[cfg(feature = "runtime-config")]
-#[path = "../../../platform/modules/runtime-config/src/runtime_config.rs"]
+#[path = "modules/runtime_config/runtime_config.rs"]
 mod runtime_config;
-#[cfg(all(feature = "runtime-config", composed_modules))]
-pub(crate) use nanofaas_runtime_config::api as runtime_config_api;
-#[cfg(all(feature = "runtime-config", composed_modules))]
-pub(crate) use nanofaas_runtime_config::server as runtime_config_server;
 #[cfg(all(feature = "runtime-config", not(composed_modules)))]
-#[path = "../../../platform/modules/runtime-config/api/mod.rs"]
-pub(crate) mod runtime_config_api;
-#[cfg(all(feature = "runtime-config", not(composed_modules)))]
-#[path = "../../../platform/modules/runtime-config/src/server.rs"]
-pub(crate) mod runtime_config_server;
+#[path = "../../../platform/modules/runtime-config/src/host.rs"]
+mod runtime_config_module;
+#[cfg(all(feature = "runtime-config", composed_modules))]
+use nanofaas_runtime_config as runtime_config_module;
+#[cfg(feature = "runtime-config")]
+use runtime_config_module::api as runtime_config_api;
 
 #[cfg(all(feature = "forecasting", not(composed_modules)))]
 #[path = "../../../platform/modules/forecasting/src/host.rs"]
@@ -208,7 +205,7 @@ mod holt_wasm_parity;
 mod one_shot_grid;
 
 #[cfg(feature = "forecasting")]
-#[path = "modules/forecasting.rs"]
+#[path = "modules/forecasting/forecasting.rs"]
 mod forecasting;
 
 #[cfg(all(feature = "forecasting-wasm", not(composed_modules)))]

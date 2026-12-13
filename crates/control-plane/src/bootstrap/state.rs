@@ -60,7 +60,7 @@ use tokio::task::JoinHandle;
         feature = "container-deployment-provider"
     )
 ))]
-#[path = "../modules/autoscaler.rs"]
+#[path = "../modules/autoscaler/autoscaler.rs"]
 mod autoscaler;
 
 /// Startup failure. A catalog load/validation failure is reported before any
@@ -565,7 +565,7 @@ impl AppState {
         }
         #[cfg(feature = "runtime-config")]
         let runtime_config = config.runtime_config_enabled.then(|| {
-            crate::runtime_config::RuntimeConfig::start(
+            crate::runtime_config::start(
                 Arc::clone(&invocation),
                 #[cfg(queue_runtime)]
                 Arc::clone(&queue),

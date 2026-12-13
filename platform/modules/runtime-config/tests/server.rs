@@ -36,3 +36,64 @@ fn patch_keeps_java_integer_conversion_for_integral_decimal_values() {
         30
     );
 }
+
+#[tokio::test]
+async fn rejected_update_preserves_revision_and_allows_the_next_change() {
+    use axum::http::StatusCode;
+    use nanofaas_runtime_config::api::CONTROL_PLANE;
+    use nanofaas_runtime_config::runtime_config::{Backend, RuntimeConfig, Validation};
+    use serde_json::Value;
+    struct Owner;
+    impl Backend for Owner {
+        type Update = bool;
+        fn namespace(&self, name: &str) -> Option<Value> {
+            (name == CONTROL_PLANE).then(|| json!({}))
+        }
+        fn validate(&self, name: &str, values: &Map<String, Value>) -> Result<bool, Validation> {
+            if name != CONTROL_PLANE {
+                return Err(Validation::Unknown);
+            }
+            Ok(values.contains_key("refuse"))
+        }
+        async fn apply(&self, refuse: bool) -> Result<(), String> {
+            if refuse {
+                Err("busy".to_string())
+            } else {
+                Ok(())
+            }
+        }
+        fn timestamp(&self) -> String {
+            "2026-01-01T00:00:00Z".into()
+        }
+        fn change_id(&self) -> String {
+            "test".into()
+        }
+    }
+    let admin = RuntimeConfig::start(Owner);
+    let response = admin
+        .submit(
+            CONTROL_PLANE.into(),
+            0,
+            Map::from_iter([("refuse".into(), json!(true))]),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(admin.metrics().revision, 0);
+    assert_eq!(
+        admin
+            .submit(CONTROL_PLANE.into(), 0, Map::new())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        admin
+            .submit(CONTROL_PLANE.into(), 0, Map::new())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(admin.metrics().revision, 1);
+    assert_eq!(admin.metrics().updates[0], [1, 1]);
+    admin.join_shutdown().await.unwrap();
+}

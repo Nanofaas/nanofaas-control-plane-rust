@@ -1,10 +1,10 @@
 //! Bind the module's serial governor to the process-owned generation fences.
 use crate::capacity::CapacityRegistry;
+pub(crate) use crate::concurrency_control::governor::ConcurrencyGovernor;
 #[cfg(test)]
 pub(crate) use crate::concurrency_control::governor::govern_once;
-pub(crate) use crate::concurrency_control::governor::{ConcurrencyGovernor, ControlSnapshot};
 use crate::concurrency_control::{
-    api::Demand,
+    api::{ControlSnapshot, Demand},
     governor::{Capacity, Catalog, Reservations},
 };
 use crate::queue::QueueRuntime;

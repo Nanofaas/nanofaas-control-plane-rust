@@ -1,8 +1,11 @@
 //! Serial concurrency governor. It samples registry, timers and reservations,
 //! then publishes decisions through the generation-owned capacity registry.
 
-use super::{allocate, api::Demand};
-use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
+use super::{
+    allocate,
+    api::{ControlSnapshot, Demand},
+};
+use nanofaas_protocol::ConcurrencyControlMode;
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,19 +15,6 @@ use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::{MissedTickBehavior, timeout};
-
-/// Compact per-cycle governor input. It deliberately carries only the
-/// generation, name, capacity values and optional control block; the governor
-/// never clones a function's environment, command or resource spec per tick.
-#[derive(Debug, Clone)]
-pub struct ControlSnapshot {
-    pub generation: u64,
-    pub name: String,
-    pub managed: bool,
-    pub concurrency: i32,
-    pub queue_size: i32,
-    pub control: Option<ConcurrencyControlConfig>,
-}
 
 pub trait Catalog: Send + Sync + 'static {
     fn snapshots(&self) -> Vec<ControlSnapshot>;

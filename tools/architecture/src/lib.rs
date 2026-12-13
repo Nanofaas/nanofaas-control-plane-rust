@@ -510,7 +510,7 @@ fn existing_module_wiring(source: &str, target: &str) -> bool {
                 "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
             ))
             | (Some("bootstrap/state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
-            | (Some("bootstrap/state.rs" | "modules/forecasting/forecasting_service.rs"),
+            | (Some("bootstrap/state.rs" | "modules/forecasting/forecasting.rs"),
                Some("modules/forecasting_wasm/forecasting_wasm.rs"))
             | (Some("core/invocation/invocation.rs"), Some("modules/offload/offload_http.rs"))
             | (Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"), Some("modules/offload/offload_invocation.rs"))
@@ -586,7 +586,8 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
             Some("core/invocation/invocation.rs")
         ) | (
             Some(
-                "modules/concurrency_control/concurrency_governor.rs"
+                "modules/autoscaler/autoscaler.rs"
+                    | "modules/concurrency_control/concurrency_governor.rs"
                     | "modules/offload/offload_epoch_input.rs"
                     | "modules/offload/offload_route_view.rs"
             ),

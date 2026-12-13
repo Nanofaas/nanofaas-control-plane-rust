@@ -508,7 +508,7 @@ fn concurrent_wasm_forecasts_on_one_service_keep_each_functions_result() {
 async fn runtime_config_switches_native_forecasts_and_restores_the_original_selection() {
     use crate::config::{Config, ForecastProvider};
     use crate::forecasting::api::ForecastStatus;
-    use crate::runtime_config::{RuntimeConfig, routes};
+    use crate::runtime_config::{routes, start};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
     use http_body_util::BodyExt;
@@ -561,13 +561,13 @@ async fn runtime_config_switches_native_forecasts_and_restores_the_original_sele
     })
     .await
     .unwrap();
-    let runtime = RuntimeConfig::start(
+    let runtime = start(
         Arc::clone(state.invocation()),
         #[cfg(any(feature = "async-queue", feature = "sync-queue"))]
         Arc::clone(state.queue()),
         Some(Arc::clone(&service)),
     );
-    let admin = routes::<()>(Arc::clone(&runtime), 4096);
+    let admin = routes::<_, ()>(Arc::clone(&runtime), 4096);
     let request = |method, body: Value| {
         let admin = admin.clone();
         async move {

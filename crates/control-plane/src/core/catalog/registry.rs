@@ -362,7 +362,7 @@ impl AutoscaleTarget {
 }
 
 #[cfg(feature = "concurrency-control")]
-use crate::concurrency_governor::ControlSnapshot;
+use crate::concurrency_control::api::ControlSnapshot;
 
 /// The function settings carried into an invocation attempt.
 ///

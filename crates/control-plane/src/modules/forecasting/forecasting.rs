@@ -2,14 +2,14 @@
 use crate::config::ForecastingConfig;
 use crate::forecast_observations::{ForecastObservations, ForecastSettings};
 use crate::forecast_oracle::OracleForecastStore;
-use crate::forecasting_module::server;
+use crate::forecasting_module::server as forecast_service;
 use std::ops::Deref;
 use std::sync::Arc;
 
-pub(crate) use server::api;
+pub(crate) use forecast_service::api;
 
 pub(crate) struct Forecasting {
-    service: server::Forecasting,
+    service: forecast_service::Forecasting,
     #[cfg(all(test, feature = "runtime-config", feature = "forecasting-wasm"))]
     wasm: Arc<std::sync::Mutex<crate::forecasting_wasm::WasmHolt>>,
 }
@@ -40,9 +40,9 @@ impl Forecasting {
         epoch_nanos: fn() -> i128,
         config: &ForecastingConfig,
     ) -> Result<Self, String> {
-        let selection = api::ForecastSelection::new(
+        let selection = forecast_service::api::ForecastSelection::new(
             config.provider,
-            api::HoltWeights {
+            forecast_service::api::HoltWeights {
                 level: config.holt_level,
                 trend: config.holt_trend,
                 damping: config.holt_damping,
@@ -57,10 +57,11 @@ impl Forecasting {
             (Arc::clone(&wasm), wasm)
         };
         #[cfg(feature = "forecasting-wasm")]
-        let wasm_forecast: server::WasmForecast = Box::new(move |rates, steps, weights| {
-            wasm.lock().ok()?.forecast(rates, steps, weights)
-        });
-        let service = server::Forecasting::with_clock(
+        let wasm_forecast: forecast_service::WasmForecast =
+            Box::new(move |rates, steps, weights| {
+                wasm.lock().ok()?.forecast(rates, steps, weights)
+            });
+        let service = forecast_service::Forecasting::with_clock(
             observations,
             oracle,
             epoch_nanos,
@@ -86,14 +87,14 @@ impl Forecasting {
     pub(crate) fn validate_selection(
         &self,
         patch: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<api::ForecastSelection, Vec<String>> {
+    ) -> Result<forecast_service::api::ForecastSelection, Vec<String>> {
         self.service
             .validate_selection(patch, crate::spring_number::positive_json_integer)
     }
 }
 
 impl Deref for Forecasting {
-    type Target = server::Forecasting;
+    type Target = forecast_service::Forecasting;
 
     fn deref(&self) -> &Self::Target {
         &self.service
@@ -101,7 +102,7 @@ impl Deref for Forecasting {
 }
 
 #[cfg(all(test, feature = "runtime-config"))]
-#[path = "../../../../platform/modules/forecasting/tests/support/forecasting_service.rs"]
+#[path = "../../../../../platform/modules/forecasting/tests/support/forecasting_service.rs"]
 mod tests;
 
 #[cfg(test)]
