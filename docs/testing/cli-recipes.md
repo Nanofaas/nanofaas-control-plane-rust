@@ -8,9 +8,10 @@ funzionalità client pertinenti. Il client non dipende dal control plane.
 ## Proprietà dei moduli
 
 Ogni selezione pubblica ha un `module.properties` sotto
-[`crates/control-plane/src/modules/`](../../crates/control-plane/src/modules).
-I tre provider hanno descrittori separati in `deployment_provider/{container,containerd,k8s}`
-e condividono il contratto e il frammento di gestione delle repliche.
+[`platform/modules/`](../../platform/modules).
+I provider `container-deployment-provider`, `containerd-deployment-provider` e
+`k8s-deployment-provider` hanno descrittori separati e condividono il contratto
+e il frammento di gestione delle repliche nell’[adattatore dei provider](../../platform/control-plane/app/src/adapters/deployment_provider).
 Il runtime di esecuzione è obbligatorio ed è escluso dalle 13 selezioni.
 I contratti Rust rimangono in `api.rs`. Come in Java, async-queue e forecasting-wasm
 non definiscono tipi di contratto propri.

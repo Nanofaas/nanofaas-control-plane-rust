@@ -20,7 +20,18 @@ def verify_failures(checkout, env):
     (checkout / "selected.yaml").write_text(
         "schemaVersion: 1\nkind: nanofaas-rust\nname: selected\n"
         "controlPlane: {modules: [async-queue], profile: dev, cli: true}\n")
+    # Exercise a valid composed artifact with a malformed omitted module.
+    omitted = checkout / "platform/modules/sync-queue"
+    omitted.mkdir()
+    (omitted / "Cargo.toml").write_text("deliberately invalid")
+    (omitted / "module.properties").write_text("deliberately invalid")
     commit()
+    subprocess.run(
+        ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
+         "recipe", "assemble", "--recipe", "selected.yaml", "--output", "target/accepted"],
+        cwd=checkout, env=env, check=True)
+    assert (checkout / "target/accepted/control-plane/nanofaas-control-plane").is_file()
+    assert (checkout / "target/accepted/cli/nanofaas").is_file()
 
     def reject(expected):
         commit()
@@ -34,6 +45,7 @@ def verify_failures(checkout, env):
             assert not (checkout / "target/rejected").exists()
 
     for relative, replacement, expected in (
+        ("Cargo.toml", None, "selected modules have no standalone Cargo crate: async-queue"),
         ("api/mod.rs", None, "async-queue: missing api/mod.rs"),
         ("tests/server.rs", "", "no tests executed for server"),
         ("tests/server.rs", '#[test] fn failure() { panic!("selected failure") }', "selected failure"),

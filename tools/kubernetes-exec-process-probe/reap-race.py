@@ -14,7 +14,7 @@ def main():
     assert args.attempts > 0
     bundle = Path(__file__).resolve().parent
     root = bundle.parent.parent
-    examples = root / 'crates/control-plane/examples'
+    examples = root / 'platform/control-plane/app/examples'
     created = not examples.exists()
     examples.mkdir(exist_ok=True)
     source = None

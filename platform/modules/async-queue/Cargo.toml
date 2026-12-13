@@ -10,4 +10,4 @@ server = ["dep:nanofaas-core-api"]
 cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }

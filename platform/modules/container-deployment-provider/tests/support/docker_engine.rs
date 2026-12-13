@@ -24,7 +24,7 @@ use crate::container_module::docker_engine::{
 use crate::container_names::{ContainerIdentity, OwnedReplica};
 use nanofaas_protocol::ResourceSpec;
 use serde_json::{Value, json};
-#[path = "../../../../../crates/control-plane/tests/support/docker_engine_fixture.rs"]
+#[path = "../../../../../platform/control-plane/app/tests/support/docker_engine_fixture.rs"]
 mod docker_engine_fixture;
 use docker_engine_fixture::{FakeDocker, ResponseSpec, version_response};
 

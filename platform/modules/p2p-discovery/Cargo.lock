@@ -542,9 +542,7 @@ name = "nanofaas-execution-runtime"
 version = "0.1.0"
 dependencies = [
  "nanofaas-core-api",
- "nanofaas-protocol",
  "rand",
- "serde_json",
 ]
 
 [[package]]

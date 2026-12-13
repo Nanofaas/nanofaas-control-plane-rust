@@ -17,15 +17,15 @@ server e non richiedono modifiche agli SDK.
 | `filterAllowedHeaders_dedupesCaseInsensitivelyKeepingFirstOccurrence` | Un nome con due grafie diverse produce una sola chiave, con il primo valore | Portato · `response_header_policy_filters_and_keeps_first_case_insensitive_value` inserisce le due grafie, asserisce una sola chiave e il primo valore |
 | `filterAllowedHeaders_preservesOriginalCasingOfSurvivors` | Il valore resta invariato e Java conserva la grafia del nome | Deviazione approvata D10 · Rust normalizza il nome nel JSON, mantiene il valore. La prova callback confronta `location` e `content-type` nel JSON |
 
-Riferimenti. [Filtro nel control plane](../../../crates/control-plane/src/core/invocation/invocation.rs) ·
-[Prove callback](../../../crates/control-plane/tests/retry_callback.rs) ·
+Riferimenti. [Filtro nel control plane](../../../platform/control-plane/app/src/core/invocation/invocation.rs) ·
+[Prove callback](../../../platform/control-plane/app/tests/retry_callback.rs) ·
 [Registro delle decisioni](../../ROADMAP.md#registro-decisioni).
 
 ## JSON grezzo
 
 | Caso Java · `model/RawJsonTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `anyMapperWritesItsTextVerbatimInsideAnEnvelope` | La serializzazione nell'envelope conserva spazi, token numerici e UTF-8 | Portato · la copertura HTTP esistente in [retry_scheduling.rs](../../../crates/control-plane/tests/retry_scheduling.rs) confronta il lessema al dispatch. La nuova prova `upstream_body_preserves_raw_json_in_small_and_large_envelopes` usa il corpo piccolo esatto del test Java |
+| `anyMapperWritesItsTextVerbatimInsideAnEnvelope` | La serializzazione nell'envelope conserva spazi, token numerici e UTF-8 | Portato · la copertura HTTP esistente in [retry_scheduling.rs](../../../platform/control-plane/app/tests/retry_scheduling.rs) confronta il lessema al dispatch. La nuova prova `upstream_body_preserves_raw_json_in_small_and_large_envelopes` usa il corpo piccolo esatto del test Java |
 | `aTextLargerThanTheGeneratorBufferAndACharBasedWriterAreWrittenVerbatimToo` | Anche un testo grande arriva invariato sul wire | Portato · lo stesso test replica la stringa grande nel serializer Rust di produzione. Il doppio percorso writer di Jackson è specifico Java |
 | `equalityIsByContent` | Uguaglianza e hash di due wrapper Java con gli stessi byte | Specifico Java · Rust usa un valore grezzo Serde al confine del serializer. Audit delle chiavi d'idempotenza e del confronto dei payload a livello di contratto nei test del control plane |
 

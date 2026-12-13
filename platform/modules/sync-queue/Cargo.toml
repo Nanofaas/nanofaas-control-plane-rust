@@ -12,7 +12,7 @@ cli = []
 runtime-config = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
 
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 

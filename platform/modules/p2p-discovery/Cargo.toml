@@ -26,9 +26,9 @@ p2p-discovery = []
 p2p-membership-preview = ["p2p-discovery"]
 
 [dependencies]
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
-nanofaas-core-services = { path = "../../core/core-services", optional = true }
-nanofaas-execution-runtime = { path = "../../core/execution-runtime", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
+nanofaas-core-services = { path = "../../control-plane/core/core-services", optional = true }
+nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", optional = true }
 nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
 nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire", optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
@@ -41,7 +41,7 @@ jiff = { version = "=0.2.46", default-features = false, features = ["std"], opti
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"], optional = true }
 
 [dev-dependencies]
-nanofaas-core-services = { path = "../../core/core-services", features = ["test-support"] }
+nanofaas-core-services = { path = "../../control-plane/core/core-services", features = ["test-support"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }

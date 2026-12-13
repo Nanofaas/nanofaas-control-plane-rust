@@ -19,6 +19,11 @@ Il [bundle locale Docker one-shot](docs/testing/composition-progress.md#bundle-l
 include il control plane, la funzione di prova originale, l’OpenAPI
 servito, i manifest e i checksum.
 
+Il server vive in `platform/control-plane/app` e usa i crate obbligatori in
+`platform/control-plane/core`. Le implementazioni e i test dei moduli vivono in
+`platform/modules`. La CLI in `crates/cli` compone i propri moduli senza
+dipendere dal runtime di esecuzione.
+
 ## CLI selezionata dalla ricetta
 
 Le ricette `assemble` verificano sempre i moduli risolti e le suite degli

@@ -189,7 +189,7 @@ const MODULE_OWNERS: [&str; 12] = [
     "build_metadata",
     "concurrency_control",
     "deployment_provider",
-    "execution_runtime",
+    "scheduler",
     "forecasting",
     "forecasting_wasm",
     "offload",
@@ -200,7 +200,7 @@ const MODULE_OWNERS: [&str; 12] = [
 
 fn control_plane_source(path: &str) -> Option<&str> {
     let relative = path
-        .strip_prefix("crates/control-plane/src/")
+        .strip_prefix("platform/control-plane/app/src/")
         .or_else(|| path.strip_prefix("src/"));
     if let Some(relative) = relative {
         return relative.ends_with(".rs").then_some(relative);
@@ -208,36 +208,36 @@ fn control_plane_source(path: &str) -> Option<&str> {
     let module_file = path.strip_prefix("platform/modules/p2p-discovery/src/")?;
     let name = module_file.rsplit('/').next()?;
     Some(match name {
-        "api.rs" | "mod.rs" => "modules/p2p_discovery/api.rs",
-        "p2p_admin_settings.rs" => "modules/p2p_discovery/p2p_admin_settings.rs",
-        "p2p_application_envelope.rs" => "modules/p2p_discovery/p2p_application_envelope.rs",
-        "p2p_application_requests.rs" => "modules/p2p_discovery/p2p_application_requests.rs",
-        "p2p_bootstrap_policy.rs" => "modules/p2p_discovery/p2p_bootstrap_policy.rs",
-        "p2p_endpoint.rs" => "modules/p2p_discovery/p2p_endpoint.rs",
-        "p2p_failure_probe.rs" => "modules/p2p_discovery/p2p_failure_probe.rs",
-        "p2p_failure_relay.rs" => "modules/p2p_discovery/p2p_failure_relay.rs",
-        "p2p_file_format.rs" => "modules/p2p_discovery/p2p_file_format.rs",
-        "p2p_gossip_rounds.rs" => "modules/p2p_discovery/p2p_gossip_rounds.rs",
-        "p2p_latency.rs" => "modules/p2p_discovery/p2p_latency.rs",
-        "p2p_membership_admission.rs" => "modules/p2p_discovery/p2p_membership_admission.rs",
-        "p2p_membership_bootstrap.rs" => "modules/p2p_discovery/p2p_membership_bootstrap.rs",
+        "api.rs" | "mod.rs" => "adapters/p2p_discovery/api.rs",
+        "p2p_admin_settings.rs" => "adapters/p2p_discovery/p2p_admin_settings.rs",
+        "p2p_application_envelope.rs" => "adapters/p2p_discovery/p2p_application_envelope.rs",
+        "p2p_application_requests.rs" => "adapters/p2p_discovery/p2p_application_requests.rs",
+        "p2p_bootstrap_policy.rs" => "adapters/p2p_discovery/p2p_bootstrap_policy.rs",
+        "p2p_endpoint.rs" => "adapters/p2p_discovery/p2p_endpoint.rs",
+        "p2p_failure_probe.rs" => "adapters/p2p_discovery/p2p_failure_probe.rs",
+        "p2p_failure_relay.rs" => "adapters/p2p_discovery/p2p_failure_relay.rs",
+        "p2p_file_format.rs" => "adapters/p2p_discovery/p2p_file_format.rs",
+        "p2p_gossip_rounds.rs" => "adapters/p2p_discovery/p2p_gossip_rounds.rs",
+        "p2p_latency.rs" => "adapters/p2p_discovery/p2p_latency.rs",
+        "p2p_membership_admission.rs" => "adapters/p2p_discovery/p2p_membership_admission.rs",
+        "p2p_membership_bootstrap.rs" => "adapters/p2p_discovery/p2p_membership_bootstrap.rs",
         "p2p_membership_runtime.rs" | "runtime.rs" => {
-            "modules/p2p_discovery/p2p_membership_runtime.rs"
+            "adapters/p2p_discovery/p2p_membership_runtime.rs"
         }
-        "p2p_membership_service.rs" => "modules/p2p_discovery/p2p_membership_service.rs",
-        "p2p_messaging.rs" => "modules/p2p_discovery/p2p_messaging.rs",
-        "p2p_neighbors.rs" => "modules/p2p_discovery/p2p_neighbors.rs",
-        "p2p_node.rs" => "modules/p2p_discovery/p2p_node.rs",
-        "p2p_node_cache.rs" => "modules/p2p_discovery/p2p_node_cache.rs",
-        "p2p_node_collector.rs" => "modules/p2p_discovery/p2p_node_collector.rs",
-        "p2p_node_information.rs" => "modules/p2p_discovery/p2p_node_information.rs",
-        "p2p_peer_mode.rs" => "modules/p2p_discovery/p2p_peer_mode.rs",
-        "p2p_remote_information.rs" => "modules/p2p_discovery/p2p_remote_information.rs",
-        "p2p_settings.rs" => "modules/p2p_discovery/p2p_settings.rs",
-        "p2p_state_file.rs" => "modules/p2p_discovery/p2p_state_file.rs",
-        "p2p_transport.rs" => "modules/p2p_discovery/p2p_transport.rs",
-        "p2p_vivaldi.rs" => "modules/p2p_discovery/p2p_vivaldi.rs",
-        "facade.rs" => "modules/p2p_discovery/facade.rs",
+        "p2p_membership_service.rs" => "adapters/p2p_discovery/p2p_membership_service.rs",
+        "p2p_messaging.rs" => "adapters/p2p_discovery/p2p_messaging.rs",
+        "p2p_neighbors.rs" => "adapters/p2p_discovery/p2p_neighbors.rs",
+        "p2p_node.rs" => "adapters/p2p_discovery/p2p_node.rs",
+        "p2p_node_cache.rs" => "adapters/p2p_discovery/p2p_node_cache.rs",
+        "p2p_node_collector.rs" => "adapters/p2p_discovery/p2p_node_collector.rs",
+        "p2p_node_information.rs" => "adapters/p2p_discovery/p2p_node_information.rs",
+        "p2p_peer_mode.rs" => "adapters/p2p_discovery/p2p_peer_mode.rs",
+        "p2p_remote_information.rs" => "adapters/p2p_discovery/p2p_remote_information.rs",
+        "p2p_settings.rs" => "adapters/p2p_discovery/p2p_settings.rs",
+        "p2p_state_file.rs" => "adapters/p2p_discovery/p2p_state_file.rs",
+        "p2p_transport.rs" => "adapters/p2p_discovery/p2p_transport.rs",
+        "p2p_vivaldi.rs" => "adapters/p2p_discovery/p2p_vivaldi.rs",
+        "facade.rs" => "adapters/p2p_discovery/facade.rs",
         _ => return None,
     })
 }
@@ -255,7 +255,7 @@ fn contract_owner(path: &str) -> Option<&str> {
         "core/http" | "core/catalog" | "core/config" | "core/invocation" | "core/transport"
         | "core/observability" => Some("core"),
         _ => {
-            let (owner, _) = path.strip_prefix("modules/")?.split_once('/')?;
+            let (owner, _) = path.strip_prefix("adapters/")?.split_once('/')?;
             MODULE_OWNERS.contains(&owner).then_some(owner)
         }
     }
@@ -265,7 +265,7 @@ fn is_component_api(path: &str) -> bool {
     match control_plane_source(path) {
         Some("core/api.rs") => true,
         Some(relative) => relative
-            .strip_prefix("modules/")
+            .strip_prefix("adapters/")
             .and_then(|path| path.strip_suffix("/api.rs"))
             .is_some_and(|owner| MODULE_OWNERS.contains(&owner)),
         None => false,
@@ -278,18 +278,18 @@ fn is_production_module(path: &str) -> bool {
     contract_owner(path).is_some()
         || path
             .strip_prefix("src/")
-            .is_some_and(|f| f == "modules/mod.rs" || (!f.contains('/') && f.ends_with(".rs")))
+            .is_some_and(|f| f == "adapters/mod.rs" || (!f.contains('/') && f.ends_with(".rs")))
 }
 
 fn belongs_to_provider(path: &str, backend: &str) -> bool {
     control_plane_source(path)
-        .and_then(|path| path.strip_prefix("modules/deployment_provider/"))
+        .and_then(|path| path.strip_prefix("adapters/deployment_provider/"))
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(directory, _)| directory == backend)
 }
 
 fn is_managed_facade(path: &str) -> bool {
-    control_plane_source(path) == Some("modules/deployment_provider/managed.rs")
+    control_plane_source(path) == Some("adapters/deployment_provider/managed.rs")
 }
 
 fn is_kubernetes_impl(path: &str) -> bool {
@@ -305,20 +305,22 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
         && matches!(
             (control_plane_source(source), control_plane_source(target)),
             (
-                Some("modules/forecasting_wasm/forecasting_wasm.rs"),
-                Some("modules/forecasting_wasm/server.rs")
+                Some("adapters/forecasting_wasm/forecasting_wasm.rs"),
+                Some("adapters/forecasting_wasm/server.rs")
             ) | (
-                Some("modules/build_metadata/mod.rs" | "modules/build_metadata/lib.rs"),
-                Some("modules/build_metadata/server.rs")
+                Some("adapters/build_metadata/mod.rs" | "adapters/build_metadata/lib.rs"),
+                Some("adapters/build_metadata/server.rs")
             ) | (
-                Some("modules/concurrency_control/host.rs" | "modules/concurrency_control/lib.rs"),
-                Some("modules/concurrency_control/controller.rs")
+                Some(
+                    "adapters/concurrency_control/host.rs" | "adapters/concurrency_control/lib.rs"
+                ),
+                Some("adapters/concurrency_control/controller.rs")
             ) | (
                 _,
                 Some(
-                    "modules/deployment_provider/k8s/provider_contract.rs"
-                        | "modules/deployment_provider/container/provider_contract.rs"
-                        | "modules/deployment_provider/containerd/provider_contract.rs"
+                    "adapters/deployment_provider/k8s/provider_contract.rs"
+                        | "adapters/deployment_provider/container/provider_contract.rs"
+                        | "adapters/deployment_provider/containerd/provider_contract.rs"
                 )
             )
         )
@@ -327,7 +329,7 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
     }
     // ArchUnit resolves these two local super::api constructors against
     // core/http/api.rs; Cargo resolves them in the standalone package.
-    if control_plane_source(source) == Some("modules/concurrency_control/controller.rs")
+    if control_plane_source(source) == Some("adapters/concurrency_control/controller.rs")
         && control_plane_source(target) == Some("core/http/api.rs")
         && matches!(reference, "AdaptiveState::new" | "Demand::new")
     {
@@ -342,13 +344,13 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
             reference
         ),
         (
-            Some("modules/offload/api.rs"),
+            Some("adapters/offload/api.rs"),
             Some("core/invocation/admission.rs"),
             ImportKind::Use,
             "crate::admission::OffloadTrigger"
         ) | (
             Some("lib.rs"),
-            Some("modules/offload/api.rs"),
+            Some("adapters/offload/api.rs"),
             ImportKind::PubUse,
             "crate::forwarding"
         )
@@ -358,7 +360,7 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
     // CLI extension files live with the owner but compile into nanofaas-cli.
     let is_cli = |path| {
         control_plane_source(path)
-            .and_then(|path| path.strip_prefix("modules/"))
+            .and_then(|path| path.strip_prefix("adapters/"))
             .and_then(|path| path.split_once('/'))
             .is_some_and(|(_, rest)| rest.starts_with("cli/"))
     };
@@ -373,14 +375,14 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
             && (target_owner.is_none()
                 || matches!(
                     control_plane_source(source),
-                    Some("lib.rs" | "modules/mod.rs")
+                    Some("lib.rs" | "adapters/mod.rs")
                 )
                 || source_owner == target_owner
                 || matches!(
                     (control_plane_source(source), control_plane_source(target)),
                     (
                         Some("bootstrap/state.rs"),
-                        Some("modules/autoscaler/autoscaler.rs")
+                        Some("adapters/autoscaler/autoscaler.rs")
                     )
                 )
                 || (control_plane_source(source) == Some("forecasting.rs")
@@ -391,22 +393,18 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
         return target_owner == Some("shared");
     }
     if is_component_api(source) {
-        return (matches!(
-            source_owner,
-            Some("execution_runtime" | "deployment_provider")
-        ) && control_plane_source(target) == Some("shared/java_text.rs"))
+        return (matches!(source_owner, Some("scheduler" | "deployment_provider"))
+            && control_plane_source(target) == Some("shared/java_text.rs"))
             || (source_owner == Some("runtime_config")
                 && control_plane_source(target) == Some("core/observability/timer.rs"))
             || is_component_api(target)
                 && matches!(
                     (source_owner, target_owner),
-                    (
-                        Some("core"),
-                        Some("execution_runtime" | "deployment_provider")
-                    ) | (
-                        Some("sync_queue" | "offload" | "forecasting"),
-                        Some("execution_runtime")
-                    )
+                    (Some("core"), Some("scheduler" | "deployment_provider"))
+                        | (
+                            Some("sync_queue" | "offload" | "forecasting"),
+                            Some("scheduler")
+                        )
                 );
     }
     // Inline cfg(test) fault injection re-exports only this hook. Remove
@@ -446,23 +444,24 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
         || existing_module_wiring(source, target)
         || matches!(
             (control_plane_source(source), control_plane_source(target)),
-            (Some("core/http/api.rs"), Some("modules/build_metadata/mod.rs" | "modules/runtime_config/runtime_config.rs"))
-            | (Some("core/catalog/catalog_coordinator.rs" | "bootstrap/state.rs"), Some("modules/deployment_provider/managed.rs"))
-            | (Some("bootstrap/state.rs"), Some("modules/autoscaler/autoscaler.rs"))
-            | (Some("bootstrap/state.rs" | "core/http/management.rs"), Some("modules/runtime_config/runtime_config.rs"))
+            (Some("core/http/api.rs"), Some("adapters/build_metadata/mod.rs" | "adapters/runtime_config/runtime_config.rs"))
+            | (Some("core/catalog/catalog_coordinator.rs" | "bootstrap/state.rs"), Some("adapters/deployment_provider/managed.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/autoscaler/autoscaler.rs"))
+            | (Some("bootstrap/state.rs" | "core/http/management.rs"), Some("adapters/runtime_config/runtime_config.rs"))
                 | (
-                    Some("modules/execution_runtime/queue.rs"),
-                    Some("modules/sync_queue/sync_queue.rs")
+                    Some("adapters/scheduler/queue.rs"),
+                    Some("adapters/sync_queue/sync_queue.rs")
                 )
                 | (
                     Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"
-                        | "modules/p2p_discovery/p2p_node_collector.rs" | "modules/concurrency_control/concurrency_governor.rs"
-                        | "modules/runtime_config/runtime_config.rs"),
-                    Some("modules/execution_runtime/queue.rs")
+                        | "core/invocation/retry_publication.rs"
+                        | "adapters/p2p_discovery/p2p_node_collector.rs" | "adapters/concurrency_control/concurrency_governor.rs"
+                        | "adapters/runtime_config/runtime_config.rs"),
+                    Some("adapters/scheduler/queue.rs")
                 )
                 | (
-                    Some("modules/p2p_discovery/p2p_frame.rs"),
-                    Some("modules/deployment_provider/shared/child_process.rs")
+                    Some("adapters/p2p_discovery/p2p_frame.rs"),
+                    Some("adapters/deployment_provider/shared/child_process.rs")
                 )
         )
 }
@@ -474,24 +473,24 @@ fn existing_module_reexport(source: &str, target: &str) -> bool {
         (control_plane_source(source), control_plane_source(target)),
         (
             Some("core/config/config.rs"),
-            Some("modules/forecasting/api.rs")
+            Some("adapters/forecasting/api.rs")
         ) | (
-            Some("modules/forecasting/forecasting.rs"),
-            Some("modules/forecasting/forecasting_service.rs")
+            Some("adapters/forecasting/forecasting.rs"),
+            Some("adapters/forecasting/forecasting_service.rs")
         ) | (
-            Some("modules/offload/offload_epoch_lifecycle.rs"),
+            Some("adapters/offload/offload_epoch_lifecycle.rs"),
             Some(
-                "modules/offload/offload_epoch_service.rs"
-                    | "modules/offload/offload_round_inbox.rs"
-                    | "modules/offload/offload_route_view.rs"
+                "adapters/offload/offload_epoch_service.rs"
+                    | "adapters/offload/offload_round_inbox.rs"
+                    | "adapters/offload/offload_route_view.rs"
             )
         ) | (
-            Some("modules/offload/offload_epoch_service.rs"),
+            Some("adapters/offload/offload_epoch_service.rs"),
             Some(
-                "modules/offload/offload_clock_health.rs"
-                    | "modules/offload/offload_legacy_schedule.rs"
-                    | "modules/offload/offload_prepare_service.rs"
-                    | "modules/offload/offload_scheduled_service.rs"
+                "adapters/offload/offload_clock_health.rs"
+                    | "adapters/offload/offload_legacy_schedule.rs"
+                    | "adapters/offload/offload_prepare_service.rs"
+                    | "adapters/offload/offload_scheduled_service.rs"
             )
         )
     )
@@ -502,28 +501,28 @@ fn existing_module_reexport(source: &str, target: &str) -> bool {
 fn existing_module_wiring(source: &str, target: &str) -> bool {
     matches!(
         (control_plane_source(source), control_plane_source(target)),
-        (Some("core/config/config.rs"), Some("modules/execution_runtime/external.rs"))
-        | (Some("modules/execution_runtime/scheduler_engine.rs" | "modules/execution_runtime/queue.rs" | "core/config/config.rs"),
-            Some("modules/async_queue/strategy.rs" | "modules/sync_queue/strategy.rs"))
-            | (Some("bootstrap/state.rs"), Some("modules/concurrency_control/concurrency_governor.rs"))
+        (Some("core/config/config.rs"), Some("adapters/scheduler/external.rs"))
+        | (Some("adapters/scheduler/scheduler_engine.rs" | "adapters/scheduler/queue.rs" | "core/config/config.rs"),
+            Some("adapters/async_queue/strategy.rs" | "adapters/sync_queue/strategy.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/concurrency_control/concurrency_governor.rs"))
             | (Some("core/http/api.rs" | "bootstrap/state.rs"), Some(
-                "modules/forecasting/forecast_observations.rs" | "modules/forecasting/forecast_oracle.rs"
+                "adapters/forecasting/forecast_observations.rs" | "adapters/forecasting/forecast_oracle.rs"
             ))
-            | (Some("bootstrap/state.rs" | "modules/runtime_config/runtime_config.rs"), Some("modules/forecasting/forecasting.rs"))
-            | (Some("bootstrap/state.rs" | "modules/forecasting/forecasting.rs"),
-               Some("modules/forecasting_wasm/forecasting_wasm.rs"))
-            | (Some("core/invocation/invocation.rs"), Some("modules/offload/offload_http.rs"))
-            | (Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"), Some("modules/offload/offload_invocation.rs"))
-            | (Some("core/http/api.rs"), Some("modules/offload/offload_profile_http.rs"))
-            | (Some("bootstrap/state.rs"), Some("modules/offload/offload_epoch_input.rs" | "modules/offload/offload_epoch_forecast.rs" | "modules/offload/offload_settings.rs" | "modules/offload/service_profiles.rs"))
-            | (Some("bootstrap/server.rs"), Some("modules/offload/offload_runtime.rs"))
-            | (Some("bootstrap/server.rs"), Some("modules/p2p_discovery/p2p_membership_runtime.rs"))
-            | (Some("bootstrap/startup_input.rs"), Some("modules/p2p_discovery/p2p_endpoint.rs" | "modules/p2p_discovery/p2p_settings.rs"))
-            | (Some("bootstrap/state.rs"), Some("modules/p2p_discovery/p2p_messaging.rs"))
+            | (Some("bootstrap/state.rs" | "adapters/runtime_config/runtime_config.rs"), Some("adapters/forecasting/forecasting.rs"))
+            | (Some("bootstrap/state.rs" | "adapters/forecasting/forecasting.rs"),
+               Some("adapters/forecasting_wasm/forecasting_wasm.rs"))
+            | (Some("core/invocation/invocation.rs"), Some("adapters/offload/offload_http.rs"))
+            | (Some("core/http/api.rs" | "core/invocation/invocation.rs" | "bootstrap/state.rs"), Some("adapters/offload/offload_invocation.rs"))
+            | (Some("core/http/api.rs"), Some("adapters/offload/offload_profile_http.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/offload/offload_epoch_input.rs" | "adapters/offload/offload_epoch_forecast.rs" | "adapters/offload/offload_settings.rs" | "adapters/offload/service_profiles.rs"))
+            | (Some("bootstrap/server.rs"), Some("adapters/offload/offload_runtime.rs"))
+            | (Some("bootstrap/server.rs"), Some("adapters/p2p_discovery/p2p_membership_runtime.rs"))
+            | (Some("bootstrap/startup_input.rs"), Some("adapters/p2p_discovery/p2p_endpoint.rs" | "adapters/p2p_discovery/p2p_settings.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/p2p_discovery/p2p_messaging.rs"))
             // Inline integration fixtures exercise the backing stores.
-            | (Some("modules/forecasting/forecast_oracle.rs"), Some("modules/offload/flow_units.rs"))
-            | (Some("modules/offload/offload_epoch_forecast.rs"), Some("modules/forecasting/forecasting.rs"))
-            | (Some("modules/offload/offload_scheduled_service.rs"), Some("modules/p2p_discovery/p2p_membership_service.rs"))
+            | (Some("adapters/forecasting/forecast_oracle.rs"), Some("adapters/offload/flow_units.rs"))
+            | (Some("adapters/offload/offload_epoch_forecast.rs"), Some("adapters/forecasting/forecasting.rs"))
+            | (Some("adapters/offload/offload_scheduled_service.rs"), Some("adapters/p2p_discovery/p2p_membership_service.rs"))
     )
 }
 
@@ -546,62 +545,64 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
         pair,
         (
             Some(
-                "core/http/api.rs" | "core/http/management.rs" | "modules/autoscaler/autoscaler.rs"
+                "core/http/api.rs"
+                    | "core/http/management.rs"
+                    | "adapters/autoscaler/autoscaler.rs"
             ),
             Some("bootstrap/state.rs")
         ) | (
-            Some("modules/runtime_config/runtime_config.rs"),
+            Some("adapters/runtime_config/runtime_config.rs"),
             Some("core/http/api.rs")
         ) | (
             Some(
-                "modules/autoscaler/autoscaler.rs"
-                    | "modules/autoscaler/scaling_observation.rs"
-                    | "modules/concurrency_control/concurrency_governor.rs"
-                    | "modules/execution_runtime/scheduler_engine.rs"
-                    | "modules/execution_runtime/queue.rs"
+                "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/autoscaler/scaling_observation.rs"
+                    | "adapters/concurrency_control/concurrency_governor.rs"
+                    | "adapters/scheduler/scheduler_engine.rs"
+                    | "adapters/scheduler/queue.rs"
             ),
             Some("core/invocation/capacity.rs")
         ) | (
             Some(
-                "modules/autoscaler/autoscaler.rs"
-                    | "modules/offload/offload_epoch_input.rs"
-                    | "modules/p2p_discovery/p2p_node_collector.rs"
+                "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/offload/offload_epoch_input.rs"
+                    | "adapters/p2p_discovery/p2p_node_collector.rs"
             ),
             Some("core/catalog/catalog.rs")
         ) | (
-            Some("modules/offload/epoch_host.rs" | "modules/p2p_discovery/p2p_node_collector.rs"),
+            Some("adapters/offload/epoch_host.rs" | "adapters/p2p_discovery/p2p_node_collector.rs"),
             Some("core/catalog/catalog_coordinator.rs")
         ) | (
             Some(
-                "modules/autoscaler/autoscaler.rs"
-                    | "modules/offload/offload_http.rs"
-                    | "modules/runtime_config/runtime_config.rs"
-                    | "modules/execution_runtime/queue.rs"
+                "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/offload/offload_http.rs"
+                    | "adapters/runtime_config/runtime_config.rs"
+                    | "adapters/scheduler/queue.rs"
             ),
             Some("core/invocation/invocation.rs")
         ) | (
             Some(
-                "modules/autoscaler/autoscaler.rs"
-                    | "modules/concurrency_control/concurrency_governor.rs"
-                    | "modules/offload/epoch_host.rs"
+                "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/concurrency_control/concurrency_governor.rs"
+                    | "adapters/offload/epoch_host.rs"
             ),
             Some("core/catalog/registry.rs")
         ) | (
             Some(
-                "modules/offload/offload_epoch_input.rs"
-                    | "modules/p2p_discovery/p2p_node_collector.rs"
+                "adapters/offload/offload_epoch_input.rs"
+                    | "adapters/p2p_discovery/p2p_node_collector.rs"
             ),
             Some("core/catalog/resolve.rs")
         ) | (
             Some(
-                "modules/concurrency_control/concurrency_governor.rs"
-                    | "modules/execution_runtime/scheduler_engine.rs"
-                    | "modules/execution_runtime/queue.rs"
-                    | "modules/runtime_config/runtime_config.rs"
+                "adapters/concurrency_control/concurrency_governor.rs"
+                    | "adapters/scheduler/scheduler_engine.rs"
+                    | "adapters/scheduler/queue.rs"
+                    | "adapters/runtime_config/runtime_config.rs"
             ),
             Some("core/observability/timer.rs")
         ) | (
-            Some("modules/execution_runtime/queue.rs"),
+            Some("adapters/scheduler/queue.rs"),
             Some("core/observability/log_event.rs")
         ) | (_, Some("core/config/config.rs"))
     )
@@ -778,7 +779,7 @@ fn local_provider_edge_forbidden(source: &str, target: &str, kind: ImportKind) -
                 && ((is_component_api(target)
                     && contract_owner(target) == Some("deployment_provider"))
                     || control_plane_source(target)
-                        == Some("modules/deployment_provider/containerd/provider_contract.rs")));
+                        == Some("adapters/deployment_provider/containerd/provider_contract.rs")));
     }
     if file_stem(source) == "containerd_lifecycle"
         && matches!(
@@ -812,7 +813,7 @@ fn numeric_leaf_edge_allowed(source: &str, target: &str) -> bool {
         || (is_component_api(source)
             && contract_owner(source) == Some("forecasting")
             && is_component_api(target)
-            && contract_owner(target) == Some("execution_runtime"))
+            && contract_owner(target) == Some("scheduler"))
         || (file_stem(source) == "scaling_decision"
             && is_component_api(target)
             && contract_owner(target) == Some("autoscaler"))
@@ -966,6 +967,13 @@ fn summarize_diagnostics(
 /// Keep the same ownership rules for code compiled by the host and code in
 /// standalone crates. Report violations against the original physical paths.
 fn owner_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // Standalone rule fixtures model the same owners under src/modules.
+    if let Some(relative) = path.strip_prefix("src/modules/") {
+        if let Some(file) = relative.strip_prefix("execution_runtime/") {
+            return format!("src/adapters/scheduler/{file}").into();
+        }
+        return format!("src/adapters/{relative}").into();
+    }
     let Some((id, file)) = path
         .strip_prefix("platform/modules/")
         .and_then(|s| s.split_once('/'))
@@ -991,7 +999,7 @@ fn owner_path(path: &str) -> std::borrow::Cow<'_, str> {
         Some(backend) => format!("deployment_provider/{backend}"),
         None => id.replace('-', "_"),
     };
-    format!("crates/control-plane/src/modules/{owner}/{file}").into()
+    format!("platform/control-plane/app/src/adapters/{owner}/{file}").into()
 }
 
 /// Explicit binding points from the binary composition root into each
@@ -1002,15 +1010,15 @@ fn composed_import(source: &str, target: &str, kind: ImportKind) -> bool {
         && matches!(
             control_plane_source(target),
             Some(
-                "modules/autoscaler/scaling_decision.rs"
-                    | "modules/autoscaler/scaling_observation.rs"
-                    | "modules/forecasting/forecast_model.rs"
-                    | "modules/forecasting/forecast_observations.rs"
-                    | "modules/forecasting/forecast_oracle.rs"
-                    | "modules/offload/host.rs"
-                    | "modules/deployment_provider/container/container_names.rs"
-                    | "modules/deployment_provider/containerd/containerd_recovery.rs"
-                    | "modules/deployment_provider/k8s/kubernetes_resources.rs"
+                "adapters/autoscaler/scaling_decision.rs"
+                    | "adapters/autoscaler/scaling_observation.rs"
+                    | "adapters/forecasting/forecast_model.rs"
+                    | "adapters/forecasting/forecast_observations.rs"
+                    | "adapters/forecasting/forecast_oracle.rs"
+                    | "adapters/offload/host.rs"
+                    | "adapters/deployment_provider/container/container_names.rs"
+                    | "adapters/deployment_provider/containerd/containerd_recovery.rs"
+                    | "adapters/deployment_provider/k8s/kubernetes_resources.rs"
             )
         )
 }
@@ -1124,9 +1132,9 @@ mod ownership_tests {
             "core/http/api.rs",
             "bootstrap/state.rs",
             "shared/body_buffer.rs",
-            "modules/execution_runtime/queue.rs",
+            "adapters/scheduler/queue.rs",
         ] {
-            let path = format!("crates/control-plane/src/{file}");
+            let path = format!("platform/control-plane/app/src/{file}");
             assert!(is_production_module(&path), "{file}");
             assert!(contract_owner(&path).is_some(), "{file}");
         }
@@ -1134,11 +1142,11 @@ mod ownership_tests {
             "forgotten.rs",
             "core/other/stray.rs",
             "core/stray.rs",
-            "modules/unknown/api.rs",
+            "adapters/unknown/api.rs",
             "shared/unknown/stray.rs",
         ] {
             assert!(
-                !is_production_module(&format!("crates/control-plane/src/{file}")),
+                !is_production_module(&format!("platform/control-plane/app/src/{file}")),
                 "{file}"
             );
         }
@@ -1162,14 +1170,14 @@ mod ownership_tests {
 
     #[test]
     fn cli_and_server_cannot_import_each_other_even_within_one_owner() {
-        let cli = "src/modules/offload/cli/command.rs";
-        let server = "src/modules/offload/api.rs";
+        let cli = "src/adapters/offload/cli/command.rs";
+        let server = "src/adapters/offload/api.rs";
         for kind in [ImportKind::Mod, ImportKind::Use, ImportKind::PubUse] {
             for (from, to) in [
                 (cli, server),
                 (server, cli),
                 ("src/lib.rs", cli),
-                (cli, "src/modules/forecasting/cli/command.rs"),
+                (cli, "src/adapters/forecasting/cli/command.rs"),
             ] {
                 assert!(!contract_edge_allowed(from, to, kind, ""), "{from} -> {to}");
             }
@@ -1191,20 +1199,29 @@ mod ownership_tests {
         assert!(!allows("shared/atomic_file.rs", "core/catalog/catalog.rs"));
         assert!(!allows("core/catalog/catalog.rs", "bootstrap/server.rs"));
         assert!(!allows(
-            "modules/offload/new.rs",
+            "adapters/offload/new.rs",
             "core/invocation/invocation.rs"
         ));
         assert!(!allows(
             "core/config/config.rs",
-            "modules/offload/offload_http.rs"
+            "adapters/offload/offload_http.rs"
         ));
         assert!(!allows(
             "core/http/api.rs",
-            "modules/deployment_provider/container/docker_engine.rs"
+            "adapters/deployment_provider/container/docker_engine.rs"
+        ));
+        assert!(allows("core/http/api.rs", "adapters/scheduler/queue.rs"));
+        assert!(allows(
+            "core/invocation/invocation.rs",
+            "adapters/scheduler/queue.rs"
         ));
         assert!(allows(
-            "core/http/api.rs",
-            "modules/execution_runtime/queue.rs"
+            "core/invocation/retry_publication.rs",
+            "adapters/scheduler/queue.rs"
+        ));
+        assert!(!allows(
+            "core/invocation/retry_state.rs",
+            "adapters/scheduler/queue.rs"
         ));
     }
 }

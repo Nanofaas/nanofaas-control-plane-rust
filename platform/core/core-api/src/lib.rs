@@ -1,9 +1,0 @@
-//! Contracts shared by the execution runtime, scheduler and queue modules.
-pub mod forwarding;
-pub mod holt;
-pub mod java_number;
-pub mod java_text;
-pub mod scheduling;
-
-/// Catalog key retained even when the containerd provider is not installed.
-pub const CONTAINERD_ATTEMPT_RECORD_KEY: &str = "containerdAttemptRecord";

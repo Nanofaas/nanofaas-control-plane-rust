@@ -4,10 +4,10 @@ I casi Java sotto `platform/control-plane/src/test/java/it/unimib/datai/nanofaas
 
 | Caso Java | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../crates/control-plane/src/core/http/api.rs) · [Test HTTP](../../../crates/control-plane/tests/http_method_validation_review.rs) |
-| `FunctionApplicationPendingHttpMappingTest.unavailableFunctionIsReportedAsConflictWithAnExplicitErrorCode` | Stato 409 e `FUNCTION_APPLICATION_PENDING`, con nome della funzione e causa applicativa nel messaggio | Portato · `pending_application_conflict_names_the_function_and_reason` asserisce 409, codice, nome e causa controllata al confine della risposta. `unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch` prova anche l'endpoint durante un recupero reale. [Test di recupero](../../../crates/control-plane/tests/catalog_restart.rs) |
+| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../platform/control-plane/app/src/core/http/api.rs) · [Test HTTP](../../../platform/control-plane/app/tests/http_method_validation_review.rs) |
+| `FunctionApplicationPendingHttpMappingTest.unavailableFunctionIsReportedAsConflictWithAnExplicitErrorCode` | Stato 409 e `FUNCTION_APPLICATION_PENDING`, con nome della funzione e causa applicativa nel messaggio | Portato · `pending_application_conflict_names_the_function_and_reason` asserisce 409, codice, nome e causa controllata al confine della risposta. `unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch` prova anche l'endpoint durante un recupero reale. [Test di recupero](../../../platform/control-plane/app/tests/catalog_restart.rs) |
 | `OpenApiRouteCoverageTest.everyPublicRouteIsInTheComposedSpec` | Ogni route pubblica dichiarata è documentata. Java scansiona le annotazioni, comprese quelle dei controller condizionali, ed esclude il prefisso interno | Portato per le dichiarazioni Axum riconoscibili · `declared_axum_operations_have_openapi_entries` confronta metodi e path ricavati dal sorgente con l'unione dei frammenti OpenAPI. La fixture verifica nuovi path, nuovi verbi e dichiarazioni non interpretabili. Le prove TCP verificano la composizione e l'esposizione per i profili eseguiti. [Perimetro del controllo](../../architecture/source-rules.md#dichiarazioni-http-e-openapi) |
-| `OpenApiRouteCoverageTest.enabledModuleRoutesAreDocumented` | La composizione con build-metadata e runtime-config dichiara e documenta i due GET pubblici | Portato · `enabled_build_metadata_and_runtime_config_routes_are_documented` prova i due GET sullo stesso listener e controlla che entrambi siano dichiarati nel documento servito. [Metadata](../../../crates/control-plane/tests/build_metadata.rs) · [Runtime config](../../../crates/control-plane/tests/runtime_config.rs) · [Composizione](../../../crates/control-plane/tests/m3_openapi_composition.rs) |
+| `OpenApiRouteCoverageTest.enabledModuleRoutesAreDocumented` | La composizione con build-metadata e runtime-config dichiara e documenta i due GET pubblici | Portato · `enabled_build_metadata_and_runtime_config_routes_are_documented` prova i due GET sullo stesso listener e controlla che entrambi siano dichiarati nel documento servito. [Metadata](../../../platform/control-plane/app/tests/build_metadata.rs) · [Runtime config](../../../platform/control-plane/app/tests/runtime_config.rs) · [Composizione](../../../platform/control-plane/app/tests/m3_openapi_composition.rs) |
 
 
 ## Verifica delle composizioni
@@ -43,10 +43,10 @@ La modifica riguarda solo le asserzioni e i test.
 | `IngressCodecAlignmentTest.rejectsAnUnsupportedFirstApplicableCustomReaderInsteadOfSelectingALaterReader` | Boot verifica il reader WebFlux effettivamente selezionato | Specifico Java · Rust non seleziona un reader dalla catena WebFlux. Il limite prima della decodifica è provato a livello HTTP |
 | `IngressCodecAlignmentTest.rejectsAConfiguredLimitThatDoesNotMatchTheActiveReader` | Il limite di ammissione e quello del codec restano coerenti | Equivalente per il vincolo osservabile · `raising_canonical_ingress_also_raises_the_json_codec_limit`. Il rifiuto di un reader Spring divergente appartiene alla composizione Java |
 
-Riferimenti. [Rate limit](../../../crates/control-plane/tests/rate_limit.rs) ·
-[Prova rate limit di processo](../../../crates/control-plane/tests/rate_inputs_review.rs) ·
-[Ingress e capacità](../../../crates/control-plane/tests/lifecycle_capacity.rs) ·
-[Configurazione ingress](../../../crates/control-plane/tests/configuration_inputs_review.rs).
+Riferimenti. [Rate limit](../../../platform/control-plane/app/tests/rate_limit.rs) ·
+[Prova rate limit di processo](../../../platform/control-plane/app/tests/rate_inputs_review.rs) ·
+[Ingress e capacità](../../../platform/control-plane/app/tests/lifecycle_capacity.rs) ·
+[Configurazione ingress](../../../platform/control-plane/app/tests/configuration_inputs_review.rs).
 
 
 ## Budget temporale di esecuzione
@@ -58,8 +58,8 @@ Riferimenti. [Rate limit](../../../crates/control-plane/tests/rate_limit.rs) ·
 | `registrationAcceptsAttemptsThatFitTheExecutionLifetime` | Quattro tentativi da 400 ms danno registrazione 201 con vita massima di 2 s | Portato · lo stesso test usa il helper `register_ok` |
 | `patchRefusesATimeoutThatNoLongerFitsTheExecutionLifetime` | PATCH oltre budget rifiutata. La funzione mantiene timeout e numero di retry | Portato · lo stesso test asserisce 400 e rilegge la funzione via GET |
 
-La suite [lifecycle_capacity](../../../crates/control-plane/tests/lifecycle_capacity.rs)
-passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../crates/control-plane/src/core/http/api.rs)
+La suite [lifecycle_capacity](../../../platform/control-plane/app/tests/lifecycle_capacity.rs)
+passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../platform/control-plane/app/src/core/http/api.rs)
 passa. Gli adapter esistenti di rate limit e configurazione ingress hanno
 passato 19 test.
 
@@ -77,10 +77,10 @@ Verifica dell'ordine d'ingress con replay e rate limit. 12 test in
 
 | Caso Java · `GlobalExceptionHandlerTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `handleFunctionRemovalPending_returnsConflictNamingWhatIsLeft` | 409, codice e risorsa rimasta | Portato al confine della risposta · `provider_mutation_errors_keep_their_public_status_and_code`; i test in [catalog_restart.rs](../../../crates/control-plane/tests/catalog_restart.rs) coprono anche il recupero |
+| `handleFunctionRemovalPending_returnsConflictNamingWhatIsLeft` | 409, codice e risorsa rimasta | Portato al confine della risposta · `provider_mutation_errors_keep_their_public_status_and_code`; i test in [catalog_restart.rs](../../../platform/control-plane/app/tests/catalog_restart.rs) coprono anche il recupero |
 | `handleValidationErrors_returnsBadRequest` · `handleWebExchangeBindException_returnsBadRequest` · `handleConstraintViolation_returnsBadRequest` | Status 400, codice di validazione e dettagli riferiti al campo | Equivalente al confine HTTP · `controller_names_use_java_blank_rules_before_lookup_or_manual_json` e `typed_timeout_binding_and_method_constraints_precede_nonempty_json_parsing` asseriscono la forma rilevante. Le classi di eccezione Spring sono specifiche Java |
 | `errorBodiesKeepAStableFieldOrder` | Ordine stabile dei campi nel corpo d'errore | Portato · `validation_and_bad_request_errors_keep_their_public_field_order` confronta i byte dei due corpi |
-| `handleServerWebInputException_returnsBadRequest` | Body invalido restituisce 400 con BAD_REQUEST | Equivalente · i test in [invocation_method_validation.rs](../../../crates/control-plane/tests/invocation_method_validation.rs) verificano lo status e il JSON |
+| `handleServerWebInputException_returnsBadRequest` | Body invalido restituisce 400 con BAD_REQUEST | Equivalente · i test in [invocation_method_validation.rs](../../../platform/control-plane/app/tests/invocation_method_validation.rs) verificano lo status e il JSON |
 | `handleResponseStatusException_returnsCorrectStatus` · `handleResponseStatusException_codeIsTheStatusName` | Errori del router conservano status e codice simbolico, con fallback HTTP_499 quando manca un nome | Portato al confine pubblico · `routing_errors_match_the_java_json_contract` e `method_not_allowed_lists_supported_methods_for_plain_function_paths` verificano status, codice e messaggio dei 404 e 405. Il 404 di una funzione mancante continua a usare `FUNCTION_NOT_FOUND`. Il costruttore Spring di una eccezione 499 è specifico della suite Java. |
 | `handleGenericException_returns500` · `handleImageValidationNotFound_returns422` · `handleImageValidationAuth_returns424` | Diagnostica stabile per errore interno, immagine assente o autorizzazione mancante | Portato al confine di proiezione degli errori del provider · `provider_mutation_errors_keep_their_public_status_and_code`. La prova non avvia un registry esterno |
 
@@ -108,9 +108,9 @@ Verifica dell'ordine d'ingress con replay e rate limit. 12 test in
 | `aMissingOrNullPayloadIsNullSoValidationRefusesIt` | Input omesso e null rifiutati allo stesso confine | Portato nel caso HTTP di input mancante o nullo in `method_validation_precedes_manual_json_parse_and_input_checks` |
 | `shapeCountsAreTheSameWhetherThePayloadIsCopiedOrCutOutOfTheRequest` | Conteggi esatti di nodi, profondità e larghezza per le dieci forme parametrizzate | Portato · `input_shape_limits_match_the_java_token_counts` include tutte le fixture, prova il limite esatto e i rifiuti alla soglia inferiore quando applicabile. Rust misura il singolo lessema grezzo invece delle due forme di allocazione Java |
 
-Riferimenti. [Input shape](../../../crates/control-plane/tests/input_shape_review.rs) ·
-[Runtime lifecycle e dispatch](../../../crates/control-plane/tests/lifecycle_capacity.rs) ·
-[Coda asincrona](../../../crates/control-plane/tests/m3_async_queue.rs).
+Riferimenti. [Input shape](../../../platform/control-plane/app/tests/input_shape_review.rs) ·
+[Runtime lifecycle e dispatch](../../../platform/control-plane/app/tests/lifecycle_capacity.rs) ·
+[Coda asincrona](../../../platform/control-plane/app/tests/m3_async_queue.rs).
 
 ## Confine HTTP osservato
 
@@ -152,7 +152,7 @@ e `m3_async_queue` con feature async-queue esplicita.
 
 | Caso Java · `ValidationTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `register_withBlankName_returns400` | Nome blank rifiutato con dettaglio del campo | Equivalente · [function_notblank.rs](../../../crates/control-plane/tests/function_notblank.rs) verifica anche gli spazi Unicode secondo il contratto Java |
+| `register_withBlankName_returns400` | Nome blank rifiutato con dettaglio del campo | Equivalente · [function_notblank.rs](../../../platform/control-plane/app/tests/function_notblank.rs) verifica anche gli spazi Unicode secondo il contratto Java |
 | `register_withNullImage_returns400` · `register_withZeroConcurrency_returns400` | Immagine nulla e concorrenza zero rifiutate | Equivalente per status e codice · `validation_rejects_malformed_inputs` |
 | `register_withNonPositiveResource_returns400` · `register_withResourceRequestAboveLimit_returns400` | Risorsa non positiva o richiesta sopra limite rifiutata, con dettaglio | Portato · `invalid_resources_report_the_field_or_constraint` controlla 400, codice e dettaglio del campo o vincolo con i payload Java. Verifica anche l'assenza di nuove registrazioni |
 | `register_withCpuPrecisionAboveMillicores_returns400` · `register_withLegacyResourceFormat_returns400` | Precisione CPU fuori limite e vecchio formato rifiutati | Equivalente · `validation_rejects_malformed_inputs` prova i casi, `review_cpu_precision_is_validated_before_rounding` aggiunge valori più precisi |
@@ -161,8 +161,8 @@ e `m3_async_queue` con feature async-queue esplicita.
 | `invoke_withNullInput_returns400` · `invoke_withValidRequest_callsService` | Input nullo rifiutato, input valido arriva al lookup o al dispatch | Portato per l'input nullo con dettaglio nel nuovo insieme di casi, equivalente per l'input valido · `method_validation_precedes_manual_json_parse_and_input_checks` |
 | `validationError_hasCorrectFormat` | La risposta di validazione conserva codice, messaggio e dettagli non vuoti | Equivalente per il formato · `validation_and_bad_request_errors_keep_their_public_field_order` prova la rappresentazione esatta. La composizione di più violazioni viene verificata in `typed_timeout_conversion_precedes_validation_and_json_parse` |
 
-Riferimenti. [Suite del registro](../../../crates/control-plane/tests/registry_management.rs) ·
-[Validazione dei metodi](../../../crates/control-plane/tests/invocation_method_validation.rs).
+Riferimenti. [Suite del registro](../../../platform/control-plane/app/tests/registry_management.rs) ·
+[Validazione dei metodi](../../../platform/control-plane/app/tests/invocation_method_validation.rs).
 
 ## Stato e modifica delle repliche
 
@@ -177,8 +177,8 @@ Riferimenti. [Suite del registro](../../../crates/control-plane/tests/registry_m
 Le prove Rust esercitano il router reale e il provider Kubernetes contro
 un'API simulata su loopback. `binary_kubernetes_scale_zero_round_trip`
 copre uno scenario distinto in cui è l'autoscaler a richiedere lo zero.
-[Prove del provider](../../../crates/control-plane/tests/support/managed_lifecycle.rs) ·
-[Prove del processo](../../../crates/control-plane/tests/catalog_restart.rs).
+[Prove del provider](../../../platform/modules/k8s-deployment-provider/tests/support/managed_lifecycle.rs) ·
+[Prove del processo](../../../platform/control-plane/app/tests/catalog_restart.rs).
 
 `ErasedResponseBodyHintsTest.everyRecordAccessorOfAnErasedBodyIsInvocableInANativeImage`
 è specifico di GraalVM. Verifica gli hint di reflection dei quattro
@@ -208,10 +208,10 @@ accessor Java rimane nella suite originale.
 | `update_immutableField_returns400InsteadOfSilentlyIgnoringIt` · `update_invalidConcurrency_returns400` | PATCH invalido rifiutato con 400 | Equivalente · `patch_rejects_immutable_and_invalid_fields_without_partial_mutation` verifica immutabilità e limite di concorrenza oltre all'assenza di modifiche parziali |
 | `ownedReplicaControlReturnsConflictForManualScalingAndPatch` | Una finestra one-shot con controllo esclusivo rifiuta modifiche manuali di profilo e scala con 409 `REPLICA_CONTROL_OWNED` | Portato per la scala · `docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry` verifica PUT 409 durante la pubblicazione e il drenaggio e 200 dopo il rilascio. Scostamento riprodotto per PATCH · l’aggiornamento di `maxRetries` risponde 200 e si riflette nel catalogo. [Riproduzione](replica-ownership.md#rifiuti-http-con-piano-one-shot-pubblicato) |
 
-[Prove di registrazione](../../../crates/control-plane/tests/registry_management.rs) ·
-[PATCH](../../../crates/control-plane/tests/catalog_patch_review.rs) ·
-[Proiezione del registro](../../../crates/control-plane/src/core/catalog/registry.rs) ·
-[Concorrenza](../../../crates/control-plane/tests/m3_concurrency_control.rs).
+[Prove di registrazione](../../../platform/control-plane/app/tests/registry_management.rs) ·
+[PATCH](../../../platform/control-plane/app/tests/catalog_patch_review.rs) ·
+[Proiezione del registro](../../../platform/control-plane/app/src/core/catalog/registry.rs) ·
+[Concorrenza](../../../platform/control-plane/app/tests/m3_concurrency_control.rs).
 
 ## Controller di invocazione · ammissione asincrona, polling e callback
 
@@ -228,10 +228,10 @@ accessor Java rimane nella suite originale.
 | `invokeSync_keyBudgetExhausted_mapsTo429` · `invokeAsync_keyBudgetExhausted_mapsTo429` | Una chiave nuova a capacità esaurita restituisce 429 | Equivalente per sync in `exact_key_capacity_serves_replays_at_saturation`. Portato per enqueue in `keyed_async_replays_202_and_gone_410_after_outcome_eviction`, che verifica anche il replay della chiave già nota |
 | `invokeSync_keyStillClaimedByAnotherRequest_mapsTo409` · `invokeAsync_keyStillClaimedByAnotherRequest_mapsTo409` | Una chiave ancora in ammissione restituisce 409 `IDEMPOTENCY_KEY_IN_USE` | Equivalente per sync e portato per enqueue · `pending_claim_uses_function_deadline_before_reserving_a_result_waiter` prepara un claim effettivo, verifica entrambi gli ingressi con async-queue e controlla che non vengano riservati waiter o esecuzioni aggiuntivi |
 
-[Coda asincrona](../../../crates/control-plane/tests/m3_async_queue.rs) ·
-[Callback](../../../crates/control-plane/tests/retry_callback.rs) ·
-[Proprietà dei claim](../../../crates/control-plane/tests/support/idempotency_lifecycle_review.rs) ·
-[Replay degli esiti](../../../crates/control-plane/tests/idempotency_ownership_review.rs).
+[Coda asincrona](../../../platform/control-plane/app/tests/m3_async_queue.rs) ·
+[Callback](../../../platform/control-plane/app/tests/retry_callback.rs) ·
+[Proprietà dei claim](../../../platform/control-plane/app/tests/support/idempotency_lifecycle_review.rs) ·
+[Replay degli esiti](../../../platform/control-plane/app/tests/idempotency_ownership_review.rs).
 
 ## Controller di invocazione · sync e offload
 
@@ -251,9 +251,9 @@ accessor Java rimane nella suite originale.
 | `invokeSync_offloaded_addsOffloadedHeader` · `invokeSync_offloadFailed_returns502WithTargetHeader` · `invokeSync_offloadGatewayTimeout_returns504` | Offload riuscito conserva la destinazione e l'ID. Guasto remoto e timeout restituiscono 502 e 504 | Equivalente per i contratti di status e destinazione · `eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_hop` prova success, failure e timeout via processo e server remoto finto. Richiede il binario con offload composto e viene ignorato nel core |
 | `invokeSync_remoteAdmissionRefusalPreservesReasonWithoutInventingExecution` | Il rifiuto remoto 429 conserva motivo, destinazione e `Retry-After`. La risposta live omette gli ID | Portato al confine HTTP · `remote_native_refusal_keeps_live_and_replay_views_distinct` verifica l’errore semplice al primo chiamante e l’envelope con ID locale al replay. Le prove one-shot verificano anche due waiter live e un solo POST remoto. [Evidenza](offload-dispatch.md#rifiuto-di-ammissione-remoto) |
 
-[Invocazione e quote](../../../crates/control-plane/tests/lifecycle_capacity.rs) ·
-[Coda sync](../../../crates/control-plane/tests/m3_sync_queue.rs) ·
-[Offload](../../../crates/control-plane/tests/offload_eager_process.rs).
+[Invocazione e quote](../../../platform/control-plane/app/tests/lifecycle_capacity.rs) ·
+[Coda sync](../../../platform/control-plane/app/tests/m3_sync_queue.rs) ·
+[Offload](../../../platform/control-plane/app/tests/offload_eager_process.rs).
 
 ## Osservazione degli arrivi per forecasting
 
@@ -265,6 +265,6 @@ accessor Java rimane nella suite originale.
 | `arrivalIdentityDoesNotDrawFromSecureRandomOnTheInvocationPath` | L'osservazione dell'arrivo non introduce UUID casuali sul percorso invocazione | Specifico Java per il mock di `UUID.randomUUID`. `ForecastObservations::record` incrementa direttamente un conteggio a partire da identità, nome e istante già noti. La prova distinta dell'ID dell'esecuzione resta nel lifecycle |
 | `asyncHttpArrivalsAreObservedAndForwardedArrivalsExcluded` | Enqueue osserva l'arrivo originale ed esclude quello inoltrato | Portato · la finestra enqueue verifica un arrivo su due richieste. La composizione forecasting con async-queue verifica anche entrambi i 202. Nel core senza coda la risposta è 501 |
 
-[Test del router](../../../crates/control-plane/src/core/http/api.rs) ·
-[Serie forecasting](../../../crates/control-plane/src/modules/forecasting/forecast_observations.rs) ·
-[Retry](../../../crates/control-plane/tests/retry_scheduling.rs).
+[Test del router](../../../platform/control-plane/app/src/core/http/api.rs) ·
+[Serie forecasting](../../../platform/modules/forecasting/src/forecast_observations.rs) ·
+[Retry](../../../platform/control-plane/app/tests/retry_scheduling.rs).

@@ -1,5 +1,5 @@
 [workspace]
-members = ["platform/core/execution-runtime", "platform/core/scheduler", "platform/core/core-api", "crates/protocol", "crates/control-plane", "crates/scalecube-wire", "crates/cli", "xtask", "platform/core/core-services"]
+members = ["platform/control-plane/core/execution-runtime", "platform/libs/scheduler", "platform/libs/forecasting", "platform/control-plane/core/core-api", "crates/protocol", "platform/control-plane/app", "crates/scalecube-wire", "crates/cli", "xtask", "platform/control-plane/core/core-services"]
 exclude = ["platform/modules", "tools/containerd-transport-probe"]
 resolver = "2"
 

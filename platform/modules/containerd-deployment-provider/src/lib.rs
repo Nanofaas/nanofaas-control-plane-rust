@@ -19,5 +19,5 @@ pub mod containerd_replica;
 pub mod containerd_resources;
 
 #[cfg(all(test, feature = "server", target_os = "linux"))]
-#[path = "../../../../crates/control-plane/tests/support/kubernetes_http_fixture.rs"]
+#[path = "../../../../platform/control-plane/app/tests/support/kubernetes_http_fixture.rs"]
 mod kubernetes_http_fixture;

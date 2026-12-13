@@ -15,7 +15,7 @@ server = ["dep:nanofaas-core-api"]
 cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../../platform/core/core-api", optional = true }
+nanofaas-core-api = { path = "../../../platform/control-plane/core/core-api", optional = true }
 
 [[test]]
 name = "server"

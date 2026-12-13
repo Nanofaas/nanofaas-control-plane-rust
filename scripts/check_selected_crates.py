@@ -11,7 +11,7 @@ from pathlib import Path
 from selected_host_paths import HOSTS, MODULES, host_paths, module_owner
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST_PARTS = {"control-plane", "cli", "xtask", "scheduler"}
+PRIVATE_CRATES = (*HOSTS.values(), Path("xtask"), Path("platform/libs/scheduler"))
 # Generated host compositions supply this probe crate to the provider adapter.
 HOST_ADAPTER_IMPORTS = {"nanofaas_containerd_transport_probe"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
@@ -85,6 +85,8 @@ def host_path_errors(root: Path, selected: list[str], external_queue: bool) -> l
 def check(root: Path, selected: list[str], external: dict[str, Path] | None = None) -> list[str]:
     errors = []
     external = external or {}
+    root = root.resolve()
+    private_crates = [(root / path).resolve() for path in PRIVATE_CRATES]
     roots = selected_roots(root, selected, external)
     selected_set = set(selected)
     if len(selected_set) != len(selected):
@@ -128,10 +130,10 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
             for dep_name, relative, kind in manifest_paths(current):
                 allowed_imports.add(rust_name(dep_name))
                 destination = (current_root / relative).resolve()
-                if not destination.is_relative_to(root.resolve()):
+                if not destination.is_relative_to(root):
                     errors.append(f"{module_id}: {kind} dependency {dep_name} escapes repository")
                     continue
-                if any(part in HOST_PARTS for part in destination.parts):
+                if any(destination.is_relative_to(path) for path in private_crates):
                     errors.append(f"{module_id}: {kind} dependency {dep_name} points into host crate {destination}")
                     continue
                 if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
@@ -212,7 +214,6 @@ def self_test() -> bool:
         return tmp, root
 
     cases = [
-        ("host path dependency", dict(manifest_extra='[dependencies]\nhost={path="../../../crates/control-plane"}\n')),
         ("cross-module import", dict(module_source='use nanofaas_other::server::Thing;\n')),
         ("API to server", dict(api_source='use crate::server::Thing;\n')),
         ("CLI to server", dict(cli_source='use crate::server::Thing;\npub const COMMANDS: &[&str] = &[];\n')),
@@ -259,32 +260,44 @@ def selected_path_mutations(root: Path):
     selected = ["async-queue"]
     source = MODULES / "async-queue/src/strategy.rs"
     (root / source).write_text("pub struct Strategy;\n", encoding="utf-8")
-    host = Path("crates/control-plane/src/lib.rs")
+    host = HOSTS["server"] / "src/lib.rs"
     (root / host).parent.mkdir(parents=True)
     baseline = '''
         #[cfg(test)]
         mod tests {
-            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../platform/modules/async-queue/src/strategy.rs"));
+            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../modules/async-queue/src/strategy.rs"));
         }
         #[cfg(all(feature = "async-queue", not(composed_modules)))]
-        #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+        #[path = "../../../modules/async-queue/src/strategy.rs"]
         mod direct;
         #[cfg(feature = "omitted")]
-        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        #[path = "../../../modules/omitted/src/lib.rs"]
         mod missing;
-        /* #[path = "../../../platform/modules/async-queue/src/strategy.rs"] mod commented; */
-        const EXAMPLE: &str = r#"include!("../../../platform/modules/async-queue/src/strategy.rs");"#;
+        /* #[path = "../../../modules/async-queue/src/strategy.rs"] mod commented; */
+        const EXAMPLE: &str = r#"include!("../../../modules/async-queue/src/strategy.rs");"#;
     '''
     (root / host).write_text(baseline, encoding="utf-8")
     assert not host_paths(root, selected, "server")
     assert not check(root, selected)
+
+    manifest = root / MODULES / "async-queue/Cargo.toml"
+    original = manifest.read_text(encoding="utf-8")
+    core = root / "platform/control-plane/core/core-api"
+    core.mkdir(parents=True)
+    (core / "Cargo.toml").write_text('[package]\nname="nanofaas-core-api"\n', encoding="utf-8")
+    manifest.write_text(original + '[dependencies]\ncore={path="../../control-plane/core/core-api"}\n', encoding="utf-8")
+    assert not check(root, selected)
+    manifest.write_text(original + '[dependencies]\nhost={path="../../control-plane/app"}\n', encoding="utf-8")
+    errors = check(root, selected)
+    assert len(errors) == 1 and "points into host crate" in errors[0], errors
+    manifest.write_text(original, encoding="utf-8")
 
     omitted = root / MODULES / "omitted"
     omitted.mkdir()
     (omitted / "Cargo.toml").write_text("deliberately invalid", encoding="utf-8")
     assert not check(root, selected)
     (root / host).write_text(baseline + '''
-        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        #[path = "../../../modules/omitted/src/lib.rs"]
         mod missing;
     ''', encoding="utf-8")
     errors = check(root, selected)
@@ -292,15 +305,15 @@ def selected_path_mutations(root: Path):
 
     mutations = [
         '''#[cfg(all(composed_modules, feature = "async-queue"))]
-           #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+           #[path = "../../../modules/async-queue/src/strategy.rs"]
            mod duplicate;''',
         '''#[cfg(composed_modules)]
-           include!(r"../../../platform/modules/async-queue/src/../src/strategy.rs");''',
-        '''#[cfg_attr(composed_modules, path = "../../../platform/modules/async-queue/src/strategy.rs")]
+           include!(r"../../../modules/async-queue/src/../src/strategy.rs");''',
+        '''#[cfg_attr(composed_modules, path = "../../../modules/async-queue/src/strategy.rs")]
            mod duplicate;''',
         '''#[cfg(all(unix, debug_assertions))]
            mod active {
-               #[path = "../../../../platform/modules/async-queue/src/strategy.rs"]
+               #[path = "../../../../modules/async-queue/src/strategy.rs"]
                mod duplicate;
            }''',
     ]
@@ -321,7 +334,7 @@ def selected_path_mutations(root: Path):
     errors = check(root, selected)
     assert errors == [f"async-queue: server production host inclusion: {host} -> {source}"], errors
     (root / host).write_text(baseline, encoding="utf-8")
-    cli = Path("crates/cli/src/main.rs")
+    cli = HOSTS["cli"] / "src/main.rs"
     (root / cli).parent.mkdir(parents=True)
     (root / cli).write_text(
         '#[cfg(feature = "recipe")]\n#[path = "../../../platform/modules/async-queue/cli/mod.rs"] mod commands;\n',

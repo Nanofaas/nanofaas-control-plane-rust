@@ -1,6 +1,6 @@
 //! Namespace and management metrics contract for runtime configuration.
 
-use nanofaas_execution_runtime::timer::TimerSnapshot;
+use nanofaas_core_api::timer::TimerSnapshot;
 
 pub const CONTROL_PLANE: &str = "control-plane";
 #[cfg(feature = "sync-queue")]

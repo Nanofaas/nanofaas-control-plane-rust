@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tomllib
 
-HOSTS = {"server": "control-plane", "cli": "cli"}
+HOSTS = {"server": Path("platform/control-plane/app"), "cli": Path("crates/cli")}
 MODULES = Path("platform/modules")
 GENERATED = {".cli-checks.rs", ".queues.rs", ".startup.rs"}
 RUST_TOKEN = re.compile(
@@ -260,7 +260,7 @@ def recipe_features(root: Path, selected: set[str], side: str, aliases: dict, ex
 def recipe_flags(features: set[str], side: str) -> set[str]:
     flags = {"composed_modules"}
     if side == "server":
-        # Match the cfg emitted by crates/control-plane/build.rs.
+        # Match the cfg emitted by platform/control-plane/app/build.rs.
         if "external-queue-runtime" in features:
             flags.add("external_queue")
         if features & {"external-queue-runtime", "async-queue", "sync-queue"}:
@@ -284,7 +284,7 @@ def module_owner(path: Path) -> str | None:
 def host_paths(root: Path, selected: list[str], side: str, *, external_queue=False) -> set[tuple[str, str]]:
     """Return referring file and source path pairs, relative to the repository."""
     root = Path(normpath(root.absolute()))
-    host_dir = root / "crates" / HOSTS[side]
+    host_dir = root / HOSTS[side]
     manifest = read_toml(host_dir / "Cargo.toml")
     features = recipe_features(root, set(selected), side, manifest.get("features", {}), external_queue)
     flags = recipe_flags(features, side)

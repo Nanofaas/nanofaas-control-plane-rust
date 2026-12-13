@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = []
-server = ["dep:tokio","dep:axum","dep:nanofaas-core-api"]
+server = ["dep:tokio","dep:axum","dep:nanofaas-execution-runtime"]
 test-support = ["server"]
 cli = ["dep:serde_yaml"]
 sync-queue = []
@@ -17,8 +17,8 @@ forecasting = []
 [dependencies]
 tokio = { version = "1", features = ["rt", "sync"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["json"], optional = true }
-nanofaas-core-api = { path = "../../core/core-api", optional = true }
-nanofaas-execution-runtime = { path = "../../core/execution-runtime" }
+nanofaas-core-api = { path = "../../control-plane/core/core-api" }
+nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 serde_yaml = { version = "0.9", optional = true }

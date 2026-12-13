@@ -97,6 +97,43 @@ fn distinguish_names_and_require_unambiguous_references() {
 }
 
 #[test]
+fn external_path_to_unexported_library_is_rejected() {
+    let f = Fixture::new("private-library");
+    let external = f.module("external", "custom", "", "");
+    let repo = xtask::modules::repository_root().unwrap();
+    let server = repo.join("platform/control-plane/app");
+    let host: toml::Value =
+        toml::from_str(&fs::read_to_string(server.join("Cargo.toml")).unwrap()).unwrap();
+    let engine = server
+        .join(
+            host["dependencies"]["nanofaas-scheduler"]["path"]
+                .as_str()
+                .unwrap(),
+        )
+        .canonicalize()
+        .unwrap();
+    let manifest = f.0.join("external/Cargo.toml");
+    let contents = fs::read_to_string(&manifest).unwrap();
+    let core_api = repo.join("platform/control-plane/core/core-api");
+    for (path, expected) in [
+        (core_api.clone(), Ok("custom@")),
+        (core_api.join("src"), Err("unbound path")),
+        (server, Err("unbound path")),
+        (engine, Err("unbound path")),
+    ] {
+        fs::write(
+            &manifest,
+            format!(
+                "{contents}\n[dependencies]\nmodule_dependency={{path='{}', package='nanofaas-core-api'}}\n",
+                path.display()
+            ),
+        )
+        .unwrap();
+        f.check(json!([external]), expected);
+    }
+}
+
+#[test]
 fn reject_untracked_or_inherited_dependencies_during_selection() {
     let f = Fixture::new("paths");
     let external = f.module("external", "custom", "", "");
