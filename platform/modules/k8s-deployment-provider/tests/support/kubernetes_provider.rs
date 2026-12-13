@@ -1218,6 +1218,15 @@ async fn readiness_refetches_at_freshness_boundary_and_expires_fallback() {
     );
     let max_age = crate::config::DEFAULT_READY_OBSERVATION_MAX_AGE;
     let millis = Duration::from_millis(1);
+    // Keep an immediately runnable task while we await loopback responses.
+    // Otherwise Tokio may skip past the cache TTL before the OS delivers a reply.
+    // Only the explicit advances below should move the simulated clock.
+    let keep_clock_fixed = tokio::spawn(async {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            tokio::task::yield_now().await;
+        }
+    });
     tokio::time::pause();
     let readiness = |transition| provider.wake_up_ready(FUNCTION, transition, max_age, true);
     assert!(readiness(1).await.unwrap().unwrap()());
@@ -1270,6 +1279,7 @@ async fn readiness_refetches_at_freshness_boundary_and_expires_fallback() {
         before + 6,
         "a successful refresh becomes the new cached observation"
     );
+    keep_clock_fixed.abort();
     tokio::time::resume();
 
     provider.shutdown().await;
