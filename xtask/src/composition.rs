@@ -286,6 +286,65 @@ impl Composition {
 mod tests {
     use super::*;
     #[test]
+    fn cli_admin_excludes_execution_runtime() {
+        let repo = crate::modules::repository_root().unwrap();
+        let recipe: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../recipes/cli-admin.yaml")).unwrap();
+        let modules: Vec<String> =
+            serde_yaml::from_value(recipe["controlPlane"]["modules"].clone()).unwrap();
+        let workspace = Composition::prepare(&repo, &modules).unwrap();
+        let features = crate::modules::cli_features(&modules).unwrap().join(",");
+        let result = Command::new("cargo")
+            .current_dir(workspace.path())
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+                "-p",
+                "nanofaas-cli",
+                "--no-default-features",
+                "--features",
+                &features,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let tree = String::from_utf8(result.stdout).unwrap();
+        let packages: std::collections::BTreeSet<_> = tree
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|name| name.starts_with("nanofaas-"))
+            .collect();
+        for required in [
+            "nanofaas-async-queue",
+            "nanofaas-sync-queue",
+            "nanofaas-runtime-config",
+        ] {
+            assert!(packages.contains(required), "missing {required} in {tree}");
+        }
+        for forbidden in [
+            "nanofaas-execution-runtime",
+            "nanofaas-control-plane",
+            "nanofaas-scheduler",
+        ] {
+            assert!(
+                !packages.contains(forbidden),
+                "unexpected {forbidden} in {tree}"
+            );
+        }
+    }
+
+    #[test]
     fn composed_queues_compile_in_both_hosts() {
         let repo = crate::modules::repository_root().unwrap();
         let ids = ["async-queue", "sync-queue", "runtime-config"].map(String::from);

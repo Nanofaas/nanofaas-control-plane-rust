@@ -859,11 +859,13 @@ pub fn run_selected_cli(
                 && unit.kinds.iter().any(|kind| kind == "bin")
         })
         .ok_or("Cargo did not report the nanofaas CLI executable")?;
-    if units
-        .iter()
-        .any(|unit| unit.package == "nanofaas-control-plane")
-    {
-        return Err("CLI build unexpectedly linked the control plane".into());
+    if let Some(unit) = units.iter().find(|unit| {
+        matches!(
+            unit.package.as_str(),
+            "nanofaas-control-plane" | "nanofaas-execution-runtime" | "nanofaas-scheduler"
+        )
+    }) {
+        return Err(format!("CLI build unexpectedly compiled {}", unit.package));
     }
     if cli.features.iter().collect::<BTreeSet<_>>() != features.iter().collect::<BTreeSet<_>>() {
         return Err(format!(

@@ -7,13 +7,12 @@
 //! individual millisecond sample is converted to nanoseconds with signed-i64
 //! saturation first, and negative samples are ignored by callers.
 
+pub use nanofaas_core_api::timer::{FINITE_BUCKETS, HistogramBuckets, TimerSnapshot};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// The source-derived finite percentile-histogram boundaries, in ascending
 /// nanosecond order, with the exact Prometheus label spelling observed from the
 /// published oracle. `+Inf` is exported separately as the timer count.
-pub const FINITE_BUCKETS: usize = 68;
-
 pub const BUCKET_LABELS: [&str; FINITE_BUCKETS] = [
     "0.001",
     "0.001048576",
@@ -231,12 +230,6 @@ impl MaxWindow {
     }
 }
 
-/// Fixed 68-bucket storage. One increment lands in the first finite boundary
-/// `>= sample`; cumulative values are derived at render time. A sample above
-/// the maximum finite boundary counts only in `+Inf`. All mutation happens
-/// under the owning function's timer mutex, so plain counters suffice.
-type HistogramBuckets = Box<[u64; FINITE_BUCKETS]>;
-
 fn new_histogram() -> HistogramBuckets {
     Box::new([0; FINITE_BUCKETS])
 }
@@ -244,6 +237,8 @@ fn new_histogram() -> HistogramBuckets {
 /// One timer series: cumulative count/sum, wall-clock maximum and an optional
 /// fixed histogram allocated only for detailed profiles. The histogram is a
 /// pointer so BASIC pays no bucket storage inline.
+/// A sample increments the first bucket whose boundary is at least the sample.
+/// Samples above the last finite boundary count only in `+Inf`.
 #[derive(Debug)]
 pub struct TimerState {
     count: u64,
@@ -294,33 +289,6 @@ impl TimerState {
             max_nanos: self.max.poll(wall_ms),
             buckets: self.histogram.as_deref().map(|buckets| Box::new(*buckets)),
         }
-    }
-}
-
-/// Detached timer snapshot. Bucket counts are owned copies, not a live view.
-#[derive(Debug)]
-pub struct TimerSnapshot {
-    pub count: u64,
-    pub sum_nanos: u128,
-    pub max_nanos: u64,
-    pub buckets: Option<HistogramBuckets>,
-}
-
-impl TimerSnapshot {
-    pub fn sum_seconds(&self) -> f64 {
-        self.sum_nanos as f64 / 1_000_000_000.0
-    }
-
-    pub fn max_seconds(&self) -> f64 {
-        self.max_nanos as f64 / 1_000_000_000.0
-    }
-
-    /// Cumulative count at an ascending numeric boundary index.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn cumulative_at(&self, index: usize) -> u64 {
-        self.buckets
-            .as_deref()
-            .map_or(0, |buckets| buckets[..=index].iter().sum())
     }
 }
 
