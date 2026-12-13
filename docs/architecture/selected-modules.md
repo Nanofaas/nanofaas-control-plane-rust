@@ -27,6 +27,36 @@ che usa tipi privati degli host, compresi alcuni adattatori server e CLI e i
 relativi test, resta compilato dagli host tramite `#[path]`. I test dei soli
 crate non coprono questi adattatori. Usare anche la verifica della ricetta.
 
+### Scheduler e target di test
+
+Il crate `nanofaas-scheduler` dipende da `nanofaas-core-api`,
+`nanofaas-execution-runtime` e Tokio. Appartiene al workspace anche nel
+profilo core. Entra nel grafo delle dipendenze del control plane solo
+quando la ricetta seleziona almeno una coda. Con entrambe le code il
+motore è unico e le strategie disponibili sono `per-function` e `shared-queue`.
+
+| Proprietario | Target di test | Selezione |
+| --- | --- | --- |
+| `platform/core/scheduler/tests` | `pending_work` e `pending_work_root_review` del crate | Indipendenti dalle code |
+| `platform/core/scheduler/tests/support` | `nanofaas-control-plane --lib` include motore, worker, switch e indici tramite `crates/control-plane/src/lib.rs` | Entrambe le code |
+| Stessa directory, `queued_attempt_model.rs` e `async_queue_root_review.rs` | `tests/support/invocation_review.rs` e `src/modules/execution_runtime/queue.rs` dell’host | Controllare i rispettivi `cfg` nel control plane |
+| `platform/modules/{async-queue,sync-queue}/tests` | Target `api`, `server` e `cli` con il manifest della singola coda | API senza feature, poi `server` e `cli` separatamente |
+| Test HTTP dei moduli | `m3_async_queue`, `m3_sync_queue` e `runtime_config` del control plane | Una o entrambe le code e, per la configurazione, `runtime-config` |
+
+Per riprodurre le verifiche di [runtime](../testing/java-test-port/runtime-scheduler.md#evidenza-locale-rust)
+e [composizione HTTP](../testing/java-test-port/scheduler-http-composition.md#evidenza-locale-rust)
+eseguire entrambi i target. Il solo crate dello scheduler non esegue il worker dell’host.
+
+```sh
+cargo test --locked --offline -p nanofaas-scheduler --test pending_work --test pending_work_root_review
+cargo test --locked --offline -p nanofaas-control-plane --no-default-features --features async-queue,sync-queue --lib
+```
+
+`python3 scripts/test-recipe-isolation.py` verifica il grafo in copie prive
+dei moduli omessi, incluso il caso di un descrittore malformato fuori dalla
+selezione. `sh scripts/check_architecture.sh` controlla separatamente le
+dipendenze e le regole del repository completo.
+
 ## Build locale e plugin
 
 Usare un checkout pulito, la toolchain fissata dal repository e Python 3.11
