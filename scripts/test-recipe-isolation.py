@@ -94,8 +94,8 @@ def verify(selected):
             for name in ("Cargo.toml", "module.properties"):
                 (broken / name).write_text("deliberately invalid")
             cargo(*xtask, *selector)
-            subprocess.run(["python3", "scripts/check_selected_crates.py", "--selected"],
-                           cwd=checkout, env=env, check=True)
+        subprocess.run(["python3", "scripts/check_selected_crates.py", "--selected", *selected],
+                       cwd=checkout, env=env, check=True)
         graph = subprocess.check_output(
             ["cargo", "tree", "--locked", "--offline", "--edges", "normal,build",
              "-p", "nanofaas-control-plane", "--no-default-features",

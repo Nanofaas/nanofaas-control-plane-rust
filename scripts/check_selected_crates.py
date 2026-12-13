@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tomllib
 from pathlib import Path
+
+from selected_host_paths import HOSTS, MODULES, host_paths, module_owner
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_PARTS = {"control-plane", "cli", "xtask", "scheduler"}
 # Generated host compositions supply this probe crate to the provider adapter.
 HOST_ADAPTER_IMPORTS = {"nanofaas_containerd_transport_probe"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
+HOST_INVENTORY = Path("scripts/host-module-paths.json")
 
 
 def rust_name(name: str) -> str:
@@ -64,6 +68,75 @@ def source_files(package: Path):
         yield lib
 
 
+def inventory_path(value) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    path = Path(value)
+    return not path.is_absolute() and ".." not in path.parts and path.as_posix() == value
+
+
+def host_path_errors(root: Path, selected: list[str], external_queue: bool) -> list[str]:
+    inventory = root / HOST_INVENTORY
+    try:
+        rows = json.loads(inventory.read_text(encoding="utf-8")) if inventory.is_file() else []
+    except (OSError, ValueError) as error:
+        return [f"invalid {HOST_INVENTORY}: {error}"]
+    if not isinstance(rows, list):
+        return [f"invalid {HOST_INVENTORY}: expected an array of source inclusions"]
+
+    errors = []
+    allowed = {side: set() for side in HOSTS}
+    seen = set()
+    selected_set = set(selected)
+    for index, row in enumerate(rows, 1):
+        label = f"{HOST_INVENTORY} row {index}"
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str)
+                                                for key in ("side", "module", "host", "source", "removal")):
+            errors.append(f"{label}: inclusion requires side, module owner, host, source and removal task")
+            continue
+        side, owner, host, source, removal = (row[key] for key in ("side", "module", "host", "source", "removal"))
+        if not owner or not inventory_path(source) or module_owner(Path(source)) != owner:
+            errors.append(f"{label}: source has no matching module owner: {source}")
+            continue
+        if side not in HOSTS or not inventory_path(host) or not (
+            Path(host).is_relative_to(Path("crates") / HOSTS[side]) or Path(host).is_relative_to(MODULES)
+        ):
+            errors.append(f"{label}: invalid host path for {side}: {host}")
+            continue
+        if removal not in ({"3.4"} if side == "cli" else {"3.2", "3.3"}):
+            errors.append(f"{label}: invalid removal task for {side}: {removal}")
+            continue
+        when = row.get("when", [[]])
+        if not isinstance(when, list) or not when or any(
+            not isinstance(group, list) or any(not isinstance(identity, str) or not identity for identity in group)
+            for group in when
+        ):
+            errors.append(f"{label}: when must list alternative groups of required module IDs")
+            continue
+        pair = (host, source)
+        key = (side, pair)
+        if key in seen:
+            errors.append(f"{label}: duplicate {side} inclusion: {host} -> {source}")
+            continue
+        seen.add(key)
+        if owner in selected_set and any(selected_set.issuperset(group) for group in when):
+            allowed[side].add(pair)
+
+    for side in HOSTS:
+        try:
+            actual = host_paths(root, selected, side, external_queue=external_queue)
+        except ValueError as error:
+            errors.append(f"{side} host source scan: {error}")
+            continue
+        for host, source in sorted(actual - allowed[side]):
+            owner = module_owner(Path(source))
+            reason = "unlisted production host inclusion" if owner in selected_set else "production host includes omitted module"
+            errors.append(f"{owner}: {side} {reason}: {host} -> {source}")
+        for host, source in sorted(allowed[side] - actual):
+            errors.append(f"{side} stale host inclusion: {host} -> {source}")
+    return errors
+
+
 def check(root: Path, selected: list[str], external: dict[str, Path] | None = None) -> list[str]:
     errors = []
     external = external or {}
@@ -75,10 +148,14 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
     unknown.extend(sorted(selected_set - roots.keys()))
     if unknown:
         errors.append(f"selected modules have no standalone Cargo crate: {', '.join(unknown)}")
-    for module_id in sorted(selected_set & roots.keys()):
+    external_queue = False
+    for module_id in sorted(roots.keys() - set(unknown)):
         package = roots[module_id]
         manifest_path = package / "Cargo.toml"
         manifest = read_manifest(manifest_path)
+        if module_id in external:
+            metadata = manifest["package"].get("metadata", {}).get("nanofaas", {})
+            external_queue |= metadata.get("role") == "queue"
         own_crate = rust_name(manifest.get("lib", {}).get("name", manifest["package"]["name"]))
         allowed_imports = {
             own_crate,
@@ -112,12 +189,13 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
                 if any(part in HOST_PARTS for part in destination.parts):
                     errors.append(f"{module_id}: {kind} dependency {dep_name} points into host crate {destination}")
                     continue
+                if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
+                    errors.append(f"{module_id}: path dependency {dep_name} reaches another module implementation")
+                    continue
                 dep_manifest = destination / "Cargo.toml"
                 if not dep_manifest.is_file():
                     errors.append(f"{module_id}: {kind} path dependency {dep_name} has no Cargo.toml")
                     continue
-                if destination.is_relative_to((root / "platform/modules").resolve()) and destination != package:
-                    errors.append(f"{module_id}: path dependency {dep_name} reaches another module implementation")
                 queue.append(dep_manifest)
 
         descriptor = package / "module.properties"
@@ -162,7 +240,7 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
                 )
                 if not empty_commands:
                     errors.append(f"{module_id}: cli=false must expose an empty cli::COMMANDS")
-    return errors
+    return errors + host_path_errors(root, selected, external_queue)
 
 
 def self_test() -> bool:
@@ -170,15 +248,15 @@ def self_test() -> bool:
     import tempfile
 
     def fixture(module_source="", api_source="//! API\n", cli_source="pub const COMMANDS: &[&str] = &[];\n",
-                manifest_extra="", descriptor="cli=false\n"):
+                manifest_extra="", descriptor="cli=false\n", module_id="sample"):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
-        package = root / "platform/modules/sample"
+        package = root / MODULES / module_id
         (package / "src").mkdir(parents=True)
         (package / "api").mkdir()
         (package / "cli").mkdir()
         (package / "Cargo.toml").write_text(
-            '[package]\nname="nanofaas-sample"\nversion="0.1.0"\nedition="2024"\n'
+            f'[package]\nname="nanofaas-{module_id}"\nversion="0.1.0"\nedition="2024"\n'
             + manifest_extra,
             encoding="utf-8",
         )
@@ -223,7 +301,82 @@ def self_test() -> bool:
             print("self-test passed: generated host adapter import is allowed")
     finally:
         temp.cleanup()
+    temp, root = fixture(module_id="async-queue", module_source="mod strategy;\n")
+    with temp:
+        selected_path_mutations(root)
+    print("self-test passed: selected host source paths")
     return passed
+
+
+def selected_path_mutations(root: Path):
+    selected = ["async-queue"]
+    source = MODULES / "async-queue/src/strategy.rs"
+    (root / source).write_text("pub struct Strategy;\n", encoding="utf-8")
+    host = Path("crates/control-plane/src/lib.rs")
+    (root / host).parent.mkdir(parents=True)
+    baseline = '''
+        #[cfg(test)]
+        mod tests {
+            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../platform/modules/async-queue/src/strategy.rs"));
+        }
+        #[cfg(all(feature = "async-queue", not(composed_modules)))]
+        #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+        mod direct;
+        #[cfg(feature = "omitted")]
+        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        mod missing;
+        /* #[path = "../../../platform/modules/async-queue/src/strategy.rs"] mod commented; */
+        const EXAMPLE: &str = r#"include!("../../../platform/modules/async-queue/src/strategy.rs");"#;
+    '''
+    (root / host).write_text(baseline, encoding="utf-8")
+    assert not host_paths(root, selected, "server")
+    assert not check(root, selected)
+
+    omitted = root / MODULES / "omitted"
+    omitted.mkdir()
+    (omitted / "Cargo.toml").write_text("deliberately invalid", encoding="utf-8")
+    assert not check(root, selected)
+    (root / host).write_text(baseline + '''
+        #[path = "../../../platform/modules/omitted/src/lib.rs"]
+        mod missing;
+    ''', encoding="utf-8")
+    errors = check(root, selected)
+    assert len(errors) == 1 and "production host includes omitted module" in errors[0], errors
+
+    mutations = [
+        '''#[cfg(all(composed_modules, feature = "async-queue"))]
+           #[path = "../../../platform/modules/async-queue/src/strategy.rs"]
+           mod duplicate;''',
+        '''#[cfg(composed_modules)]
+           include!(r"../../../platform/modules/async-queue/src/../src/strategy.rs");''',
+        '''#[cfg_attr(composed_modules, path = "../../../platform/modules/async-queue/src/strategy.rs")]
+           mod duplicate;''',
+        '''#[cfg(all(unix, debug_assertions))]
+           mod active {
+               #[path = "../../../../platform/modules/async-queue/src/strategy.rs"]
+               mod duplicate;
+           }''',
+    ]
+    pair = (host.as_posix(), source.as_posix())
+    for mutation in mutations:
+        (root / host).write_text(baseline + mutation, encoding="utf-8")
+        actual = host_paths(root, selected, "server")
+        assert actual == {pair}, actual
+        errors = check(root, selected)
+        assert errors == [f"async-queue: server unlisted production host inclusion: {host} -> {source}"], errors
+
+    (root / HOST_INVENTORY).parent.mkdir()
+    row = {"side": "server", "module": "async-queue", "host": host.as_posix(),
+           "source": source.as_posix(), "removal": "3.2"}
+    (root / HOST_INVENTORY).write_text(json.dumps([row]), encoding="utf-8")
+    assert not check(root, selected)
+    (root / host).write_text(baseline, encoding="utf-8")
+    errors = check(root, selected)
+    assert errors == [f"server stale host inclusion: {host} -> {source}"], errors
+    del row["module"]
+    (root / HOST_INVENTORY).write_text(json.dumps([row]), encoding="utf-8")
+    errors = check(root, selected)
+    assert len(errors) == 1 and "module owner" in errors[0], errors
 
 
 def main(argv=None) -> int:

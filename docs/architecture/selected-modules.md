@@ -147,3 +147,18 @@ no executed cases is insufficient. `recipe cli` runs API and CLI tests and the
 CLI host suite. Neither operation accepts a dirty checkout or an occupied
 destination. Verification logs include the revision, selected sources, target,
 profile and digest of each product. Plain `build` remains a development path.
+
+## Remaining host source inclusions
+
+Run `python3 scripts/check_selected_crates.py --selected async-queue sync-queue`
+to check a composition. The source walk follows explicit module declarations,
+`#[path]`, and literal or concatenated `include!` paths. It evaluates production
+cfgs for the supported host profiles. It does not expand arbitrary macros or
+generated code. Cargo and process tests check the compiled result separately.
+
+`scripts/host-module-paths.json` records the remaining exceptions by owner,
+host, source, side and migration task. An active edge missing from this list
+or a stale entry for the selected profile fails verification. Remove the entry
+when switching the composed path to a crate import. The initial inventory
+contained 102 host-to-source edges. Direct developer builds and test-only
+sources are outside that count.
