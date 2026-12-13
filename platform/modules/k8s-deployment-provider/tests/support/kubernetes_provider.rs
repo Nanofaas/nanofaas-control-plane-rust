@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::deployment_result::ReplicaStatus;
 use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_http_fixture::{Fixture, Gate, Reply};
-use crate::kubernetes_provider::{BACKEND_ID, KubernetesProvider, ProviderError};
+use crate::kubernetes_provider::{BACKEND_ID, KubernetesProvider, ProviderFailure};
 use crate::kubernetes_resources::KubernetesResourceBuilder;
 use crate::managed_replica_pool::{ManagedReplicaLease, pool_global_limit};
 
@@ -537,7 +537,7 @@ async fn failed_provision_does_not_follow() {
         .provision(&spec)
         .await
         .expect_err("resource write failure fails provision");
-    assert!(matches!(error, ProviderError::Resource(_)), "{error:?}");
+    assert!(matches!(error.0, ProviderFailure::Resource(_)), "{error:?}");
     assert!(
         provider.acquire(FUNCTION).is_none(),
         "follow is skipped after failed resource writes"
@@ -559,7 +559,7 @@ async fn watcher_failure_precedes_resource_writes() {
         .await
         .expect("watcher failure is bounded")
         .expect_err("forbidden initial list fails provision");
-    assert!(matches!(error, ProviderError::Watch(_)), "{error:?}");
+    assert!(matches!(error.0, ProviderFailure::Watch(_)), "{error:?}");
     let persisted = objects();
     let error = tokio::time::timeout(
         Duration::from_secs(2),
@@ -568,7 +568,7 @@ async fn watcher_failure_precedes_resource_writes() {
     .await
     .expect("watcher failure is bounded during reconcile")
     .expect_err("forbidden initial list fails reconcile");
-    assert!(matches!(error, ProviderError::Watch(_)), "{error:?}");
+    assert!(matches!(error.0, ProviderFailure::Watch(_)), "{error:?}");
     let requests = fixture.requests();
     assert_eq!(requests.len(), 2);
     assert!(
@@ -1457,7 +1457,7 @@ async fn failed_environment_update_keeps_new_per_pod_limit() {
         .update_spec(&updated)
         .await
         .expect_err("environment PATCH fails");
-    assert!(matches!(error, ProviderError::Resource(_)), "{error:?}");
+    assert!(matches!(error.0, ProviderFailure::Resource(_)), "{error:?}");
 
     let mut second = provider
         .acquire(FUNCTION)
@@ -1518,8 +1518,8 @@ async fn partial_deprovision_keeps_pool_then_successful_retry_removes_it() {
         .deprovision(FUNCTION)
         .await
         .expect_err("partial deprovision reports the failure");
-    match error {
-        ProviderError::Deprovision(partial) => {
+    match error.0 {
+        ProviderFailure::Deprovision(partial) => {
             assert_eq!(partial.failures.len(), 1);
             assert_eq!(
                 partial.failures[0].resource.as_str(),

@@ -59,17 +59,27 @@ k8s-deployment-provider = [
     "dep:kube",
     "dep:secrecy",
     "dep:serde-saphyr",
-    "tokio/process",
+    "nanofaas-execution-runtime/deployment",
+    "nanofaas-execution-runtime/child-process",
+    "nanofaas-execution-runtime/managed-replica-pool",
 ]
 # Optional local Docker Engine named-network provider.
-container-deployment-provider = ["dep:aws-lc-rs", "dep:reqwest", "tokio/process"]
+container-deployment-provider = [
+    "dep:aws-lc-rs",
+    "dep:reqwest",
+    "nanofaas-execution-runtime/deployment",
+    "nanofaas-execution-runtime/child-process",
+    "nanofaas-execution-runtime/managed-replica-drain",
+]
 # Public Linux provider module backed by the existing containerd feature.
 containerd-deployment-provider = ["containerd-backend"]
 # Linux-only containerd runtime and CNI lifecycle.
 containerd-backend = [
     "dep:nanofaas-containerd-transport-probe",
     "dep:reqwest",
-    "tokio/process",
+    "nanofaas-execution-runtime/deployment",
+    "nanofaas-execution-runtime/child-process",
+    "nanofaas-execution-runtime/managed-replica-drain",
 ]
 
 [build-dependencies]
@@ -148,6 +158,7 @@ wasmi = { version = "=2.0.5", default-features = false, features = ["std", "vali
 nanofaas-containerd-transport-probe = { path = "../../tools/containerd-transport-probe", optional = true }
 
 [dev-dependencies]
+nanofaas-execution-runtime = { path = "../../platform/core/execution-runtime", features = ["child-process", "deployment", "managed-replica-test"] }
 nanofaas-scalecube-wire = { path = "../scalecube-wire" }
 # Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.
 jiff = { version = "=0.2.46", default-features = false, features = ["std"] }

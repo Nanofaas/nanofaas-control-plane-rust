@@ -120,14 +120,12 @@ pub(crate) async fn collect_images(state: &AppState) -> Category<ImageInventory>
                 return Category::unavailable("BACKEND_ERROR");
             };
             let (scope, status, image_status, reason_code) = match inventory.kind {
-                #[cfg(any(test, feature = "k8s-deployment-provider"))]
                 ImageInventoryKind::KubernetesNodeStatus => (
                     "kubernetes-node-status",
                     CategoryStatus::Partial,
                     ImageStatus::Partial,
                     Some("SOURCE_AGE_UNKNOWN".to_owned()),
                 ),
-                #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
                 ImageInventoryKind::LocalEngine => (
                     "local-engine",
                     CategoryStatus::Available,

@@ -6,13 +6,6 @@
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use nanofaas_protocol::ExecutionMode;
-#[cfg(any(
-    test,
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider",
-    feature = "containerd-backend"
-))]
 use std::collections::BTreeMap;
 
 /// Containerd ownership state stored in the catalog and excluded from public responses.
@@ -26,14 +19,7 @@ pub(crate) const CONTAINERD_BACKEND_ID: &str = "containerd";
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProvisionResult {
-    pub(crate) endpoint_url: Option<String>,
-    pub(crate) backend_id: String,
-    pub(crate) effective_execution_mode: ExecutionMode,
-    pub(crate) degradation_reason: Option<String>,
-    pub(crate) deployment_objects: BTreeMap<String, String>,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ProvisionResult;
 
 /// Observed replica counts returned by a provider.
 #[cfg(any(
@@ -42,11 +28,7 @@ pub(crate) struct ProvisionResult {
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReplicaStatus {
-    pub(crate) desired_replicas: i32,
-    pub(crate) ready_replicas: i32,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ReplicaStatus;
 
 /// A live observation. The caller still validates catalog generation and
 /// commit state after the provider read.
@@ -68,14 +50,7 @@ pub(crate) trait ReplicaObserver {
 
 /// Registration outcome independent of the provider's transport and wire DTOs.
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
-#[derive(Debug)]
-pub(crate) enum ImageValidationError {
-    Backend,
-    InvalidIdentity,
-    NotFound,
-    AuthRequired,
-    RegistryUnavailable(String),
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ImageValidationError;
 
 /// A provider observation detached from the runtime client.
 #[cfg(any(
@@ -88,30 +63,20 @@ pub(crate) enum ImageValidationError {
         )
     )
 ))]
-#[derive(Debug)]
-pub(crate) struct ImageInventorySnapshot {
-    pub(crate) collected_at: std::time::SystemTime,
-    pub(crate) kind: ImageInventoryKind,
-    pub(crate) entries: Vec<NodeImage>,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ImageInventorySnapshot;
 
 #[cfg(any(
-    test,
+    all(test, unix, feature = "container-deployment-provider"),
     all(
         feature = "p2p-membership-preview",
         any(
+            test,
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
     )
 ))]
-#[derive(Debug)]
-pub(crate) enum ImageInventoryKind {
-    #[cfg(any(test, feature = "k8s-deployment-provider"))]
-    KubernetesNodeStatus,
-    #[cfg(all(unix, any(test, feature = "container-deployment-provider")))]
-    LocalEngine,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ImageInventoryKind;
 
 #[cfg(all(
     unix,
@@ -125,58 +90,12 @@ pub(crate) enum ImageInventoryKind {
 ))]
 pub(crate) const DOCKER_IMAGE_INVENTORY_BYTES: usize = 300 * 1024;
 
-#[cfg(any(
-    test,
-    all(
-        feature = "p2p-membership-preview",
-        any(
-            feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider"
-        )
-    )
-))]
-#[derive(Debug)]
-pub(crate) struct NodeImage {
-    pub(crate) node_id: Option<String>,
-    pub(crate) references: Vec<String>,
-    pub(crate) digest: Option<String>,
-    pub(crate) image_id: Option<String>,
-}
-
 #[cfg(all(
     unix,
-    any(
-        test,
-        all(
-            feature = "p2p-membership-preview",
-            feature = "container-deployment-provider"
-        )
-    )
+    feature = "container-deployment-provider",
+    any(test, feature = "p2p-membership-preview")
 ))]
-impl NodeImage {
-    pub(crate) fn local(
-        references: Vec<String>,
-        digest: Option<String>,
-        image_id: Option<String>,
-    ) -> Result<Self, ImageInventoryError> {
-        if references.is_empty()
-            && digest
-                .as_deref()
-                .is_none_or(crate::java_text::java_is_blank)
-            && image_id
-                .as_deref()
-                .is_none_or(crate::java_text::java_is_blank)
-        {
-            return Err(ImageInventoryError::Backend);
-        }
-        Ok(Self {
-            node_id: None,
-            references,
-            digest,
-            image_id,
-        })
-    }
-}
+pub(crate) use nanofaas_execution_runtime::deployment::NodeImage;
 
 #[cfg(any(
     test,
@@ -188,12 +107,7 @@ impl NodeImage {
         )
     )
 ))]
-#[derive(Debug)]
-pub(crate) enum ImageInventoryError {
-    Timeout,
-    LimitExceeded,
-    Backend,
-}
+pub(crate) use nanofaas_execution_runtime::deployment::ImageInventoryError;
 
 /// A provider that can report its node image inventory for peer discovery.
 #[cfg(any(

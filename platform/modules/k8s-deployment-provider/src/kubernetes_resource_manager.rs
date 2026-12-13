@@ -7,13 +7,6 @@
 //! primitive resource operations only: provision, reconcile, scale, replica
 //! observation and the all-attempts deletion path.
 
-use crate::container_env::{HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV};
-#[cfg(any(test, feature = "p2p-membership-preview"))]
-use crate::deployment_result::{
-    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, NodeImage,
-};
-use crate::deployment_result::{ImageValidationError, ReplicaStatus};
-use crate::java_text::java_is_blank;
 use crate::kubernetes_resources::{
     BuildError, FUNCTION_CONTAINER_NAME, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
     resource_name,
@@ -24,6 +17,14 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::core::v1::{EnvVar, Service};
 use kube::Client;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use nanofaas_execution_runtime::deployment::{
+    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
+    NodeImage, ReplicaStatus,
+};
+use nanofaas_core_api::java_text::java_is_blank;
+use nanofaas_execution_runtime::container_env::{
+    HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV,
+};
 use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -233,7 +234,6 @@ impl KubernetesResourceManager {
 
     /// Fetch one page at a time within the caller's snapshot deadline. Failed
     /// snapshots drop earlier pages before returning and publish no entries.
-    #[cfg(any(test, feature = "p2p-membership-preview"))]
     pub(crate) async fn image_inventory(
         &self,
         timeout: Duration,

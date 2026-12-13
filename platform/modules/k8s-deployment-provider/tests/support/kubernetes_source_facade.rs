@@ -1042,12 +1042,9 @@ async fn source_backed_management_owns_bounded_429_and_503_retries() {
         .expect("source-backed facade");
     let api = Api::<Deployment>::namespaced(client.client(), NAMESPACE);
 
-    // Paused virtual time keeps the facade's exponential backoff bounded; the
-    // assertion is the request count, not elapsed wall time.
-    tokio::time::pause();
-    let error = api
-        .get(RESOURCE_NAME)
+    let error = tokio::time::timeout(Duration::from_secs(30), api.get(RESOURCE_NAME))
         .await
+        .expect("bounded retry exhaustion")
         .expect_err("the bounded facade retry budget is exhausted");
     assert_eq!(
         fixture.requests().len(),
@@ -1060,7 +1057,6 @@ async fn source_backed_management_owns_bounded_429_and_503_retries() {
     api.get(RESOURCE_NAME)
         .await
         .expect("the unconsumed 200 is used by the next request");
-    tokio::time::resume();
 
     let requests = fixture.requests();
     assert_eq!(requests.len(), MAX_MANAGEMENT_RETRIES as usize + 2);

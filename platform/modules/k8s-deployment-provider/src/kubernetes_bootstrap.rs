@@ -30,8 +30,8 @@ use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 
-use crate::java_text::java_is_blank;
 use crate::kubernetes_exec::{ExecError, ExecUpdate, execute};
+use nanofaas_core_api::java_text::java_is_blank;
 
 /// Explicit source inputs. No environment or home-directory discovery.
 pub(crate) struct BootstrapSources {
@@ -757,7 +757,7 @@ impl ProviderEnvironment {
     /// Captures only the five documented process inputs. No other environment
     /// or home-directory value is copied or consulted. Path lists keep their
     /// native OS representation via `var_os`/`split_paths`.
-    #[cfg(all(feature = "k8s-deployment-provider", not(test)))]
+    #[cfg(not(test))]
     pub(crate) fn current() -> Result<Self, ProviderEnvironmentError> {
         Self::from_lookup(|key| std::env::var_os(key))
     }

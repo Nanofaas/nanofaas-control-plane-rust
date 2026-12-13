@@ -526,11 +526,7 @@ mod container_ports;
 #[path = "../../../platform/modules/container-deployment-provider/src/container_cleanup.rs"]
 mod container_cleanup;
 
-#[cfg(any(
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider",
-    feature = "containerd-backend"
-))]
+#[cfg(any(feature = "container-deployment-provider", feature = "containerd-backend"))]
 #[path = "modules/deployment_provider/shared/container_env.rs"]
 mod container_env;
 
@@ -541,11 +537,7 @@ mod container_env;
 #[path = "modules/deployment_provider/shared/container_readiness.rs"]
 mod container_readiness;
 
-#[cfg(any(
-    feature = "k8s-deployment-provider",
-    feature = "container-deployment-provider",
-    feature = "containerd-backend"
-))]
+#[cfg(any(feature = "container-deployment-provider", feature = "containerd-backend"))]
 #[path = "modules/deployment_provider/shared/cpu_quantity.rs"]
 mod cpu_quantity;
 
@@ -613,9 +605,13 @@ mod docker_runtime;
 #[path = "../../../platform/modules/k8s-deployment-provider/src/host.rs"]
 mod k8s_module;
 #[cfg(feature = "k8s-deployment-provider")]
+#[path = "modules/deployment_provider/kubernetes_adapter.rs"]
+mod kubernetes_adapter;
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 use k8s_module::kubernetes_resources;
-#[cfg(feature = "k8s-deployment-provider")]
-#[cfg(composed_modules)]
+#[cfg(all(feature = "k8s-deployment-provider", composed_modules, not(test)))]
+use nanofaas_k8s_deployment_provider::kubernetes_provider;
+#[cfg(all(feature = "k8s-deployment-provider", composed_modules, test))]
 use nanofaas_k8s_deployment_provider as k8s_module;
 
 // Shared scripted HTTP server, also used to simulate container readiness.
@@ -630,7 +626,7 @@ use nanofaas_k8s_deployment_provider as k8s_module;
 #[path = "../tests/support/kubernetes_http_fixture.rs"]
 mod kubernetes_http_fixture;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_resource_manager.rs"]
 mod kubernetes_resource_manager;
 
@@ -650,11 +646,11 @@ mod kubernetes_image_inventory_tests;
 #[path = "../../../platform/modules/k8s-deployment-provider/tests/support/kubernetes_environment_update.rs"]
 mod kubernetes_environment_update_tests;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_client.rs"]
 mod kubernetes_client;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_exec.rs"]
 mod kubernetes_exec;
 
@@ -662,7 +658,7 @@ mod kubernetes_exec;
 #[path = "../../../platform/modules/k8s-deployment-provider/tests/support/kubernetes_watch_pacing.rs"]
 mod kubernetes_watch_pacing_tests;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_endpoints.rs"]
 mod kubernetes_endpoints;
 
@@ -670,7 +666,7 @@ mod kubernetes_endpoints;
 #[path = "../../../platform/modules/k8s-deployment-provider/tests/support/kubernetes_endpointslice_watch.rs"]
 mod kubernetes_endpointslice_watch_tests;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_provider.rs"]
 mod kubernetes_provider;
 
@@ -697,7 +693,7 @@ mod managed_replica_pool;
 #[path = "../tests/support/managed_replica_pool.rs"]
 mod managed_replica_pool_tests;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_retry.rs"]
 mod kubernetes_retry;
 
@@ -709,7 +705,7 @@ mod kubernetes_shared_token_client_tests;
 #[path = "../../../platform/modules/k8s-deployment-provider/tests/support/kubernetes_management_retries.rs"]
 mod kubernetes_management_retries_tests;
 
-#[cfg(feature = "k8s-deployment-provider")]
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../platform/modules/k8s-deployment-provider/src/kubernetes_bootstrap.rs"]
 mod kubernetes_bootstrap;
 

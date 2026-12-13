@@ -1387,6 +1387,7 @@ dependencies = [
  "nanofaas-protocol",
  "rand",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

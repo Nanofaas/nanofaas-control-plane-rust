@@ -20,8 +20,8 @@ use std::io;
 use std::path::Path;
 use std::process::Stdio;
 
-use crate::child_process::ChildProcess;
 use kube::config::ExecConfig;
+use nanofaas_execution_runtime::child_process::ChildProcess;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tokio::io::AsyncReadExt;
