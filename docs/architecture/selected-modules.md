@@ -20,8 +20,10 @@ build-metadata, forecasting, p2p-discovery e offload. La diagnostica di
 sync-queue arricchisce `invoke`. I tre provider, autoscaler, concurrency-control
 e forecasting-wasm hanno un’estensione senza comandi.
 
-Il [core](../../platform/core) separa contratti, servizi, runtime di esecuzione
-e scheduler. Le code condividono il motore e il worker dello scheduler.
+Il [core](../../platform/core) separa contratti, servizi e runtime di esecuzione.
+Le code condividono il motore e il worker della [libreria scheduler](../../platform/libs/scheduler).
+Le strategie esterne usano i contratti di core-api. La composizione aggiunge
+il motore al server quando seleziona una coda.
 Il control plane mantiene catalogo, HTTP, capacità, stato e avvio. Il codice
 che usa tipi privati degli host, compresi alcuni adattatori server e CLI e i
 relativi test, resta compilato dagli host tramite `#[path]`. I test dei soli
@@ -37,10 +39,10 @@ motore è unico e le strategie disponibili sono `per-function` e `shared-queue`.
 
 | Proprietario | Target di test | Selezione |
 | --- | --- | --- |
-| `platform/core/scheduler/tests` | `pending_work` e `pending_work_root_review` del crate | Indipendenti dalle code |
-| `platform/core/scheduler/tests/support` | `nanofaas-control-plane --lib` include motore, worker, switch e indici tramite `crates/control-plane/src/lib.rs` | Entrambe le code |
-| `platform/core/scheduler/tests/support/queued_attempt_model.rs` | `nanofaas-control-plane --lib` tramite `tests/support/invocation_review.rs` | `sync-queue`, anche da sola |
-| `platform/core/scheduler/tests/support/async_queue_root_review.rs` | `nanofaas-control-plane --lib` tramite `src/modules/execution_runtime/queue.rs` | `cfg(queue_runtime)` con almeno una coda interna o esterna |
+| `platform/libs/scheduler/tests` | `pending_work` e `pending_work_root_review` del crate | Indipendenti dalle code |
+| `platform/libs/scheduler/tests/support` | `nanofaas-control-plane --lib` include motore, worker, switch e indici tramite `crates/control-plane/src/lib.rs` | Entrambe le code |
+| `platform/libs/scheduler/tests/support/queued_attempt_model.rs` | `nanofaas-control-plane --lib` tramite `tests/support/invocation_review.rs` | `sync-queue`, anche da sola |
+| `platform/libs/scheduler/tests/support/async_queue_root_review.rs` | `nanofaas-control-plane --lib` tramite `src/modules/execution_runtime/queue.rs` | `cfg(queue_runtime)` con almeno una coda interna o esterna |
 | `platform/modules/{async-queue,sync-queue}/tests` | Target `api`, `server` e `cli` con il manifest della singola coda | API senza feature, poi `server` e `cli` separatamente |
 | Test HTTP dei moduli | `m3_async_queue`, `m3_sync_queue` e `runtime_config` del control plane | Una o entrambe le code e, per la configurazione, `runtime-config` |
 

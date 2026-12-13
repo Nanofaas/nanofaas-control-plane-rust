@@ -943,7 +943,7 @@ impl QueueRuntime {
 }
 
 #[cfg(test)]
-#[path = "../../../../../platform/core/scheduler/tests/support/async_queue_root_review.rs"]
+#[path = "../../../../../platform/libs/scheduler/tests/support/async_queue_root_review.rs"]
 mod async_queue_root_review;
 
 #[cfg(all(test, feature = "sync-queue"))]

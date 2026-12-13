@@ -139,6 +139,7 @@ impl Composition {
         for item in [
             "xtask",
             "platform/core",
+            "platform/libs",
             "crates/protocol",
             "crates/scalecube-wire",
             "tools",
@@ -285,6 +286,53 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_queue_uses_one_shared_engine() {
+        let repo = crate::modules::repository_root().unwrap();
+        let file = repo.join("recipes/external-queue.yaml");
+        let recipe: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let entries: Vec<crate::selection::Entry> =
+            serde_yaml::from_value(recipe["controlPlane"]["modules"].clone()).unwrap();
+        let selection = Selection::resolve(&entries, &file).unwrap();
+        let workspace = Composition::selected(&repo, &selection).unwrap();
+        let output = Command::new("cargo")
+            .current_dir(workspace.path())
+            .args([
+                "tree",
+                "--offline",
+                "--locked",
+                "--edges",
+                "normal",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+                "-p",
+                "nanofaas-control-plane",
+                "--no-default-features",
+                "--features",
+                &selection.server_features(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let graph = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            graph
+                .lines()
+                .filter(|l| l.starts_with("nanofaas-scheduler "))
+                .count(),
+            1
+        );
+        assert!(graph.contains("nanofaas-redis-queue "));
+        assert!(!graph.contains("nanofaas-async-queue "));
+        assert!(!graph.contains("nanofaas-sync-queue "));
+    }
+
     #[test]
     fn cli_admin_excludes_execution_runtime() {
         let repo = crate::modules::repository_root().unwrap();

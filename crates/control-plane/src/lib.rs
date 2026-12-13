@@ -881,7 +881,7 @@ use nanofaas_scheduler::pending_work;
 mod scheduler_engine;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_engine.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_engine.rs"]
 mod scheduler_engine_tests;
 
 #[cfg(queue_runtime)]
@@ -889,7 +889,7 @@ mod scheduler_engine_tests;
 mod scheduler_worker;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_worker.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_worker.rs"]
 mod scheduler_worker_tests;
 
 #[cfg(queue_runtime)]
@@ -909,7 +909,7 @@ mod sync_queue;
 use nanofaas_sync_queue::sync_queue;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_switch.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_switch.rs"]
 mod scheduler_switch_tests;
 
 #[cfg(test)]
@@ -929,7 +929,7 @@ mod generation_ids;
 mod rate_clock_review;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_index_policy.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_index_policy.rs"]
 mod scheduler_index_policy;
 
 #[cfg(test)]
@@ -941,7 +941,7 @@ mod http_pool_root_review;
 mod http_pool_tls_root_review;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_engine_root_review.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_engine_root_review.rs"]
 mod scheduler_engine_root_review;
 
 // Private Task 5 wait-estimator foundation. Compiled into production only with
@@ -957,11 +957,11 @@ use nanofaas_sync_queue::sync_wait_estimator;
 mod sync_wait_estimator_tests;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_worker_root_review.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_worker_root_review.rs"]
 mod scheduler_worker_root_review;
 
 #[cfg(all(test, feature = "async-queue", feature = "sync-queue"))]
-#[path = "../../../platform/core/scheduler/tests/support/scheduler_switch_root_review.rs"]
+#[path = "../../../platform/libs/scheduler/tests/support/scheduler_switch_root_review.rs"]
 mod scheduler_switch_root_review;
 
 #[cfg(test)]
