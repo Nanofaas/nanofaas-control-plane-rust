@@ -31,11 +31,16 @@ async fn registered() -> TestServer {
             "endpointUrl":"http://127.0.0.1:1/", "maxRetries":0, "timeoutMs":1234,
             "concurrency":3, "queueSize":7,
             "scalingConfig":{"strategy":"HPA","minReplicas":2,"maxReplicas":9,"metrics":[],
-                "concurrencyControl":{"targetInFlightPerPod":3,"weight":0.75}}
+                "concurrencyControl":{"mode":"BUDGETED","weight":0.75}}
         }),
     )
     .await;
     assert_eq!(response.status, 201, "{}", response.text());
+    let created = response.json();
+    assert_eq!(
+        created["scalingConfig"]["concurrencyControl"]["weight"],
+        0.75
+    );
     server
 }
 
@@ -48,7 +53,7 @@ async fn patch_null_preserves_values_and_control_replaces_whole_block() {
         "/v1/functions/patch-review",
         json!({
             "concurrency":5,"timeoutMs":null,"maxRetries":null,
-            "concurrencyControl":{"targetInFlightPerPod":6}
+            "concurrencyControl":{"mode":"STATIC_PER_POD","targetInFlightPerPod":6}
         }),
     )
     .await;
@@ -76,6 +81,19 @@ async fn patch_null_preserves_values_and_control_replaces_whole_block() {
     .await;
     assert_eq!(unchanged.status, 200);
     assert_eq!(unchanged.json(), body);
+
+    let fixed = send(
+        &server,
+        "PATCH",
+        "/v1/functions/patch-review",
+        json!({"concurrencyControl":{"targetInFlightPerPod":6}}),
+    )
+    .await;
+    assert_eq!(fixed.status, 200, "{}", fixed.text());
+    let resolved = fixed.json();
+    let control = &resolved["scalingConfig"]["concurrencyControl"];
+    assert_eq!(control["mode"], "FIXED");
+    assert!(control["targetInFlightPerPod"].is_null());
     server.shutdown().await;
 }
 

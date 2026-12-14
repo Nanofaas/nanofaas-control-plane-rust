@@ -107,7 +107,18 @@ pub struct ScalingMetric {
     pub query: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl ScalingMetric {
+    /// The queue-depth metric used when a deployment specifies no metrics.
+    pub fn default_queue_depth() -> Self {
+        Self {
+            r#type: Some("queue_depth".into()),
+            target: Some("5".into()),
+            query: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ConcurrencyControlConfig {
     pub mode: Option<ConcurrencyControlMode>,
@@ -122,7 +133,49 @@ pub struct ConcurrencyControlConfig {
     pub weight: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl ConcurrencyControlConfig {
+    /// Fills the defaults for the chosen mode and keeps only the fields that it uses.
+    pub fn normalized(&self) -> Self {
+        use ConcurrencyControlMode::{AdaptivePerPod, Budgeted, Fixed, Sojourn, StaticPerPod};
+
+        let mode = self.mode.unwrap_or(Fixed);
+        let mut normalized = Self {
+            mode: Some(mode),
+            ..Self::default()
+        };
+        let min = self.min_target_in_flight_per_pod.unwrap_or(1).max(1);
+        match mode {
+            Fixed => {}
+            Budgeted | Sojourn => {
+                normalized.min_target_in_flight_per_pod = Some(min);
+                normalized.max_target_in_flight_per_pod =
+                    self.max_target_in_flight_per_pod.map(|max| max.max(min));
+                normalized.target_latency_ms =
+                    Some(self.target_latency_ms.filter(|&ms| ms > 0).unwrap_or(250));
+                if mode == Budgeted {
+                    normalized.weight =
+                        Some(self.weight.filter(|&weight| weight > 0.0).unwrap_or(1.0));
+                }
+            }
+            StaticPerPod | AdaptivePerPod => {
+                let max = self.max_target_in_flight_per_pod.unwrap_or(8).max(1);
+                let min = min.min(max);
+                normalized.min_target_in_flight_per_pod = Some(min);
+                normalized.max_target_in_flight_per_pod = Some(max);
+                normalized.target_in_flight_per_pod =
+                    Some(self.target_in_flight_per_pod.unwrap_or(2).clamp(min, max));
+                normalized.upscale_cooldown_ms = Some(self.upscale_cooldown_ms.unwrap_or(30_000));
+                normalized.downscale_cooldown_ms =
+                    Some(self.downscale_cooldown_ms.unwrap_or(60_000));
+                normalized.high_load_threshold = Some(self.high_load_threshold.unwrap_or(0.5));
+                normalized.low_load_threshold = Some(self.low_load_threshold.unwrap_or(0.15));
+            }
+        }
+        normalized
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ScalingConfig {
     pub strategy: Option<ScalingStrategy>,

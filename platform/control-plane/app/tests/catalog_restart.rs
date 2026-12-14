@@ -1927,16 +1927,21 @@ async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
         "endpointUrl":"http://127.0.0.1:1/", "maxRetries":0,
         "timeoutMs":1234, "concurrency":3, "queueSize":7,
         "scalingConfig":{"strategy":"HPA","minReplicas":2,"maxReplicas":9,"metrics":[],
-            "concurrencyControl":{"targetInFlightPerPod":3,"weight":0.75}}
+            "concurrencyControl":{"mode":"BUDGETED","weight":0.75}}
     });
     let response = post_function(api, &body).await;
     assert_eq!(response.status, 201, "{}", response.text());
+    let created = response.json();
+    assert_eq!(
+        created["scalingConfig"]["concurrencyControl"]["weight"],
+        0.75
+    );
     let original = fs::metadata(&catalog.path).unwrap().ino();
 
     let patched = patch_function(
         api,
         "patched",
-        &json!({"concurrency":5,"concurrencyControl":{"targetInFlightPerPod":6}}),
+        &json!({"concurrency":5,"concurrencyControl":{"mode":"STATIC_PER_POD","targetInFlightPerPod":6}}),
     )
     .await;
     assert_eq!(patched.status, 200, "{}", patched.text());
@@ -1970,6 +1975,10 @@ async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     assert_eq!(function["scalingConfig"]["strategy"], "HPA");
     assert_eq!(function["scalingConfig"]["minReplicas"], 2);
     assert_eq!(function["scalingConfig"]["maxReplicas"], 9);
+    let control = &function["scalingConfig"]["concurrencyControl"];
+    assert_eq!(control["mode"], "STATIC_PER_POD");
+    assert_eq!(control["minTargetInFlightPerPod"], 1);
+    assert_eq!(control["maxTargetInFlightPerPod"], 8);
     assert_eq!(
         function["scalingConfig"]["concurrencyControl"]["targetInFlightPerPod"],
         6

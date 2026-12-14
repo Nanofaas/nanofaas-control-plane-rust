@@ -2,7 +2,7 @@ use crate::config::FunctionDefaults;
 use crate::java_text::java_is_blank;
 use nanofaas_protocol::{
     CapabilityUnavailable, ExecutionMode, FunctionEnv, FunctionResponse, FunctionSpec,
-    ResourceQuantity, ResourceSpec, ScalingConfig, ScalingStrategy,
+    ResourceQuantity, ResourceSpec, ScalingConfig, ScalingMetric, ScalingStrategy,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -195,16 +195,11 @@ fn cpu_fits_digits(value: &serde_json::Number) -> bool {
     integer_digits <= 9 && scale <= 3
 }
 
-/// Applies the Java `FunctionSpecResolver` defaults relevant to this slice.
+/// Applies the Java `FunctionSpecResolver` defaults to an incoming function spec.
 ///
 /// `defaults` is the configured `nanofaas.defaults` value; it is only used for
-/// fields the request omitted. Explicit fields always win. The timeout/retry
-/// budget against `execution_max_lifetime` is checked after resolution, never
-/// at startup: a request may override a large but otherwise-valid default.
-///
-/// EXTERNAL keeps a nullable `scalingConfig` exactly as supplied. DEPLOYMENT
-/// scaling is validated because an invalid DEPLOYMENT request is malformed
-/// before the experimental capability refusal.
+/// fields the request omitted. The timeout/retry budget against
+/// `execution_max_lifetime` is checked after those defaults are applied.
 pub fn resolve(
     spec: FunctionSpec,
     defaults: FunctionDefaults,
@@ -217,9 +212,18 @@ pub fn resolve(
         message: "image is required".to_string(),
     })?;
     let execution_mode = spec.execution_mode.unwrap_or(ExecutionMode::Deployment);
-    if execution_mode == ExecutionMode::Deployment {
-        validate_deployment_scaling(spec.scaling_config.as_ref())?;
-    }
+    let scaling_config = if execution_mode == ExecutionMode::Deployment {
+        Some(resolve_deployment_scaling(
+            spec.scaling_config.unwrap_or_default(),
+        )?)
+    } else {
+        spec.scaling_config.map(|mut scaling| {
+            if let Some(control) = &scaling.concurrency_control {
+                scaling.concurrency_control = Some(control.normalized());
+            }
+            scaling
+        })
+    };
     let timeout_ms = spec.timeout_ms.unwrap_or(defaults.timeout_ms);
     let max_retries = spec.max_retries.unwrap_or(defaults.max_retries);
     let budget_ms = i64::from(timeout_ms) * (i64::from(max_retries) + 1);
@@ -249,25 +253,20 @@ pub fn resolve(
         execution_mode,
         runtime_mode: spec.runtime_mode,
         runtime_command: spec.runtime_command,
-        scaling_config: spec.scaling_config,
+        scaling_config,
         image_pull_secrets: spec.image_pull_secrets,
         offload: spec.offload,
     })
 }
 
-fn validate_deployment_scaling(scaling: Option<&ScalingConfig>) -> Result<(), ResolveError> {
-    let Some(scaling) = scaling else {
-        return Ok(());
-    };
+fn resolve_deployment_scaling(scaling: ScalingConfig) -> Result<ScalingConfig, ResolveError> {
     let strategy = scaling.strategy.unwrap_or(ScalingStrategy::Internal);
     let metrics = scaling
         .metrics
-        .as_ref()
-        .filter(|metrics| !metrics.is_empty());
-    if strategy == ScalingStrategy::Internal
-        && let Some(metrics) = metrics
-    {
-        for metric in metrics {
+        .filter(|metrics| !metrics.is_empty())
+        .unwrap_or_else(|| vec![ScalingMetric::default_queue_depth()]);
+    if strategy == ScalingStrategy::Internal {
+        for metric in &metrics {
             let metric_type = metric.r#type.as_deref();
             if !metric_type.is_some_and(|value| SUPPORTED_INTERNAL_SCALING_METRICS.contains(&value))
             {
@@ -297,7 +296,13 @@ fn validate_deployment_scaling(scaling: Option<&ScalingConfig>) -> Result<(), Re
             message: "minReplicas must be <= maxReplicas".to_string(),
         });
     }
-    Ok(())
+    Ok(ScalingConfig {
+        strategy: Some(strategy),
+        min_replicas: Some(min_replicas),
+        max_replicas: Some(max_replicas),
+        metrics: Some(metrics),
+        concurrency_control: Some(scaling.concurrency_control.unwrap_or_default().normalized()),
+    })
 }
 
 /// Refusal for a validated function when the process has no managed provider.
@@ -462,33 +467,54 @@ mod tests {
 
     #[cfg(feature = "autoscaler")]
     #[test]
-    fn deployment_autoscaler_requires_explicit_internal_strategy() {
+    fn deployment_scaling_defaults_make_omitted_and_partial_configs_autoscale_targets() {
         use crate::catalog::CatalogEntry;
         use crate::registry::Registry;
 
-        for (mode, scaling, target_count) in [
-            ("DEPLOYMENT", serde_json::Value::Null, 0),
-            ("DEPLOYMENT", json!({"maxReplicas":5}), 0),
-            ("DEPLOYMENT", json!({"strategy":"HPA"}), 0),
-            ("DEPLOYMENT", json!({"strategy":"NONE"}), 0),
+        for (mode, scaling, strategy, maximum, target_count) in [
+            ("DEPLOYMENT", serde_json::Value::Null, "INTERNAL", 10, 1),
+            ("DEPLOYMENT", json!({"maxReplicas":5}), "INTERNAL", 5, 1),
+            ("DEPLOYMENT", json!({"strategy":"HPA"}), "HPA", 10, 0),
+            ("DEPLOYMENT", json!({"strategy":"NONE"}), "NONE", 10, 0),
             (
                 "DEPLOYMENT",
-                json!({"strategy":"INTERNAL","maxReplicas":5}),
+                json!({"strategy":"INTERNAL","maxReplicas":5,"metrics":[]}),
+                "INTERNAL",
+                5,
                 1,
             ),
-            ("LOCAL", json!({"strategy":"INTERNAL","maxReplicas":5}), 0),
+            (
+                "LOCAL",
+                json!({"strategy":"INTERNAL","maxReplicas":5}),
+                "INTERNAL",
+                5,
+                0,
+            ),
         ] {
             let input: FunctionSpec = serde_json::from_value(json!({
                 "name":"fn", "image":"img:latest", "executionMode":mode, "scalingConfig":scaling
             }))
             .unwrap();
-            let expected = input.scaling_config.clone();
             let spec = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
             let mut registry = Registry::new();
             let response = registry
                 .register_entry(CatalogEntry::new(spec.to_function_spec(), None), 1, 1 << 20)
                 .unwrap();
-            assert_eq!(response.scaling_config, expected);
+            let config = serde_json::to_value(response.scaling_config).unwrap();
+            assert_eq!(config["strategy"], strategy);
+            assert_eq!(config["maxReplicas"], maximum);
+            if mode == "DEPLOYMENT" {
+                assert_eq!(config["minReplicas"], 1);
+                assert_eq!(
+                    config["metrics"],
+                    json!([{"type":"queue_depth","target":"5","query":null}])
+                );
+                assert_eq!(config["concurrencyControl"]["mode"], "FIXED");
+            } else {
+                assert!(config["minReplicas"].is_null());
+                assert!(config["metrics"].is_null());
+                assert!(config["concurrencyControl"].is_null());
+            }
             assert_eq!(
                 registry.autoscale_targets().len(),
                 target_count,
@@ -499,24 +525,33 @@ mod tests {
 
     #[cfg(feature = "concurrency-control")]
     #[test]
-    fn deployment_static_per_pod_uses_unresolved_targets() {
+    fn deployment_static_per_pod_defaults_and_clamps_targets_before_admission() {
         use crate::concurrency_control::api::ControllerDecision;
 
-        for (control, ready, effective) in [
-            (json!({"mode":"STATIC_PER_POD"}), 4, 4),
+        for (control, ready, target, min, max, effective) in [
+            (json!({"mode":"STATIC_PER_POD"}), 4, 2, 1, 8, 8),
             (
                 json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":2}),
                 4,
+                2,
+                1,
+                8,
                 8,
             ),
             (
                 json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":50,"minTargetInFlightPerPod":10,"maxTargetInFlightPerPod":3}),
                 2,
-                12,
+                3,
+                3,
+                3,
+                6,
             ),
             (
                 json!({"mode":"STATIC_PER_POD","targetInFlightPerPod":3,"minTargetInFlightPerPod":3,"maxTargetInFlightPerPod":3}),
                 2,
+                3,
+                3,
+                3,
                 6,
             ),
         ] {
@@ -524,18 +559,54 @@ mod tests {
                 "name":"fn", "image":"img:latest", "executionMode":"DEPLOYMENT", "concurrency":12,
                 "scalingConfig":{"strategy":"INTERNAL","minReplicas":1,"maxReplicas":5,"concurrencyControl":control}
             })).unwrap();
-            let expected = input.scaling_config.clone();
             let resolved = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
-            assert_eq!(resolved.scaling_config, expected);
             let spec = resolved.to_function_spec();
             let control = spec
                 .scaling_config
                 .as_ref()
-                .and_then(|c| c.concurrency_control.as_ref());
+                .and_then(|c| c.concurrency_control.as_ref())
+                .unwrap();
+            assert_eq!(control.target_in_flight_per_pod, Some(target));
+            assert_eq!(control.min_target_in_flight_per_pod, Some(min));
+            assert_eq!(control.max_target_in_flight_per_pod, Some(max));
             assert_eq!(
-                ControllerDecision::for_static(spec.concurrency.unwrap(), control, ready).0,
+                ControllerDecision::for_static(spec.concurrency.unwrap(), Some(control), ready).0,
                 effective
             );
+        }
+    }
+
+    #[test]
+    fn external_functions_normalize_explicit_control_without_defaulting_replica_scaling() {
+        for (requested, expected) in [
+            (json!({"targetInFlightPerPod":60}), json!({"mode":"FIXED"})),
+            (
+                json!({"mode":"ADAPTIVE_PER_POD","upscaleCooldownMs":12}),
+                json!({"mode":"ADAPTIVE_PER_POD","targetInFlightPerPod":2,
+                    "minTargetInFlightPerPod":1,"maxTargetInFlightPerPod":8,
+                    "upscaleCooldownMs":12,"downscaleCooldownMs":60_000,
+                    "highLoadThreshold":0.5,"lowLoadThreshold":0.15}),
+            ),
+            (
+                json!({"mode":"BUDGETED","targetLatencyMs":0,"weight":-1}),
+                json!({"mode":"BUDGETED","targetLatencyMs":250,"weight":1.0,"minTargetInFlightPerPod":1}),
+            ),
+            (
+                json!({"mode":"SOJOURN","minTargetInFlightPerPod":3,"maxTargetInFlightPerPod":1}),
+                json!({"mode":"SOJOURN","targetLatencyMs":250,"minTargetInFlightPerPod":3,"maxTargetInFlightPerPod":3}),
+            ),
+        ] {
+            let input: FunctionSpec = serde_json::from_value(json!({
+                "name":"fn", "image":"img:latest", "executionMode":"EXTERNAL",
+                "scalingConfig":{"concurrencyControl":requested}
+            }))
+            .unwrap();
+            let expected: ScalingConfig = serde_json::from_value(json!({
+                "concurrencyControl":expected
+            }))
+            .unwrap();
+            let resolved = resolve(input, defaults(), Duration::from_secs(30 * 60)).unwrap();
+            assert_eq!(resolved.scaling_config, Some(expected));
         }
     }
 

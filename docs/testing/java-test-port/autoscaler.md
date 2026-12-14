@@ -78,9 +78,9 @@ per il calcolatore riguarda il sorgente, con i confini descritti nella regola.
 | Caso Java | Invariante | Evidenza Rust |
 | --- | --- | --- |
 | `scalingLoop_scalesUpWhenMetricExceedsTarget` | Carico sopra target produce aumento | Equivalente per composizione tra real_internal_metric_targets_produce_expected_recommendations e la prova binaria dei gauge. |
-| `scalingLoop_ignoresFunctionsWithHpaStrategy` | Il worker ignora strategia HPA | Portato in deployment_autoscaler_requires_explicit_internal_strategy. |
+| `scalingLoop_ignoresFunctionsWithHpaStrategy` | Il worker ignora strategia HPA | Portato in `deployment_scaling_defaults_make_omitted_and_partial_configs_autoscale_targets`. |
 | `scalingLoop_ignoresFunctionsWithNoneStrategy` | Il worker ignora strategia NONE | Portato nella stessa prova. |
-| `scalingLoop_ignoresFunctionsWithoutScalingConfig` | Config assente senza default risolti non è candidata | Equivalente per selezione in deployment_autoscaler_requires_explicit_internal_strategy. La differenza sui default di risoluzione è già documentata nella scheda resolver. |
+| `scalingLoop_ignoresFunctionsWithoutScalingConfig` | Config assente senza default risolti non è candidata | Il resolver applica i default prima della selezione. `deployment_scaling_defaults_make_omitted_and_partial_configs_autoscale_targets` verifica che una nuova registrazione DEPLOYMENT senza configurazione diventi candidata. |
 | `scalingLoop_ignoresNonDeploymentFunctions` | Solo DEPLOYMENT disponibile entra tra i candidati | Portato nella stessa prova con il caso LOCAL e strategia INTERNAL. |
 | `scalingLoop_doesNotScaleWhenMetricMatchesTarget` | Raccomandazione uguale al desiderato non genera una scrittura | Equivalente per composizione tra matches_java_calculator_evidence e FunctionScaling::should_apply. |
 | `scalingLoop_clampsToMaxReplicas` | Raccomandazione alta rispetta il tetto | Equivalente in keeps_raw_recommendation_separate_from_clamped_answer. |
