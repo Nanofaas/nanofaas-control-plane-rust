@@ -1,5 +1,8 @@
 # Milestone del porting Rust
 
+La [verifica delle sette issue di parità con Java](testing/2026-12-14-java-parity.md)
+riassume i difetti riprodotti, i casi già risolti e le differenze residue.
+
 Il [report di accettazione locale](testing/port-acceptance.md) raccoglie i binari, le prove finali e i limiti concordati. La roadmap conserva le evidenze dei singoli incrementi. [Design](superpowers/specs/2026-12-01-rust-port-design.md).
 
 Il [report sul completamento HTTP warm](testing/warm-http-completion.md)
@@ -89,6 +92,10 @@ su loopback. Engine e le due CLI passano anche la prova one-shot con
 l’SDK Rust originale, inclusi rilascio fisico e riuso dopo il riavvio.
 [Prove Engine, Docker CLI e Podman](testing/m4-docker-release-preview.md#prova-locale-con-docker-engine-reale)
 
+Le durate di readiness e di polling di `nanofaas.container-local` devono
+essere positive e rientrare nel limite di `i64::MAX` nanosecondi.
+La configurazione di avvio rifiuta i valori oltre il limite.
+
 ## Candidato containerd
 
 Il worktree di revisione verifica con containerd e crun reali l’avvio
@@ -145,6 +152,9 @@ assembla questo binario con il solo modulo pubblico
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
 [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
+
+Le durate di readiness, polling, disponibilità, arresto e timeout CNI di
+`nanofaas.containerd` rispettano lo stesso limite all’avvio.
 
 ## Stato e responsabilità
 
