@@ -5,6 +5,11 @@ writer. La membership confermata alimenta il roster. I suggerimenti
 ricaricati servono al bootstrap e hanno scadenza propria. L’identità del
 nodo viene persistita prima di servire l’API.
 
+Lo scrape legge il roster corrente dalla sua mailbox, senza tenere
+una registrazione separata per ogni peer. Se il worker non risponde
+entro un secondo, lo scrape esporta le altre metriche del control
+plane senza campioni del roster.
+
 | Metodo Java | Invariante | Evidenza Rust |
 | --- | --- | --- |
 | `P2pServiceTest.disabledServiceDoesNothing` | Un’installazione con il modulo disattivato non avvia membership né amministrazione | Equivalente al binario · `admin_switch_does_not_expose_a_disabled_membership` verifica il gate anche se lo switch admin è acceso. |
@@ -15,7 +20,7 @@ nodo viene persistita prima di servire l’API.
 | `P2pServiceTest.secondNodeJoinsViaSeedAndKnownPeersArePersistedForRestart` | Una seed consente il join e il peer confermato entra nello snapshot | Equivalente per composizione · `p2p_membership_services_admit_each_other_and_close_their_listeners`, la prova di merge della membership e `admin_config_patch_updates_projections_and_survives_restart`. |
 | `P2pServiceTest.theStateFileIsNotRewrittenWhileNothingChanges` | Un giro periodico senza cambiamenti conserva la data del file | Portato al binario · `generated_identity_survives_corrupt_state_and_an_idle_restart` verifica il timestamp dopo più di un intervallo ordinario del writer. |
 | `P2pServiceTest.unconfirmedSavedPeersAreDroppedOnceTheirGracePeriodIsOver` | I suggerimenti senza conferma scadono e spariscono dal file | Portato · `persistence_drops_only_unconfirmed_hints_at_the_grace_deadline` rilegge una scrittura reale prima della scadenza con l’hint e un peer confermato, poi verifica che il flush periodico rimuova solo l’hint alla scadenza virtuale dei dieci minuti, prima della chiusura del writer. |
-| `P2pServiceTest.thePerPeerGaugeDisappearsWhenThePeerLeaves` | La partenza rimuove la serie di metriche associata al peer | Scostamento verificato · `departing_measured_peer_leaves_the_roster_with_no_per_peer_prometheus_series` misura un RTT nel roster Rust, termina il peer e verifica che la sua pagina di informazioni risponda 404 e che la riga sparisca. Lo scrape risponde 200 prima e dopo, senza la serie RTT per peer né il suo ID nei campioni. Java espone e rimuove il gauge per peer. |
+| `P2pServiceTest.thePerPeerGaugeDisappearsWhenThePeerLeaves` | La partenza e lo stop rimuovono la serie RTT associata al peer | Portato · `departing_measured_peer_removes_its_prometheus_series` verifica il valore RTT sullo scrape prima della partenza e l’assenza della serie e del peer dopo. `peer_metrics_are_scraped_in_every_profile_and_follow_membership` verifica `p2p_peers`, `p2p_peers_active` e `p2p_peer_rtt_ms` in BASIC, ADVANCED e SOAK, incluso `NaN` prima del primo ping e nessuna serie residua dopo due ammissioni seguite da partenze. `closing_the_roster_removes_current_peer_metric_series` chiude il worker con un peer ancora presente e verifica che il lettore trattenuto restituisca un roster vuoto. |
 | `P2pServiceTest.invalidConfigInTheStateFileIsIgnoredAndTheYmlValueKept` | I limiti invalidi del file non sostituiscono la base | Equivalente · `p2p_bootstrap_reports_rejected_file_limits_and_overrides_separately` verifica base e override rimasti effettivi. |
 | `P2pServiceTest.theServiceStartsBeforeTheWebServerSoAdminCallsNeverMeetAHalfStartedNode` | L’API non espone un owner inizializzato solo a metà | Specifico Java per il confronto delle fasi Spring. Le prove a processo Rust verificano configurazione, roster e stato subito dopo la readiness HTTP. |
 | `P2pServiceTest.messagingIsUnavailableAfterStop` | Un client dopo chiusura non avvia nuove comunicazioni e i waiter pendenti terminano | Equivalente per composizione · `requests_cross_owned_services_and_release_on_timeout_and_shutdown` osserva BrokenPipe durante la chiusura e `p2p_membership_services_admit_each_other_and_close_their_listeners` prova la liberazione del listener. |

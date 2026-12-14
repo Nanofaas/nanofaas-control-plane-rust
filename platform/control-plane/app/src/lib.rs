@@ -143,6 +143,8 @@ mod managed_deployment;
 pub mod management;
 #[path = "core/http/openapi.rs"]
 pub mod openapi;
+#[path = "shared/prometheus.rs"]
+mod prometheus;
 #[path = "core/invocation/rate.rs"]
 pub(crate) mod rate;
 #[path = "core/catalog/registry.rs"]

@@ -527,6 +527,14 @@ name = "nanofaas-core-api"
 version = "0.1.0"
 
 [[package]]
+name = "nanofaas-execution-runtime"
+version = "0.1.0"
+dependencies = [
+ "nanofaas-core-api",
+ "rand",
+]
+
+[[package]]
 name = "nanofaas-offload"
 version = "0.1.0"
 dependencies = [
@@ -536,6 +544,7 @@ dependencies = [
  "http-body-util",
  "jiff",
  "nanofaas-core-api",
+ "nanofaas-execution-runtime",
  "nanofaas-protocol",
  "rand",
  "ring",

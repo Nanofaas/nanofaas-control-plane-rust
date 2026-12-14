@@ -7,6 +7,7 @@ use tokio::{
     time::Instant,
 };
 
+use super::metrics::{AuctionOutcome, Completion};
 use super::{LegacyRouteClock, Owner, legacy_replay_clock, receive_prior_epoch};
 use crate::offload_configured_epoch::{ConfiguredEpoch, StartError};
 use crate::offload_coordinator::Progress;
@@ -141,6 +142,25 @@ pub(super) enum PrepareError {
     Failed(&'static str),
 }
 
+fn auction_outcome(progress: Progress, current: bool) -> AuctionOutcome {
+    match progress {
+        Progress::Completed if current => AuctionOutcome::Completed,
+        Progress::Expired => AuctionOutcome::Deadline,
+        _ => AuctionOutcome::Failed,
+    }
+}
+
+fn start_failure(error: &StartError) -> (AuctionOutcome, u64) {
+    match *error {
+        StartError::Expired => (AuctionOutcome::Deadline, 0),
+        StartError::AttemptExpired(nanos) => (AuctionOutcome::Deadline, nanos),
+        StartError::Invalid => (AuctionOutcome::Failed, 0),
+        StartError::Solver(_, nanos) | StartError::InvalidAfterSolve(nanos) => {
+            (AuctionOutcome::Failed, nanos)
+        }
+    }
+}
+
 impl Owner {
     pub(super) async fn prepare<S, F>(
         &mut self,
@@ -182,6 +202,8 @@ impl Owner {
         let result = self.prepare_epoch(work, send, peers_current).await;
         let elapsed = started.elapsed();
         let result = result.map(|(desired, peers)| {
+            self.metrics
+                .record_preparation(Completion::Negotiated, elapsed);
             self.slot
                 .as_mut()
                 .expect("installed activation slot")
@@ -255,7 +277,7 @@ impl Owner {
         let observe = Arc::clone(clock);
         let members = peers.incarnations();
         let auction_members = Arc::clone(&members);
-        let (configured, profile_hash) = tokio::task::spawn_blocking(move || {
+        let (configured, profile_hash, auction_started) = tokio::task::spawn_blocking(move || {
             let node = state.node_id();
             let input = state
                 .freeze_one_shot_inputs(
@@ -278,6 +300,7 @@ impl Owner {
             }
             let observed = observe().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
             let profile_hash = input.profile_hash.clone();
+            let auction_started = Instant::now();
             let configured = ConfiguredEpoch::begin_v1(
                 input,
                 &snapshot,
@@ -287,7 +310,7 @@ impl Owner {
                 started,
                 (observed, Instant::now()),
             );
-            Ok((configured, profile_hash))
+            Ok((configured, profile_hash, auction_started))
         })
         .await
         .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))??;
@@ -296,16 +319,23 @@ impl Owner {
         }
         if matches!(
             &configured,
-            Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
+            Ok(_) | Err(StartError::Solver(..) | StartError::AttemptExpired(_))
         ) {
             self.last_prepared_epoch = self.last_prepared_epoch.max(Some(epoch));
         }
-        let mut configured = configured.map_err(|error| match error {
-            StartError::Invalid => PrepareError::Failed("INVALID_AUCTION_INPUTS"),
-            StartError::Expired | StartError::AttemptExpired => {
-                PrepareError::Failed("AUCTION_EXPIRED")
+        let mut configured = configured.map_err(|error| {
+            let (outcome, solver_nanos) = start_failure(&error);
+            self.metrics
+                .record_auction(outcome, auction_started.elapsed(), solver_nanos);
+            match error {
+                StartError::Invalid | StartError::InvalidAfterSolve(_) => {
+                    PrepareError::Failed("INVALID_AUCTION_INPUTS")
+                }
+                StartError::Expired | StartError::AttemptExpired(_) => {
+                    PrepareError::Failed("AUCTION_EXPIRED")
+                }
+                StartError::Solver(..) => PrepareError::Failed("SOLVER_FAILED"),
             }
-            StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
         })?;
         let lifecycle = &mut self.lifecycle;
         let mut routes = lifecycle.route_view();
@@ -328,8 +358,14 @@ impl Owner {
         if routes.is_closing() {
             return Err(PrepareError::Failed("AUCTION_CANCELLED"));
         }
+        let completed = progress == Progress::Completed && current();
+        self.metrics.record_auction(
+            auction_outcome(progress, completed),
+            auction_started.elapsed(),
+            configured.solver_nanos(),
+        );
         match progress {
-            Progress::Completed if current() => {}
+            Progress::Completed if completed => {}
             Progress::Expired => return Err(PrepareError::Failed("AUCTION_EXPIRED")),
             Progress::PeerChanged | Progress::Completed if !window_open() => {
                 return Err(PrepareError::Failed("INVALID_WINDOW_OR_CLOCK"));
@@ -339,23 +375,31 @@ impl Owner {
             }
             _ => return Err(PrepareError::Failed("AUCTION_FAILED")),
         }
-        let (coordinator, forecasts, snapshot, window) = configured
-            .into_v1_activation()
-            .ok_or(PrepareError::Failed("STAGING_FAILED"))?;
-        let local_fallback = coordinator.auction().local_fallback();
-        let observed = clock().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
-        lifecycle
-            .stage_v1(
-                state,
-                coordinator,
-                forecasts,
-                local_fallback,
-                Some(snapshot),
-                window,
-                observed,
-            )
-            .await
-            .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
+        let staged = async {
+            let (coordinator, forecasts, snapshot, window) = configured
+                .into_v1_activation()
+                .ok_or(PrepareError::Failed("STAGING_FAILED"))?;
+            let local_fallback = coordinator.auction().local_fallback();
+            let observed = clock().ok_or(PrepareError::Failed("CLOCK_UNAVAILABLE"))?;
+            lifecycle
+                .stage_v1(
+                    state,
+                    coordinator,
+                    forecasts,
+                    local_fallback,
+                    Some(snapshot),
+                    window,
+                    observed,
+                )
+                .await
+                .map_err(|_| PrepareError::Failed("STAGING_FAILED"))
+        }
+        .await;
+        if staged.is_err() && !lifecycle.is_closing() {
+            self.metrics
+                .record_preparation(Completion::Failed, started.elapsed());
+        }
+        staged?;
         Ok(LegacyAuction {
             fence: peers,
             profile_hash,
@@ -456,16 +500,23 @@ impl Owner {
         }
         if matches!(
             &configured,
-            Ok(_) | Err(StartError::Solver(_) | StartError::AttemptExpired)
+            Ok(_) | Err(StartError::Solver(..) | StartError::AttemptExpired(_))
         ) {
             self.last_prepared_epoch = self.last_prepared_epoch.max(Some(epoch));
         }
-        let mut configured = configured.map_err(|error| match error {
-            StartError::Invalid => PrepareError::Invalid("invalid logical auction inputs"),
-            StartError::Expired | StartError::AttemptExpired => {
-                PrepareError::Failed("AUCTION_EXPIRED")
+        let mut configured = configured.map_err(|error| {
+            let (outcome, solver_nanos) = start_failure(&error);
+            self.metrics
+                .record_auction(outcome, started.elapsed(), solver_nanos);
+            match error {
+                StartError::Invalid | StartError::InvalidAfterSolve(_) => {
+                    PrepareError::Invalid("invalid logical auction inputs")
+                }
+                StartError::Expired | StartError::AttemptExpired(_) => {
+                    PrepareError::Failed("AUCTION_EXPIRED")
+                }
+                StartError::Solver(..) => PrepareError::Failed("SOLVER_FAILED"),
             }
-            StartError::Solver(_) => PrepareError::Failed("SOLVER_FAILED"),
         })?;
 
         let lifecycle = &mut self.lifecycle;
@@ -478,8 +529,14 @@ impl Owner {
         if self.lifecycle.is_closing() {
             return Err(PrepareError::Failed("PREPARATION_STOPPED"));
         }
+        let completed = progress == Progress::Completed && current();
+        self.metrics.record_auction(
+            auction_outcome(progress, completed),
+            started.elapsed(),
+            configured.solver_nanos(),
+        );
         match progress {
-            Progress::Completed if current() => {}
+            Progress::Completed if completed => {}
             Progress::Completed | Progress::PeerChanged => {
                 return Err(PrepareError::Failed("PEER_CHANGED"));
             }
@@ -495,7 +552,13 @@ impl Owner {
         let local_fallback = coordinator.auction().local_fallback();
         self.install_stage(coordinator, forecasts, local_fallback, Some(snapshot))
             .await
-            .map_err(|_| PrepareError::Failed("STAGING_FAILED"))?;
+            .map_err(|_| {
+                if !self.lifecycle.is_closing() {
+                    self.metrics
+                        .record_preparation(Completion::Failed, started.elapsed());
+                }
+                PrepareError::Failed("STAGING_FAILED")
+            })?;
         Ok((desired, peers))
     }
 }

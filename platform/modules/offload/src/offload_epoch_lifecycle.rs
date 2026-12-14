@@ -7,6 +7,9 @@ use tokio::sync::watch;
 #[path = "offload_readiness_exchange.rs"]
 mod exchange;
 
+#[path = "offload_metrics.rs"]
+pub mod metrics;
+
 #[path = "offload_epoch_service.rs"]
 mod service;
 use crate::offload_route_view as route_view;

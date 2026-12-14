@@ -1,9 +1,8 @@
 use crate::config::MetricsProfile;
 use crate::core_api::WorkloadMetricsSource;
+use crate::prometheus::{emit_timer_family, labeled_header, labeled_sample, render_timer_series};
 use crate::state::AppState;
-use crate::timer::{
-    BUCKET_LABELS, FINITE_BUCKETS, FunctionTimerSnapshot, TimerOutcome, TimerPath, TimerSnapshot,
-};
+use crate::timer::{FunctionTimerSnapshot, TimerOutcome, TimerPath};
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -16,20 +15,34 @@ use std::collections::BTreeMap;
 #[cfg(queue_runtime)]
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::future::{Future, ready};
 
 pub fn management_router(state: AppState) -> Router {
+    management_router_with_metrics(state, || ready(String::new()))
+}
+
+pub(crate) fn management_router_with_metrics<F, Fut>(state: AppState, metrics: F) -> Router
+where
+    F: Fn() -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = String> + Send + 'static,
+{
     Router::new()
         .route("/actuator/health", get(readiness))
         .route("/actuator/health/liveness", get(liveness))
         .route("/actuator/health/readiness", get(readiness))
-        .route("/actuator/prometheus", get(prometheus))
+        .route(
+            "/actuator/prometheus",
+            get(move |state| {
+                let metrics = metrics();
+                async move { prometheus(state, metrics.await) }
+            }),
+        )
         .with_state(state)
 }
 
-async fn prometheus(State(state): State<AppState>) -> impl IntoResponse {
+fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoResponse {
     let snapshot = state.invocation_snapshot();
     let pool = state.invocation().pool().gauge_snapshot();
-    let mut output = String::new();
     gauge(
         &mut output,
         "execution_store_size",
@@ -456,16 +469,6 @@ fn timer_metrics(state: &AppState, output: &mut String) {
     }
 }
 
-fn emit_timer_family(output: &mut String, name: &str, help: &str, histogram: bool) {
-    writeln!(
-        output,
-        "# HELP {name} {help}\n# TYPE {name} {}",
-        if histogram { "histogram" } else { "summary" }
-    )
-    .expect("writing to a String cannot fail");
-    writeln!(output, "# TYPE {name}_max gauge").expect("writing to a String cannot fail");
-}
-
 fn function_timer_series(
     output: &mut String,
     function: &str,
@@ -527,48 +530,6 @@ fn function_timer_series(
             );
         }
     }
-}
-
-fn render_timer_series(
-    output: &mut String,
-    name: &str,
-    labels: &[(&str, &str)],
-    snapshot: &TimerSnapshot,
-    histogram: bool,
-) {
-    if histogram {
-        if let Some(buckets) = &snapshot.buckets {
-            let mut cumulative = 0u64;
-            for index in 0..FINITE_BUCKETS {
-                cumulative = cumulative.saturating_add(buckets[index]);
-                bucket_sample(output, name, labels, BUCKET_LABELS[index], cumulative);
-            }
-        }
-        bucket_sample(output, name, labels, "+Inf", snapshot.count);
-    }
-    labeled_sample(output, &format!("{name}_count"), labels, snapshot.count);
-    labeled_sample(
-        output,
-        &format!("{name}_sum"),
-        labels,
-        snapshot.sum_seconds(),
-    );
-    labeled_sample(
-        output,
-        &format!("{name}_max"),
-        labels,
-        snapshot.max_seconds(),
-    );
-}
-
-/// Writes one bucket sample without allocating a temporary label vector.
-fn bucket_sample(output: &mut String, name: &str, labels: &[(&str, &str)], le: &str, value: u64) {
-    write!(output, "{name}_bucket{{").expect("writing to a String cannot fail");
-    for (key, label) in labels {
-        write!(output, "{key}=\"{}\",", escape_label(label))
-            .expect("writing to a String cannot fail");
-    }
-    writeln!(output, "le=\"{le}\"}} {value}").expect("writing to a String cannot fail");
 }
 
 type QueueCounterSelector = fn(crate::core_api::QueueCounters) -> [u64; 2];
@@ -992,45 +953,6 @@ fn fn_refused(counters: crate::core_api::QueueCounters) -> [u64; 2] {
 
 fn fn_replayed(counters: crate::core_api::QueueCounters) -> [u64; 2] {
     counters.replayed
-}
-
-fn labeled_header(output: &mut String, name: &str, help: &str, kind: &str) {
-    writeln!(output, "# HELP {name} {help}\n# TYPE {name} {kind}")
-        .expect("writing to a String cannot fail");
-}
-
-fn labeled_sample(
-    output: &mut String,
-    name: &str,
-    labels: &[(&str, &str)],
-    value: impl std::fmt::Display,
-) {
-    if labels.is_empty() {
-        writeln!(output, "{name} {value}").expect("writing to a String cannot fail");
-        return;
-    }
-    write!(output, "{name}{{").expect("writing to a String cannot fail");
-    for (index, (key, label)) in labels.iter().enumerate() {
-        if index > 0 {
-            output.push(',');
-        }
-        write!(output, "{key}=\"{}\"", escape_label(label))
-            .expect("writing to a String cannot fail");
-    }
-    writeln!(output, "}} {value}").expect("writing to a String cannot fail");
-}
-
-fn escape_label(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            other => escaped.push(other),
-        }
-    }
-    escaped
 }
 
 fn gauge(output: &mut String, name: &str, help: &str, value: usize) {

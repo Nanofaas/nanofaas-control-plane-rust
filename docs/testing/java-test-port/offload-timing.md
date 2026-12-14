@@ -48,6 +48,35 @@ cargo test --locked --offline --no-default-features \
   -p nanofaas-control-plane --lib offload_
 ```
 
+## Metriche Prometheus della preparazione
+
+Il test Java `oneShotAndPeerMetersKeepTheirPrometheusNamesInEveryProfile`
+verifica l’export Micrometer nei profili BASIC, ADVANCED e SOAK. Il
+contatore `nanofaas_oneshot_epochs_total` usa il tag `status` con l’esito
+della preparazione. I timer `nanofaas_oneshot_operational_seconds`,
+`nanofaas_oneshot_solver_seconds` e `nanofaas_oneshot_auction_seconds`
+espongono `_count`, `_sum` e `_max` in tutti e tre i profili, senza bucket.
+L’ultimo usa il `status` della negoziazione. Il solver somma le durate
+riportate da ogni esecuzione della soluzione, incluse quelle fallite.
+
+`offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch`
+verifica metrica e profilo dopo preparazioni manuali e automatiche.
+`offload_v1_auction_deadline_censors_the_failed_preparation` e
+`offload_v1_degraded_samples_do_not_qualify_but_prepared_samples_do`
+verificano che `FAILED` e `DEGRADED` non alimentino il timer operativo.
+`offload_v2_manual_history_hands_off_to_one_monotonic_activation` distingue
+la negoziazione V2 dalla successiva attivazione. Solo una preparazione
+`PREPARED` alimenta il timer operativo.
+
+Rust verifica la finestra, il fence dell’epoch e la disponibilità degli
+input prima di costruire l’asta. Una preparazione respinta a questo
+confine non produce timer dell’asta o del solver. Java può produrre un
+`EpochOutcome` sintetico `FAILED` o `DEADLINE` in alcune di queste
+condizioni, per esempio quando la richiesta V1 ripete un epoch già
+negoziato. Le serie Rust contano gli esiti dell’asta effettivamente
+costruita e della preparazione conseguente. La cancellazione durante lo
+stop conserva la semantica distinta degli eventi.
+
 ## PUT durante una preparazione manuale V1
 
 Il riproduttore semina 20 campioni completi con lo stesso profilo,

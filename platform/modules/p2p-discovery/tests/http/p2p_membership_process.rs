@@ -118,6 +118,60 @@ impl Drop for TestDirectory {
 }
 
 #[tokio::test]
+async fn peer_metrics_are_scraped_in_every_profile_and_follow_membership() {
+    for profile in ["basic", "advanced", "soak"] {
+        let (api, management) = free_addr_pair();
+        let membership = free_addr();
+        let mut args = membership_args(api, management, membership, "metrics-observer");
+        args.extend([
+            "--nanofaas.p2p.admin.enabled=true".into(),
+            "--nanofaas.p2p.ping-interval=1m".into(),
+            format!("--metrics-profile={profile}"),
+        ]);
+        let mut observer = ServerProcess::spawn(&args, &[]);
+        wait_until_ready(management).await;
+        let scrape = || request(management, "GET", "/actuator/prometheus", &[], &[]);
+        let empty = scrape().await;
+        assert_eq!(empty.status, 200);
+        let assert_empty = |text: &str| {
+            assert!(text.contains("# TYPE p2p_peers gauge\n"), "{profile}");
+            assert!(text.contains("p2p_peers 0\n"));
+            assert!(text.contains("p2p_peers_active 0\n"));
+            assert!(!text.contains("p2p_peer_rtt_ms"));
+        };
+        assert_empty(empty.text());
+
+        for id in ["metrics-first", "metrics-replacement"] {
+            let (peer_api, peer_management) = free_addr_pair();
+            let mut args = membership_args(peer_api, peer_management, free_addr(), id);
+            args.push(format!("--nanofaas.p2p.seeds={membership}"));
+            let mut peer = ServerProcess::spawn(&args, &[]);
+            wait_until_ready(peer_management).await;
+            wait_for_active_peer(api, id).await;
+            let joined = scrape().await;
+            let text = joined.text();
+            assert!(text.contains("p2p_peers 1\n"));
+            assert!(text.contains("p2p_peers_active 1\n"));
+            assert!(text.contains("# TYPE p2p_peer_rtt_ms gauge\n"));
+            assert!(text.contains(&format!("p2p_peer_rtt_ms{{peer=\"{id}\"}} NaN\n")));
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("p2p_peer_rtt_ms{"))
+                    .count(),
+                1
+            );
+
+            peer.sigterm();
+            assert!(peer.wait(Duration::from_secs(5)).await.status.success());
+            wait_for_absent_peer(api, id).await;
+            assert_empty(scrape().await.text());
+        }
+        observer.sigterm();
+        assert!(observer.wait(Duration::from_secs(5)).await.status.success());
+    }
+}
+
+#[tokio::test]
 async fn zero_configured_neighbors_keeps_the_seed_inactive_in_the_live_roster() {
     let (seed_api, seed_management) = free_addr_pair();
     let seed_addr = free_addr();
@@ -216,7 +270,7 @@ async fn measured_peer_stays_inactive_until_the_latency_threshold_is_removed() {
 }
 
 #[tokio::test]
-async fn departing_measured_peer_leaves_the_roster_with_no_per_peer_prometheus_series() {
+async fn departing_measured_peer_removes_its_prometheus_series() {
     const PEER: &str = "departure-fixture";
     const ROSTER: &str = "/v1/admin/p2p/peers";
     const METRICS: &str = "/actuator/prometheus";
@@ -246,20 +300,17 @@ async fn departing_measured_peer_leaves_the_roster_with_no_per_peer_prometheus_s
         request(api, "GET", &information, &[], &[]).await.status,
         200
     );
-    let assert_metric_scope = |response: common::HttpResponse| {
-        assert_eq!(response.status, 200);
-        let text = response.text();
-        assert!(text.lines().any(|line| line == "execution_store_size 0"));
-        assert!(
-            !text.contains("p2p_peer_rtt_ms"),
-            "RTT belongs to the admin roster"
-        );
-        assert!(
-            !text.contains(PEER),
-            "peer identity must not be a metric label"
-        );
-    };
-    assert_metric_scope(request(management, "GET", METRICS, &[], &[]).await);
+    let scraped = request(management, "GET", METRICS, &[], &[]).await;
+    assert_eq!(scraped.status, 200);
+    let label = format!("p2p_peer_rtt_ms{{peer=\"{PEER}\"}} ");
+    let rtt = scraped
+        .text()
+        .lines()
+        .find_map(|line| line.strip_prefix(&label))
+        .expect("an admitted peer has an RTT series")
+        .parse::<f64>()
+        .unwrap();
+    assert!((0.0..500.0).contains(&rtt));
 
     peer.sigterm();
     assert!(peer.wait(Duration::from_secs(5)).await.status.success());
@@ -268,7 +319,9 @@ async fn departing_measured_peer_leaves_the_roster_with_no_per_peer_prometheus_s
         request(api, "GET", &information, &[], &[]).await.status,
         404
     );
-    assert_metric_scope(request(management, "GET", METRICS, &[], &[]).await);
+    let scraped = request(management, "GET", METRICS, &[], &[]).await;
+    assert_eq!(scraped.status, 200);
+    assert!(!scraped.text().contains(&label));
 
     observer.sigterm();
     assert!(observer.wait(Duration::from_secs(5)).await.status.success());

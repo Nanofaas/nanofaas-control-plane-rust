@@ -1,5 +1,6 @@
 use crate::api::router;
 use crate::config::Config;
+#[cfg(not(feature = "p2p-membership-preview"))]
 use crate::management::management_router;
 use crate::state::AppState;
 use axum::Router;
@@ -101,9 +102,36 @@ pub async fn serve_with_shutdown(
     let application =
         application.method_not_allowed_fallback(crate::api::router_method_not_allowed);
     let api = run_server(api_listener, application, api_permits, shutdown_rx.clone());
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    let management_app = management_router(state.clone());
+    #[cfg(feature = "p2p-membership-preview")]
+    let management_app = {
+        let peer_metrics = p2p.as_ref().map(|runtime| runtime.metrics_reader());
+        #[cfg(offload_one_shot)]
+        let one_shot_metrics = offload.as_ref().map(|runtime| runtime.metrics_reader());
+        crate::management::management_router_with_metrics(state.clone(), move || {
+            let peers = peer_metrics.clone();
+            #[cfg(offload_one_shot)]
+            let one_shot = one_shot_metrics.clone();
+            async move {
+                let mut output = String::new();
+                if let Some(peers) = peers {
+                    crate::p2p_membership_runtime::render_peer_metrics(&mut output, &peers).await;
+                }
+                #[cfg(offload_one_shot)]
+                if let Some(one_shot) = one_shot {
+                    crate::offload_runtime::render_one_shot_metrics(
+                        &mut output,
+                        one_shot.snapshot(),
+                    );
+                }
+                output
+            }
+        })
+    };
     let management = run_server(
         management_listener,
-        management_router(state.clone()),
+        management_app,
         management_permits,
         shutdown_rx,
     );

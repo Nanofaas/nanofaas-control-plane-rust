@@ -330,6 +330,7 @@ pub(super) mod tests {
             node_id: "edge".into(),
             clock: Arc::new(clock),
             events: Arc::new(EventLog::new(4)),
+            metrics: Default::default(),
             last_prepared_epoch: None,
             legacy_replay: None,
             legacy_schedule: LegacySchedule::default(),
@@ -364,6 +365,7 @@ pub(super) mod tests {
             state: owner.state.clone(),
             clock: Arc::clone(&owner.clock),
             events: Arc::clone(&owner.events),
+            metrics: owner.metrics.clone(),
             initiation_inbox: None,
             owner: Some(tokio::spawn(owner.run(send, || true))),
         }

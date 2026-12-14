@@ -137,6 +137,7 @@ pub struct AuctionState {
     status: RoundStatus,
     round_changed: bool,
     local_fallback: bool,
+    solver_nanos: u64,
 }
 
 impl AuctionState {
@@ -158,7 +159,10 @@ impl AuctionState {
             row.fixed_local = initial.local()[index];
             row.fixed_offload = initial.offload()[index];
         }
-        Self::open_with_counts(epoch, peers, problem, identities, initial.replicas(), false)
+        let mut auction =
+            Self::open_with_counts(epoch, peers, problem, identities, initial.replicas(), false)?;
+        auction.record_solve(initial);
+        Ok(auction)
     }
 
     pub fn open_local_fallback(
@@ -232,7 +236,18 @@ impl AuctionState {
             status: RoundStatus::Negotiating,
             round_changed: false,
             local_fallback,
+            solver_nanos: 0,
         })
+    }
+
+    pub(crate) fn solver_nanos(&self) -> u64 {
+        self.solver_nanos
+    }
+
+    fn record_solve(&mut self, solution: &LocalSolution) {
+        self.solver_nanos = self
+            .solver_nanos
+            .saturating_add(solution.duration_nanos().max(0) as u64);
     }
 
     pub fn local_fallback(&self) -> bool {
@@ -591,6 +606,7 @@ impl AuctionState {
             self.memory_round().map_err(AuctionError::Memory)?
         } else {
             let solution = solver.solve(&self.restricted(&committed), limits);
+            self.record_solve(&solution);
             if solution.status() != SolveStatus::Optimal {
                 self.status = RoundStatus::Solver(solution.status());
                 return Ok(Vec::new());
@@ -648,6 +664,7 @@ impl AuctionState {
             return true;
         }
         let solution = solver.solve(&self.restricted(&self.commitments(&[])), limits);
+        self.record_solve(&solution);
         if solution.status() != SolveStatus::Optimal {
             self.status = RoundStatus::Solver(solution.status());
             return false;

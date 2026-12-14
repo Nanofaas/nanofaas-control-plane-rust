@@ -3044,6 +3044,12 @@ async fn offload_v2_manual_history_hands_off_to_one_monotonic_activation() {
     assert_eq!(negotiated["entries"].as_array().unwrap().len(), 1);
     assert_eq!(negotiated["entries"][0]["event"]["status"], "NEGOTIATED");
 
+    let metrics = service.metrics_reader().snapshot();
+    assert!(metrics.epochs.contains(&("NEGOTIATED", 21)));
+    assert!(metrics.epochs.contains(&("PREPARED", 20)));
+    assert_eq!(metrics.solver.unwrap().count, 21);
+    assert_eq!(metrics.operational.unwrap().count, 20);
+
     advance(Duration::from_secs(1)).await;
     resume();
     timeout(Duration::from_secs(1), async {
@@ -3063,6 +3069,9 @@ async fn offload_v2_manual_history_hands_off_to_one_monotonic_activation() {
     assert_eq!(activated["entries"].as_array().unwrap().len(), 2);
     assert_eq!(activated["entries"][1]["event"]["status"], "PREPARED");
     assert_eq!(state.offload_input_freeze_count(), freezes + 1);
+    let metrics = service.metrics_reader().snapshot();
+    assert!(metrics.epochs.contains(&("PREPARED", 21)));
+    assert_eq!(metrics.operational.unwrap().count, 21);
     service.shutdown().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
@@ -3702,11 +3711,12 @@ async fn offload_v1_failed_automatic_claim_keeps_the_grid_across_disable_and_res
 #[cfg(all(feature = "forecasting", offload_one_shot))]
 #[tokio::test]
 async fn offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch() {
-    use crate::config::ForecastProvider;
+    use crate::config::{Config, ForecastProvider};
     use crate::offload_epoch_lifecycle::{
         PeerContact, ScheduleTransport, legacy_timing_test_service,
     };
     use crate::offload_settings::OneShotSettings;
+    use crate::state::AppState;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -4024,6 +4034,61 @@ async fn offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch() {
             .len(),
         1
     );
+    for profile in [
+        crate::config::MetricsProfile::Basic,
+        crate::config::MetricsProfile::Advanced,
+        crate::config::MetricsProfile::Soak,
+    ] {
+        let management_state = AppState::new(Config {
+            experimental_in_memory: true,
+            metrics_profile: profile,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let metrics = service.metrics_reader();
+        let scrape =
+            crate::management::management_router_with_metrics(management_state, move || {
+                let mut output = String::new();
+                crate::offload_runtime::render_one_shot_metrics(&mut output, metrics.snapshot());
+                std::future::ready(output)
+            })
+            .oneshot(
+                Request::get("/actuator/prometheus")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = to_bytes(scrape.into_body(), 128 * 1024).await.unwrap();
+        let scrape = std::str::from_utf8(&body).unwrap();
+        for (sample, value) in [
+            ("nanofaas_oneshot_epochs_total{status=\"PREPARED\"}", "3"),
+            ("nanofaas_oneshot_operational_seconds_count", "3"),
+            ("nanofaas_oneshot_solver_seconds_count", "3"),
+            (
+                "nanofaas_oneshot_auction_seconds_count{status=\"FIXED_ROUNDS_COMPLETED\"}",
+                "3",
+            ),
+        ] {
+            assert!(
+                scrape
+                    .lines()
+                    .any(|line| line == format!("{sample} {value}")),
+                "missing {sample} in {profile:?}"
+            );
+        }
+        for prefix in [
+            "nanofaas_oneshot_solver_seconds",
+            "nanofaas_oneshot_operational_seconds",
+            "nanofaas_oneshot_auction_seconds",
+        ] {
+            assert!(scrape.contains(&format!("# TYPE {prefix} summary\n")));
+            assert!(scrape.contains(&format!("{prefix}_sum")));
+            assert!(scrape.contains(&format!("# TYPE {prefix}_max gauge\n")));
+            assert!(!scrape.contains(&format!("{prefix}_bucket")));
+        }
+    }
     service.shutdown().await.unwrap();
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
@@ -4282,6 +4347,31 @@ async fn exercise_v1_timing_sample(
         entries[0]["event"]["censored"],
         sample != V1TimingSample::Ready
     );
+    let metrics = service.metrics_reader().snapshot();
+    assert!(metrics.epochs.contains(&(status, 1)));
+    assert_eq!(metrics.solver.unwrap().count, 1);
+    let auction_status = if sample == V1TimingSample::Expired {
+        "DEADLINE"
+    } else {
+        "FIXED_ROUNDS_COMPLETED"
+    };
+    let auction = metrics
+        .auctions
+        .into_iter()
+        .find_map(|(status, timer)| {
+            if status == auction_status {
+                timer
+            } else {
+                None
+            }
+        })
+        .expect("the negotiation records its result");
+    assert_eq!(auction.count, 1);
+    assert_eq!(
+        metrics.operational.map(|timer| timer.count),
+        (sample == V1TimingSample::Ready).then_some(1)
+    );
+
     let revision = state.offload_inputs().snapshot().unwrap().revision;
     let schedule_status = schedule.status();
     if samples == 20 && sample == V1TimingSample::Expired {
@@ -6279,8 +6369,24 @@ async fn exercise_one_shot_http(
         *scope.write().unwrap() = Arc::new(advertised_neighbor.clone());
     }
     let before = fake.requests().len();
+    let failed_epochs = || {
+        service
+            .metrics_reader()
+            .snapshot()
+            .epochs
+            .into_iter()
+            .find_map(|(status, count)| (status == "FAILED").then_some(count))
+            .unwrap()
+    };
+    let failed_before_activation = failed_epochs();
     let refused = data(post(1, "activate", Value::Null).await.unwrap()).await;
     assert_eq!(refused["status"], "FAILED");
+    assert_eq!(failed_epochs(), failed_before_activation + 1);
+    assert_eq!(
+        data(post(1, "activate", Value::Null).await.unwrap()).await,
+        refused
+    );
+    assert_eq!(failed_epochs(), failed_before_activation + 1);
     assert_eq!(fake.requests().len(), before);
     if local_fallback {
         assert_eq!(
@@ -6661,7 +6767,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     let limited = state.configure_one_shot_inputs(1, tiny, true).unwrap();
     assert!(matches!(
         begin(&limited, 0, Instant::now()),
-        Err(StartError::Solver(SolveStatus::SizeLimit))
+        Err(StartError::Solver(SolveStatus::SizeLimit, _))
     ));
     let member = |id: &str| Member {
         id: id.into(),
