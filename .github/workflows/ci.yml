@@ -19,6 +19,28 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
+  plan:
+    name: Select composition checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      recipes: ${{ steps.matrix.outputs.recipes }}
+      providers: ${{ steps.matrix.outputs.providers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR merge commit and its base parent are sufficient.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test matrix selection
+        run: python3 -m unittest discover -s scripts -p 'test_ci_matrix.py'
+      - name: Select checks from the merge diff
+        id: matrix
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_matrix.py | tee -a "$GITHUB_OUTPUT"
+
   core:
     name: Core workspace
     runs-on: ubuntu-24.04
@@ -65,35 +87,15 @@ jobs:
           sh scripts/check_architecture.sh
 
   selected-modules:
+    needs: plan
+    if: needs.plan.outputs.recipes != '[]'
     name: Verify recipe / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: core
-            modules: ""
-          - name: async
-            modules: async-queue
-          - name: sync
-            modules: sync-queue
-          - name: config
-            modules: runtime-config
-          - name: combined
-            modules: async-queue,sync-queue,autoscaler,concurrency-control,forecasting,forecasting-wasm,runtime-config,build-metadata
-          - name: offload
-            modules: offload
-          - name: peers
-            modules: p2p-discovery,offload
-          - name: docker
-            modules: container-deployment-provider
-          - name: kubernetes
-            modules: k8s-deployment-provider
-          - name: containerd
-            modules: containerd-deployment-provider
-          - name: external
-            modules: external
+        include: ${{ fromJSON(needs.plan.outputs.recipes) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,12 +118,16 @@ jobs:
           fi
 
   cli-api:
+    needs: plan
+    if: needs.plan.outputs.recipes != '[]'
     name: Rust CLI API parity
     uses: ./.github/workflows/cli-api.yml
     with:
       java-sha: 276632dc3203cc7f242ff2b6c05d08e6c45b220e
 
   providers:
+    needs: plan
+    if: needs.plan.outputs.providers != '[]'
     name: ${{ matrix.provider }} composition
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -129,18 +135,7 @@ jobs:
       fail-fast: false
       # Provider configurations are mutually exclusive in the public artifact.
       matrix:
-        include:
-          - provider: Docker
-            recipe: docker-one-shot
-            features: build-metadata,runtime-config,async-queue,sync-queue,concurrency-control,autoscaler,p2p-discovery,container-deployment-provider,forecasting,forecasting-wasm,offload
-          - provider: Kubernetes
-            recipe: kubernetes-autoscaler
-            features: k8s-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
-            test_filter: kubernetes
-          - provider: containerd
-            recipe: containerd
-            features: containerd-deployment-provider,async-queue,sync-queue,concurrency-control,forecasting
-            test_filter: containerd
+        include: ${{ fromJSON(needs.plan.outputs.providers) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
