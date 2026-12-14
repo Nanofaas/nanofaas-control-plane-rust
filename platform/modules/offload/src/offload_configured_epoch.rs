@@ -348,7 +348,8 @@ impl ConfiguredEpoch {
             && self.coordinator.acknowledge(peer, position, bytes)
     }
 
-    pub(crate) fn solver_nanos(&self) -> u64 {
+    /// Cumulative solver time across this epoch's auction rounds, in nanoseconds.
+    pub fn solver_nanos(&self) -> u64 {
         self.coordinator.auction().solver_nanos()
     }
 
