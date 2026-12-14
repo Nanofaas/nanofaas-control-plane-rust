@@ -11,6 +11,8 @@ from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 
 SCRIPT = Path(__file__).with_name("verify-cli-api.py")
 SPEC = importlib.util.spec_from_file_location("verify_cli_api", SCRIPT)
@@ -19,6 +21,13 @@ SPEC.loader.exec_module(probe)
 
 
 class CliReferenceTest(unittest.TestCase):
+    def test_regular_ci_uses_the_local_java_reference(self):
+        workflow = SCRIPT.parents[1] / ".github/workflows/ci.yml"
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        pinned = jobs["cli-api"]["with"]["java-sha"]
+        self.assertRegex(pinned, r"^[0-9a-f]{40}$")
+        self.assertEqual(pinned, probe.JAVA_COMMIT)
+
     def test_reference_mismatch_and_explicit_sha(self):
         with self.assertRaisesRegex(RuntimeError, f"expected {'b' * 40}.*found {'a' * 40}"):
             probe.verify_reference("a" * 40, "b" * 40)

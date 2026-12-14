@@ -119,7 +119,7 @@ jobs:
     name: Rust CLI API parity
     uses: ./.github/workflows/cli-api.yml
     with:
-      java-sha: 848c842156e41e2ac1263815e39059600245a526
+      java-sha: 276632dc3203cc7f242ff2b6c05d08e6c45b220e
 
   providers:
     name: ${{ matrix.provider }} composition
