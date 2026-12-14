@@ -55,6 +55,15 @@ offload, oltre ai test mirati dei provider Kubernetes e containerd. I test che
 richiedono un daemon reale o fixture esterne sono eseguiti separatamente
 secondo le [istruzioni di accettazione](docs/testing/port-acceptance.md).
 
+Per una PR limitata a moduli noti, la [selezione CI](scripts/ci_matrix.py)
+esegue le ricette e i provider che includono almeno un modulo modificato,
+oltre a core, architettura e parità CLI. Una PR limitata al README principale
+e ai file Markdown in `docs/` conserva core e architettura. Su `main`, su
+richiesta, per modifiche condivise, descrittori `module.properties` o in
+assenza di un confronto Git affidabile, la matrice resta completa.
+Per vedere la selezione locale usa `PR_BASE=$(git merge-base origin/main HEAD) python3 scripts/ci_matrix.py`.
+Il confronto considera i commit fino a `HEAD`, incluse cancellazioni e rinomine.
+
 Per ripetere i controlli di base in locale con la toolchain del repository:
 
 ```sh
