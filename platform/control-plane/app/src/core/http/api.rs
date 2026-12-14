@@ -529,9 +529,10 @@ async fn ingress_and_rate_gate(
     request: Request,
 ) -> Result<Request, Box<Response>> {
     let config = state.config();
-    if declared_content_length(&request)
-        .is_some_and(|declared| declared > config.ingress_body_bytes as u64)
+    if let Some(length) = declared_content_length(&request)
+        && length > config.ingress_body_bytes as u64
     {
+        drain_declared_oversize(request, length, config.ingress_drain_bytes).await;
         return Err(Box::new(StatusCode::PAYLOAD_TOO_LARGE.into_response()));
     }
 
@@ -2667,6 +2668,20 @@ fn declared_content_length(request: &Request) -> Option<u64> {
         .and_then(|value| value.parse::<u64>().ok())
 }
 
+/// Unread bytes can reset HTTP/1.1 connections and hide the 413 from the client.
+/// Don't invite a body with 100 Continue or wait indefinitely on a stalled sender.
+async fn drain_declared_oversize(request: Request, length: u64, drain_limit: usize) {
+    if length > drain_limit as u64 || request.headers().contains_key(axum::http::header::EXPECT) {
+        return;
+    }
+    // The declared length already determines the response, including on an aborted upload.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        drain_limited_body(request, length as usize),
+    )
+    .await;
+}
+
 /// Drains a refused request body without collecting it. The ingress limit is
 /// enforced as frames arrive; the first overflowing frame stops the drain and
 /// yields the outer filter's 413, so an oversized chunked body cannot turn a
@@ -2703,7 +2718,10 @@ async fn read_limited_body(
     limit: usize,
     drain_limit: usize,
 ) -> Result<(HeaderMap, Vec<u8>), BodyReadError> {
-    if declared_content_length(&request).is_some_and(|length| length > limit as u64) {
+    if let Some(length) = declared_content_length(&request)
+        && length > limit as u64
+    {
+        drain_declared_oversize(request, length, drain_limit).await;
         return Err(BodyReadError::TooLarge);
     }
     let (axum::http::request::Parts { headers, .. }, mut body) = request.into_parts();
@@ -3602,11 +3620,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn declared_oversize_drains_only_within_the_byte_budget() {
+        for (length, expected_polls) in [(65, 2), (128, 2), (129, 0)] {
+            let polls = Arc::new(AtomicUsize::new(0));
+            let request = Request::builder()
+                .header(CONTENT_LENGTH, length.to_string())
+                .body(framed_body(
+                    vec![Ok(Bytes::from(vec![b'a'; length]))],
+                    Arc::clone(&polls),
+                ))
+                .unwrap();
+            let error = read_limited_body(request, 64, 128).await.unwrap_err();
+            assert_eq!(error, BodyReadError::TooLarge);
+            assert_eq!(
+                polls.load(Ordering::SeqCst),
+                expected_polls,
+                "length {length}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn read_limited_body_prechecks_declared_length_without_reading() {
         let polls = Arc::new(AtomicUsize::new(0));
         let request = Request::builder()
             .uri("/test")
             .header(CONTENT_LENGTH, "65")
+            .header("expect", "100-continue")
             .body(framed_body(
                 vec![Ok(Bytes::from(vec![b'a'; 65]))],
                 Arc::clone(&polls),

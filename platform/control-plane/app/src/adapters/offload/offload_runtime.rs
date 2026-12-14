@@ -138,3 +138,56 @@ fn contact(endpoint: &crate::p2p_api::Endpoint) -> PeerContact {
         invocation_uri: Some(endpoint.invocation_url()),
     }
 }
+
+pub(crate) fn render_one_shot_metrics(
+    output: &mut String,
+    snapshot: crate::offload_epoch_lifecycle::metrics::OneShotMetricsSnapshot,
+) {
+    use crate::prometheus::{
+        emit_timer_family, labeled_header, labeled_sample, render_timer_series,
+    };
+
+    const EPOCHS: &str = "nanofaas_oneshot_epochs_total";
+    const AUCTION: &str = "nanofaas_oneshot_auction_seconds";
+    if snapshot.epochs.iter().any(|(_, count)| *count != 0) {
+        labeled_header(
+            output,
+            EPOCHS,
+            "Completed one-shot preparation phases.",
+            "counter",
+        );
+        for (status, count) in snapshot.epochs.into_iter().filter(|(_, count)| *count != 0) {
+            labeled_sample(output, EPOCHS, &[("status", status)], count);
+        }
+    }
+    if snapshot.auctions.iter().any(|(_, timer)| timer.is_some()) {
+        emit_timer_family(
+            output,
+            AUCTION,
+            "One-shot auction duration in seconds.",
+            false,
+        );
+        for (status, timer) in snapshot.auctions {
+            if let Some(timer) = timer {
+                render_timer_series(output, AUCTION, &[("status", status)], &timer, false);
+            }
+        }
+    }
+    for (name, help, timer) in [
+        (
+            "nanofaas_oneshot_operational_seconds",
+            "Completed one-shot preparation duration in seconds.",
+            snapshot.operational,
+        ),
+        (
+            "nanofaas_oneshot_solver_seconds",
+            "One-shot solver duration in seconds.",
+            snapshot.solver,
+        ),
+    ] {
+        if let Some(timer) = timer {
+            emit_timer_family(output, name, help, false);
+            render_timer_series(output, name, &[], &timer, false);
+        }
+    }
+}

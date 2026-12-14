@@ -2,29 +2,30 @@
 
 Confronto fra NanoFaaS Java `723b29faa5a41e9880553944f253352cd9172441`
 e il port Rust basato su `17012547b6a7dd24c39c1cd55617906ec4555a7f`.
-Le prove esercitano resolver e selezione delle policy. Non richiedono
-un cluster Kubernetes.
+Le prove esercitano resolver e selezione delle policy su fixture locali.
 
-| Configurazione in ingresso | Java | Rust |
+| Configurazione in ingresso | Java | Rust al commit di riferimento |
 | --- | --- | --- |
 | `scalingConfig` assente in DEPLOYMENT | INTERNAL, min 1, max 10, metrica `queue_depth` con target 5, controllo FIXED | Conserva il blocco assente. La funzione non entra fra i candidati dell'autoscaler |
 | `scalingConfig: {"maxReplicas":5}` | INTERNAL, min 1, max 5, `queue_depth`, FIXED | Conserva i campi omessi. La funzione non entra fra i candidati finché manca `strategy: INTERNAL` |
 | `STATIC_PER_POD` senza target, concorrenza 12, 4 repliche pronte | Target 2, concorrenza effettiva 8 | Target lasciato assente, calcolo effettivo 4 |
 | `STATIC_PER_POD` con target 50, min 10, max 3, concorrenza 12 e 2 repliche pronte | Normalizza target, minimo e massimo a 3, concorrenza effettiva 6 | Conserva i valori, concorrenza effettiva 12 |
 
-L'impatto riguarda nuove registrazioni DEPLOYMENT che affidano al server
-la scelta dei default, e le funzioni gestite con controllo statico che
-lasciano implicito il target o inviano limiti incoerenti. Il valore
-salvato nel catalogo e quello restituito dall'API sono anch'essi diversi.
+Le registrazioni e i PATCH Rust ora applicano i default Java prima di
+salvare e pubblicare lo spec. I valori riletti dal catalogo al riavvio
+restano quelli già salvati. Per una funzione registrata con una versione
+precedente, un successivo PATCH applica la normalizzazione alla richiesta
+risolta. L'autoscaler richiede una composizione che includa il suo modulo.
 
 ## Riproduzione Rust
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
-  --lib deployment_static_per_pod_uses_unresolved_targets
+  --features concurrency-control,sync-queue \
+  --lib deployment_static_per_pod_defaults_and_clamps_targets_before_admission
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features k8s-deployment-provider,autoscaler,sync-queue \
-  --lib deployment_autoscaler_requires_explicit_internal_strategy
+  --lib deployment_scaling_defaults_make_omitted_and_partial_configs_autoscale_targets
 ```
 
 Il controllo positivo per l'autoscaler usa `strategy: INTERNAL` esplicito.
@@ -37,7 +38,7 @@ Dalla radice di NanoFaaS Java, con il JDK del progetto:
 
 ```sh
 ./gradlew --offline -PjavaVersion=25 :control-plane:test --tests '*FunctionSpecResolverTest'
-cp="platform/control-plane/build/classes/java/main:platform/libs/common/build/classes/java/main:platform/modules/concurrency-control/build/classes/java/main"
+cp="platform/control-plane/app/build/classes/java/main:shared/java/common/build/classes/java/main:platform/modules/concurrency-control/build/classes/java/main"
 src=$(mktemp /tmp/nanofaas-resolver-XXXXXX.java)
 trap 'rm -f -- "$src"' EXIT
 cat > "$src" <<'JAVA'
@@ -72,9 +73,3 @@ class ScalingResolverProbe {
 JAVA
 java --class-path "$cp" "$src"
 ```
-
-La modifica di compatibilità va decisa prima di cambiare il prodotto.
-Normalizzare i default al confine di registrazione allinea rappresentazione
-e comportamento per le nuove funzioni. Applicare retroattivamente il
-cambiamento a un catalogo Rust esistente può attivare l'autoscaler per
-funzioni che attualmente ne sono escluse.

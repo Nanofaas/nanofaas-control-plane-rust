@@ -1,8 +1,8 @@
 use crate::CliError;
 use crate::input::{MAX_SPEC_BYTES, read_file_capped};
 use nanofaas_protocol::{
-    ConcurrencyControlConfig, ConcurrencyControlMode, ExecutionMode, FunctionEnv, FunctionResponse,
-    OffloadPolicy, ResourceSpec, RuntimeMode, ScalingConfig,
+    ConcurrencyControlConfig, ExecutionMode, FunctionEnv, FunctionResponse, OffloadPolicy,
+    ResourceSpec, RuntimeMode, ScalingConfig, ScalingMetric,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -288,6 +288,12 @@ impl Spec {
         let mode = self.execution_mode.unwrap_or(ExecutionMode::Deployment);
         let actual_scaling = current.scaling_config.as_ref();
         let scaling_differs = self.scaling_config.as_ref().is_some_and(|scaling| {
+            let actual_metrics = actual_scaling.and_then(|s| s.metrics.as_ref());
+            let metrics_differ = differs(actual_metrics, scaling.metrics.as_ref())
+                && !(mode == ExecutionMode::Deployment
+                    && scaling.metrics.as_ref().is_some_and(Vec::is_empty)
+                    && actual_metrics.map(Vec::as_slice)
+                        == Some(&[ScalingMetric::default_queue_depth()]));
             differs(
                 actual_scaling.and_then(|s| s.strategy.as_ref()),
                 scaling.strategy.as_ref(),
@@ -297,10 +303,7 @@ impl Spec {
             ) || differs(
                 actual_scaling.and_then(|s| s.max_replicas.as_ref()),
                 scaling.max_replicas.as_ref(),
-            ) || differs(
-                actual_scaling.and_then(|s| s.metrics.as_ref()),
-                scaling.metrics.as_ref(),
-            )
+            ) || metrics_differ
         });
         current.requested_execution_mode != mode
             || differs(Some(&current.image), self.image.as_ref())
@@ -332,14 +335,11 @@ impl Spec {
             .scaling_config
             .as_ref()
             .and_then(|s| s.concurrency_control.as_ref());
-        let deployment =
-            self.execution_mode.unwrap_or(ExecutionMode::Deployment) == ExecutionMode::Deployment;
         let concurrency_control = requested_control
             .filter(|&requested| {
-                // Rust stores the supplied control block. Java normalizes it on
-                // registration for DEPLOYMENT functions. Both represent this update.
+                // Older catalogs can still return the requested block without its defaults.
                 differs(actual_control, Some(requested))
-                    && (!deployment || actual_control != Some(&java_deployment_control(requested)))
+                    && actual_control != Some(&requested.normalized())
             })
             .cloned();
         FunctionPatch {
@@ -380,67 +380,6 @@ impl From<FunctionResponse> for Spec {
 
 fn differs<T: PartialEq>(actual: Option<&T>, requested: Option<&T>) -> bool {
     requested.is_some() && actual != requested
-}
-
-// Java ConcurrencyControlConfig.normalize, used only when comparing a desired
-// spec against deployment details returned by a Java control plane.
-fn java_deployment_control(requested: &ConcurrencyControlConfig) -> ConcurrencyControlConfig {
-    use ConcurrencyControlMode::{AdaptivePerPod, Budgeted, Fixed, Sojourn, StaticPerPod};
-    let mode = requested.mode.unwrap_or(Fixed);
-    let mut expected = ConcurrencyControlConfig {
-        mode: Some(mode),
-        target_in_flight_per_pod: None,
-        min_target_in_flight_per_pod: None,
-        max_target_in_flight_per_pod: None,
-        upscale_cooldown_ms: None,
-        downscale_cooldown_ms: None,
-        high_load_threshold: None,
-        low_load_threshold: None,
-        target_latency_ms: None,
-        weight: None,
-    };
-    let min = requested.min_target_in_flight_per_pod.unwrap_or(1).max(1);
-    match mode {
-        Fixed => {}
-        Budgeted | Sojourn => {
-            expected.min_target_in_flight_per_pod = Some(min);
-            expected.max_target_in_flight_per_pod = requested
-                .max_target_in_flight_per_pod
-                .map(|max| max.max(min));
-            expected.target_latency_ms = Some(
-                requested
-                    .target_latency_ms
-                    .filter(|&ms| ms > 0)
-                    .unwrap_or(250),
-            );
-            if mode == Budgeted {
-                expected.weight = Some(
-                    requested
-                        .weight
-                        .filter(|&weight| weight > 0.0)
-                        .unwrap_or(1.0),
-                );
-            }
-        }
-        StaticPerPod | AdaptivePerPod => {
-            let max = requested.max_target_in_flight_per_pod.unwrap_or(8).max(1);
-            let min = min.min(max);
-            expected.min_target_in_flight_per_pod = Some(min);
-            expected.max_target_in_flight_per_pod = Some(max);
-            expected.target_in_flight_per_pod = Some(
-                requested
-                    .target_in_flight_per_pod
-                    .unwrap_or(2)
-                    .clamp(min, max),
-            );
-            expected.upscale_cooldown_ms = Some(requested.upscale_cooldown_ms.unwrap_or(30_000));
-            expected.downscale_cooldown_ms =
-                Some(requested.downscale_cooldown_ms.unwrap_or(60_000));
-            expected.high_load_threshold = Some(requested.high_load_threshold.unwrap_or(0.5));
-            expected.low_load_threshold = Some(requested.low_load_threshold.unwrap_or(0.15));
-        }
-    }
-    expected
 }
 
 #[cfg(test)]
@@ -525,6 +464,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_accepts_defaulted_deployment_metrics() {
+        let mut current = current_function();
+        current.requested_execution_mode = ExecutionMode::Deployment;
+        current.effective_execution_mode = ExecutionMode::Deployment;
+        current.scaling_config.as_mut().unwrap().metrics =
+            Some(serde_json::from_value(json!([{"type":"queue_depth","target":"5"}])).unwrap());
+        let mut desired = Spec::from(current.clone());
+        desired.scaling_config.as_mut().unwrap().metrics = Some(Vec::new());
+        assert!(!desired.has_immutable_differences(&current));
+
+        current
+            .scaling_config
+            .as_mut()
+            .unwrap()
+            .metrics
+            .as_mut()
+            .unwrap()[0]
+            .target = Some("9".into());
+        assert!(desired.has_immutable_differences(&current));
+    }
+
+    #[test]
     fn apply_patch_only_contains_explicit_mutable_differences() {
         let mut current = current_function();
         current.scaling_config.as_mut().unwrap().concurrency_control =
@@ -593,6 +554,11 @@ mod tests {
             (
                 ExecutionMode::External,
                 json!({"mode":"BUDGETED"}),
+                "BUDGETED",
+            ),
+            (
+                ExecutionMode::External,
+                json!({"mode":"BUDGETED","minTargetInFlightPerPod":1,"targetLatencyMs":250,"weight":1.0}),
                 "BUDGETED",
             ),
         ];

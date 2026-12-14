@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, future::Future, io, sync::Arc, time::Duration};
 use axum::Router;
 use tokio::sync::mpsc;
 
+use crate::offload_epoch_lifecycle::metrics::OneShotMetrics;
+
 use crate::{
     offload_actuation::EpochHost,
     offload_epoch_lifecycle::{
@@ -116,6 +118,10 @@ impl OffloadStartup {
 impl OffloadRuntime {
     pub fn admin_routes(&self) -> Router {
         self.admin.clone()
+    }
+
+    pub fn metrics_reader(&self) -> OneShotMetrics {
+        self.owner.metrics_reader()
     }
 
     pub async fn close(mut self) -> io::Result<()> {

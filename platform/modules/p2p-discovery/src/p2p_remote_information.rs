@@ -301,6 +301,36 @@ pub struct LatencySchedule {
     pub timeout: Duration,
 }
 
+pub struct PeerMetric {
+    pub id: String,
+    pub rtt_ms: Option<f64>,
+    pub active: bool,
+}
+
+/// Reads the same bounded roster as the peer admin API. Once the worker
+/// stops, its mailbox closes and there are no remaining peer series.
+#[derive(Clone)]
+pub struct PeerMetricsReader(mpsc::Sender<RosterRequest>);
+
+impl PeerMetricsReader {
+    pub async fn snapshot(&self) -> Vec<PeerMetric> {
+        let (reply, result) = oneshot::channel();
+        if self.0.send(RosterRequest::List(reply)).await.is_err() {
+            return Vec::new();
+        }
+        result
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|peer| PeerMetric {
+                id: peer.id,
+                rtt_ms: peer.rtt_ms,
+                active: peer.active,
+            })
+            .collect()
+    }
+}
+
 pub struct RemoteNodeInformation {
     members: watch::Receiver<Members>,
     participation: watch::Receiver<ParticipationState>,
@@ -361,6 +391,10 @@ impl RemoteNodeInformation {
         NeighborSettingsSource {
             requests: self.roster.clone(),
         }
+    }
+
+    pub fn metrics_reader(&self) -> PeerMetricsReader {
+        PeerMetricsReader(self.roster.clone())
     }
 
     pub fn route(&self) -> Router {
@@ -968,6 +1002,26 @@ mod tests {
                     .failed(&outbound.correlation, io::ErrorKind::NotFound.into());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn closing_the_roster_removes_current_peer_metric_series() {
+        let (_fixture, remote) = PollFixture::start(
+            1,
+            LatencySchedule {
+                interval: Duration::from_secs(60),
+                timeout: Duration::from_secs(1),
+            },
+        );
+        let metrics = remote.metrics_reader();
+        let current = metrics.snapshot().await;
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].id, "peer-00");
+        assert!(current[0].active);
+        assert_eq!(current[0].rtt_ms, None);
+
+        remote.close().await.unwrap();
+        assert!(metrics.snapshot().await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

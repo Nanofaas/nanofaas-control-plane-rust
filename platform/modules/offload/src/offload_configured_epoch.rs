@@ -51,8 +51,9 @@ const DAY_NANOS: i128 = 86_400_000_000_000;
 pub enum StartError {
     Invalid,
     Expired,
-    AttemptExpired,
-    Solver(SolveStatus),
+    AttemptExpired(u64),
+    Solver(SolveStatus, u64),
+    InvalidAfterSolve(u64),
 }
 
 struct Budget {
@@ -261,6 +262,7 @@ impl ConfiguredEpoch {
             end: round.ends_at,
             revision: snapshot.revision,
         };
+        let mut solver_nanos = 0;
         let auction = if input.local_fallback {
             AuctionState::open_local_fallback(identity, peers, input.problem, versions)
         } else {
@@ -268,17 +270,18 @@ impl ConfiguredEpoch {
                 .limits(solver.now(), deadline)
                 .ok_or(StartError::Invalid)?;
             let initial = solver.solve(&input.problem, &limits);
+            solver_nanos = initial.duration_nanos().max(0) as u64;
             if solver.now() >= deadline {
-                return Err(StartError::AttemptExpired);
+                return Err(StartError::AttemptExpired(solver_nanos));
             }
             if initial.status() != SolveStatus::Optimal {
-                return Err(StartError::Solver(initial.status()));
+                return Err(StartError::Solver(initial.status(), solver_nanos));
             }
             AuctionState::open(identity, peers, input.problem, versions, &initial)
         }
-        .map_err(|_| StartError::Invalid)?;
+        .map_err(|_| StartError::InvalidAfterSolve(solver_nanos))?;
         if solver.now() >= deadline {
-            return Err(StartError::AttemptExpired);
+            return Err(StartError::AttemptExpired(solver_nanos));
         }
         let coordinator = EpochCoordinator::open_timed(
             auction,
@@ -288,7 +291,7 @@ impl ConfiguredEpoch {
             SellerPrices::new(0.0, 0.0).expect("Java base seller prices"),
             timing,
         )
-        .ok_or(StartError::Invalid)?;
+        .ok_or(StartError::InvalidAfterSolve(solver_nanos))?;
         Ok(Self {
             configuration: Arc::clone(snapshot),
             coordinator,
@@ -343,6 +346,11 @@ impl ConfiguredEpoch {
         self.coordinator
             .before_auction_deadline(elapsed_nanos(self.started))
             && self.coordinator.acknowledge(peer, position, bytes)
+    }
+
+    /// Cumulative solver time across this epoch's auction rounds, in nanoseconds.
+    pub fn solver_nanos(&self) -> u64 {
+        self.coordinator.auction().solver_nanos()
     }
 
     pub fn into_activation(self) -> (EpochCoordinator, BTreeMap<String, f64>, Arc<Snapshot>) {

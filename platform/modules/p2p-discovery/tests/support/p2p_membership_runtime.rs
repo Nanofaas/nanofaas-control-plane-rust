@@ -553,6 +553,13 @@ async fn runtime_roster_accepts_announced_endpoints_and_removes_departed_peers()
     assert_eq!(report[0]["coord"], serde_json::json!([0.0, 0.0, 0.0]));
     assert!(report[0].get("rttMs").is_some());
 
+    let metrics = runtime.metrics_reader();
+    let snapshot = metrics.snapshot().await;
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].id, "fixture");
+    assert!(snapshot[0].active);
+    assert_eq!(snapshot[0].rtt_ms, None);
+
     peer.close().await.unwrap();
     let _ = tokio::time::timeout(
         Duration::from_secs(8),
@@ -567,7 +574,9 @@ async fn runtime_roster_accepts_announced_endpoints_and_removes_departed_peers()
     assert!(runtime.endpoints().is_empty());
     let report = roster_json(roster_request().await.unwrap()).await;
     assert_eq!(report, serde_json::json!([]));
+    assert!(metrics.snapshot().await.is_empty());
     runtime.close().await.unwrap();
+    assert!(metrics.snapshot().await.is_empty());
     #[cfg(offload_one_shot)]
     assert!(reader().is_empty());
 }

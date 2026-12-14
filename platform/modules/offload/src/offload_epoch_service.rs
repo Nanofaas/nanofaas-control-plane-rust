@@ -11,6 +11,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+use super::metrics::{self, Completion, OneShotMetrics};
 use super::route_view::LegacyRouteClock;
 use super::{LogicalEpochs, RoutePublication, RouteView};
 use crate::offload_actuation::EpochHost;
@@ -167,6 +168,7 @@ pub struct LogicalEpochService {
     state: Arc<dyn EpochHost>,
     clock: Arc<ClockHealth>,
     events: Arc<EventLog>,
+    metrics: OneShotMetrics,
     initiation_inbox: Option<ScheduleInbox>,
 }
 
@@ -197,6 +199,7 @@ impl LogicalEpochService {
         });
         let status_state = state.clone();
         let events = Arc::new(EventLog::new(10_000));
+        let metrics = OneShotMetrics::default();
         let (scheduled, initiation_inbox) = scheduled.map(Scheduled::attach).unzip();
         let clock = Arc::new(clock);
         let owner = Owner {
@@ -210,6 +213,7 @@ impl LogicalEpochService {
             node_id: Arc::from(status_state.node_id()),
             clock: Arc::clone(&clock),
             events: Arc::clone(&events),
+            metrics: metrics.clone(),
             last_prepared_epoch: None,
             legacy_replay: None,
             legacy_schedule: LegacySchedule::default(),
@@ -226,6 +230,7 @@ impl LogicalEpochService {
             state: status_state,
             clock,
             events,
+            metrics,
             initiation_inbox,
         }
     }
@@ -240,6 +245,10 @@ impl LogicalEpochService {
             return vec![0];
         };
         reply.await.unwrap_or_else(|_| vec![0])
+    }
+
+    pub fn metrics_reader(&self) -> OneShotMetrics {
+        self.metrics.clone()
     }
 
     pub fn initiation_inbox(&self) -> Option<ScheduleInbox> {
@@ -367,6 +376,7 @@ struct Owner {
     node_id: Arc<str>,
     clock: Arc<ClockHealth>,
     events: Arc<EventLog>,
+    metrics: OneShotMetrics,
     // Diagnostic watermark for negotiations that started, including failed
     // exchanges. The lifecycle keeps the separate fence for staged work.
     last_prepared_epoch: Option<i64>,
@@ -536,11 +546,18 @@ impl Owner {
                     &send_ready,
                     current,
                 )
-                .await
-                .map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
+                .await;
+            let elapsed = started.elapsed();
+            if outcome.is_ok() || !self.lifecycle.is_closing() {
+                let completion = outcome
+                    .as_ref()
+                    .map_or(Completion::Failed, |outcome| outcome.status.into());
+                self.metrics.record_preparation(completion, elapsed);
+            }
+            let outcome = outcome.map_err(|_| PrepareError::Failed("PREPARATION_FAILED"))?;
             if outcome.status == crate::offload_actuation::ActivationStatus::Prepared {
                 self.legacy_schedule
-                    .record(snapshot, profile_hash, members, started.elapsed());
+                    .record(snapshot, profile_hash, members, elapsed);
             }
             self.legacy_replay = Some(fence);
             Ok(outcome)
@@ -631,12 +648,19 @@ impl Owner {
                     .as_ref()
                     .map_or("FAILED", |item| item.status.as_str());
                 if let Some(preparation) = &slot.preparation {
+                    let elapsed = preparation.elapsed + started.elapsed();
+                    if result.is_ok() || !self.lifecycle.is_closing() {
+                        let completion = result
+                            .as_ref()
+                            .map_or(Completion::Failed, |outcome| outcome.status.into());
+                        self.metrics.record_preparation(completion, elapsed);
+                    }
                     self.record_event(
                         epoch,
                         &preparation.peers.incarnation,
                         status,
                         status != "PREPARED",
-                        preparation.elapsed + started.elapsed(),
+                        elapsed,
                     );
                 }
                 self.administration

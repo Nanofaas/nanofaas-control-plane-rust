@@ -35,7 +35,8 @@ use crate::{
     p2p_peer_mode::PeerMode,
     p2p_persistence::persist_members,
     p2p_remote_information::{
-        LatencySchedule, PING_TOPIC, RemoteNodeInformation, RemotePublication, TOPIC,
+        LatencySchedule, PING_TOPIC, PeerMetricsReader, RemoteNodeInformation, RemotePublication,
+        TOPIC,
     },
     p2p_settings::Sharing,
     p2p_state_file::{P2pStateFile, save_snapshot},
@@ -291,6 +292,10 @@ impl MembershipRuntime {
         }))
     }
 
+    pub(crate) fn metrics_reader(&self) -> PeerMetricsReader {
+        self.remote_information.metrics_reader()
+    }
+
     pub(crate) fn admin_routes(&self) -> Option<axum::Router> {
         let admin = self.admin.as_ref()?.handle();
         let get_admin = admin.clone();
@@ -509,3 +514,38 @@ mod three_nodes_tests;
 #[cfg(test)]
 #[path = "../../../../../modules/p2p-discovery/tests/support/p2p_membership_runtime.rs"]
 mod tests;
+
+pub(crate) async fn render_peer_metrics(output: &mut String, reader: &PeerMetricsReader) {
+    use crate::prometheus::{labeled_header, labeled_sample};
+    use std::time::Duration;
+
+    let Ok(peers) = tokio::time::timeout(Duration::from_secs(1), reader.snapshot()).await else {
+        return;
+    };
+
+    labeled_header(output, "p2p_peers", "Known P2P peers.", "gauge");
+    labeled_sample(output, "p2p_peers", &[], peers.len());
+    labeled_header(output, "p2p_peers_active", "Active P2P peers.", "gauge");
+    labeled_sample(
+        output,
+        "p2p_peers_active",
+        &[],
+        peers.iter().filter(|peer| peer.active).count(),
+    );
+    if !peers.is_empty() {
+        labeled_header(
+            output,
+            "p2p_peer_rtt_ms",
+            "Peer round-trip time in milliseconds.",
+            "gauge",
+        );
+        for peer in peers {
+            labeled_sample(
+                output,
+                "p2p_peer_rtt_ms",
+                &[("peer", &peer.id)],
+                peer.rtt_ms.unwrap_or(f64::NAN),
+            );
+        }
+    }
+}
