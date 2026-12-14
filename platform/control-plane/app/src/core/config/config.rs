@@ -359,16 +359,31 @@ impl ContainerdDeploymentConfig {
             ));
         }
         for (name, value) in [
-            ("cni-plugin-timeout", self.cni_plugin_timeout),
-            ("stop-timeout", self.stop_timeout),
-            ("availability-timeout", self.availability_timeout),
-            ("readiness-timeout", self.readiness_timeout),
-            ("readiness-poll-interval", self.readiness_poll_interval),
+            (
+                "nanofaas.containerd.cni-plugin-timeout",
+                self.cni_plugin_timeout,
+            ),
+            ("nanofaas.containerd.stop-timeout", self.stop_timeout),
+            (
+                "nanofaas.containerd.availability-timeout",
+                self.availability_timeout,
+            ),
+            (
+                "nanofaas.containerd.readiness-timeout",
+                self.readiness_timeout,
+            ),
+            (
+                "nanofaas.containerd.readiness-poll-interval",
+                self.readiness_poll_interval,
+            ),
         ] {
             if value.is_zero() {
                 return Err(ConfigError::InvalidContainerd(format!(
-                    "nanofaas.containerd.{name} must be positive"
+                    "{name} must be positive"
                 )));
+            }
+            if value.as_nanos() > i64::MAX as u128 {
+                return Err(ConfigError::DurationOutOfRange(name));
             }
         }
         Ok(())
@@ -1108,6 +1123,24 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        #[cfg(feature = "container-deployment-provider")]
+        for (name, value) in [
+            (
+                "nanofaas.container-local.readiness-timeout",
+                self.container_local.readiness_timeout,
+            ),
+            (
+                "nanofaas.container-local.readiness-poll-interval",
+                self.container_local.readiness_poll_interval,
+            ),
+        ] {
+            if value.is_zero() {
+                return Err(ConfigError::InvalidLimit(name));
+            }
+            if value.as_nanos() > i64::MAX as u128 {
+                return Err(ConfigError::DurationOutOfRange(name));
+            }
+        }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(settings) = &self.containerd {
             if cfg!(any(

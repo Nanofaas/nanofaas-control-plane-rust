@@ -598,6 +598,39 @@ async fn invoke_preserves_the_wire_spelling_of_json_inputs() {
 }
 
 #[tokio::test]
+async fn declared_oversize_drains_split_body_before_closing_with_413() {
+    let server = TestServer::start(Config {
+        ingress_body_bytes: 64,
+        ingress_drain_bytes: 4096,
+        ..experimental()
+    })
+    .await;
+    for action in ["invoke", "enqueue"] {
+        let mut stream = TcpStream::connect(server.api_addr).await.unwrap();
+        let headers = format!(
+            "POST /v1/functions/missing:{action} HTTP/1.1\r\nHost: localhost\r\n\
+             Connection: close\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        // A reply before the body arrives can close a socket with unread data.
+        assert!(
+            timeout(Duration::from_millis(40), stream.readable())
+                .await
+                .is_err()
+        );
+        stream.write_all(&[b'x'; 100]).await.unwrap();
+        let mut response = Vec::new();
+        timeout(WAIT, stream.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 413 "));
+        assert!(response.ends_with(b"\r\n\r\n"));
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn s4_ingress_limit_boundaries_and_connection_reuse() {
     let upstream = FakeUpstream::start(json_upstream()).await;
     let server = TestServer::start(Config {

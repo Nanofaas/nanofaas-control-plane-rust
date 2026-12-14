@@ -2447,6 +2447,43 @@ mod tests {
         ))
     ))]
     #[test]
+    fn containerd_deadline_durations_stay_in_the_nanosecond_range() {
+        let environment = [
+            ("HOME", "/home/operator"),
+            ("XDG_RUNTIME_DIR", "/run/operator"),
+        ];
+        let backend = "--nanofaas.deployment.default-backend=containerd";
+        let properties = [
+            "availability-timeout",
+            "cni-plugin-timeout",
+            "stop-timeout",
+            "readiness-poll-interval",
+            "readiness-timeout",
+        ];
+        for property in properties {
+            let name = format!("nanofaas.containerd.{property}");
+            let boundary = format!("--{name}=PT9223372036.854775807S");
+            let config = parse_ok(&[backend, &boundary], &environment);
+            let timeout = config.containerd.unwrap().readiness_timeout;
+            assert!(tokio::time::Instant::now().checked_add(timeout).is_some());
+            let too_large = format!("--{name}=PT9223372036.854775808S");
+            let error = parse_err(&[backend, &too_large], &environment);
+            assert!(
+                error.contains(&name) && error.contains("nanosecond range"),
+                "{error}"
+            );
+        }
+    }
+
+    #[cfg(all(
+        feature = "containerd-backend",
+        target_os = "linux",
+        not(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        ))
+    ))]
+    #[test]
     fn containerd_binds_canonical_environment_names() {
         use std::path::Path;
 
@@ -3497,6 +3534,34 @@ mod tests {
         assert!(local.strict_memory);
         assert_eq!(local.readiness_timeout, Duration::from_secs(3));
         assert_eq!(local.readiness_poll_interval, Duration::from_millis(250));
+    }
+
+    #[cfg(feature = "container-deployment-provider")]
+    #[test]
+    fn docker_readiness_durations_stay_in_the_nanosecond_range() {
+        let config = parse_ok(
+            &[
+                "--nanofaas.container-local.readiness-timeout=PT9223372036.854775807S",
+                "--nanofaas.container-local.readiness-poll-interval=PT9223372036.854775807S",
+            ],
+            &[],
+        );
+        let max_timeout = Duration::from_nanos(i64::MAX as u64);
+        assert_eq!(config.container_local.readiness_timeout, max_timeout);
+        assert_eq!(config.container_local.readiness_poll_interval, max_timeout);
+        assert!(std::time::Instant::now().checked_add(max_timeout).is_some());
+
+        for property in ["readiness-timeout", "readiness-poll-interval"] {
+            let name = format!("nanofaas.container-local.{property}");
+            for duration in ["PT9223372036.854775808S", "PT9223372036854775807S"] {
+                let setting = format!("--{name}={duration}");
+                let error = parse_err(&[&setting], &[]);
+                assert!(
+                    error.contains(&name) && error.contains("nanosecond range"),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[test]
