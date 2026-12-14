@@ -276,13 +276,6 @@ pub struct ValidationError {
     pub details: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CapabilityUnavailable {
-    pub error: String,
-    pub message: String,
-    pub capability: String,
-}
-
 /// Java `ErrorInfo` is an unconstrained record of nullable `String` fields:
 /// a callback error object may carry `null` code/message, and those nulls must
 /// survive to the waiter and the archived status.

@@ -38,7 +38,23 @@ eseguite.
 
 ## Discordanze e decisioni registrate
 
-### `executionMode` omesso
+### Registrazione senza provider dopo Java #387
+
+Per la registrazione di una funzione il riferimento aggiornato è
+[Java 08b2d889](https://github.com/Nanofaas/nanofaas/pull/387). Dopo la
+validazione, `DEPLOYMENT` esplicito o implicito richiede un provider.
+In sua assenza il server restituisce `503 SERVICE_UNAVAILABLE` prima
+di modificare il catalogo. Il messaggio include il nome della funzione.
+L'URL da solo non abilita `EXTERNAL`. Il rifiuto di `:enqueue` senza
+coda asincrona continua a usare 501.
+
+Le fixture M1 rimangono storiche. In `external_contract`, i casi
+`register-omitted-execution-mode` e `register-explicit-deployment-with-endpoint`
+ora usano la risposta Java di `register-deployment-no-endpoint` per lo stesso
+nome. Le altre richieste usano la risposta Java originale. La matrice con
+e senza URL è verificata da `experimental_refusals_precede_registration`.
+
+### `executionMode` omesso nella baseline M1
 
 Il design M1 dice che un modo omesso risolve a `DEPLOYMENT` e viene rifiutato
 con 501 `execution-mode`. In una build Java core-only, con `endpointUrl`

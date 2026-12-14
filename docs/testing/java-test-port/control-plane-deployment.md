@@ -16,14 +16,14 @@ Java dei conteggi non corrispondono direttamente a componenti Rust.
 | `blankExplicitHint_fallsBackToDefaultBackend` | Considerare assente l'hint vuoto | Specifico Java per il parametro del resolver. Il trattamento dei dati persistiti vuoti appartiene alla suite catalogo |
 | `singleProvider_selectedWhenNoHintOrDefault` | Il provider unico può gestire la registrazione | Equivalente al confine Rust · `router_invokes_discovered_replica_over_http` registra un DEPLOYMENT, pubblica il backend k8s e verifica il dispatch su un pod scoperto tramite EndpointSlice. |
 | `ambiguousProviders_throwExplicitError` | Impedire selezioni ambigue | Specifico Java per selezione a runtime. Rust rifiuta in compilazione le feature con due provider; la matrice delle composizioni copre il vincolo |
-| `noProviders_throwExplicitError` | Nessun provider significa errore esplicito | Scostamento documentato · la fixture M1 `register-deployment-no-endpoint` verifica il rifiuto esplicito, con 501 nella build Rust core e 503 al confine HTTP Java. |
+| `noProviders_throwExplicitError` | Nessun provider significa errore esplicito | Equivalente · `register-deployment-no-endpoint` verifica 503 e il messaggio con il nome funzione. |
 
 | Caso Java · `ManagedDeploymentFallbackTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
 | `providerAvailable_returnsProvisionResult` | Pubblicare modalità, backend e risultato del provisioning | Portato per esito · `router_invokes_discovered_replica_over_http` verifica 201, modalità richiesta ed effettiva DEPLOYMENT, backend k8s, risorse persistite coerenti e dispatch effettivo. Il risultato Rust non include un endpoint o un motivo di degradazione. Java verifica l’URL del Service restituito dal provider. |
-| `noProvider_withEndpoint_degradesToPool` | Con endpoint esplicito, Java degrada DEPLOYMENT a EXTERNAL | Scostamento documentato · `register-explicit-deployment-with-endpoint` confronta 201 Java con 501 Rust nella build core |
-| `noProvider_withoutEndpoint_rejectsRegistration` | Senza endpoint né provider, rifiutare la registrazione | Scostamento documentato · la fixture M1 `register-deployment-no-endpoint` mantiene distinto il 501 Rust dal 503 Java. Java verifica il rifiuto anche al confine del resolver. |
-| `fallback_neverDegradesToLocal` | Il fallback non sceglie LOCAL implicitamente | Equivalente per questo vincolo · `register-explicit-deployment-with-endpoint` verifica il rifiuto Rust senza passare a LOCAL. Il fallback EXTERNAL Java è lo scostamento della riga precedente |
+| `noProvider_withEndpoint_degradesToPool` | Caso storico sostituito da `noProvider_withEndpoint_rejectsRegistration` in [Java #387](https://github.com/Nanofaas/nanofaas/pull/387) | Equivalente al contratto aggiornato · `register-explicit-deployment-with-endpoint` verifica 503 anche con URL esplicito. |
+| `noProvider_withoutEndpoint_rejectsRegistration` | Senza endpoint né provider, rifiutare la registrazione | Equivalente · `register-deployment-no-endpoint` verifica 503 in entrambi i core. |
+| `fallback_neverDegradesToLocal` | Evitare cambi di modalità impliciti | Equivalente · `s7_unsupported_rejections_do_not_admit_dispatch_or_mutate` verifica il rifiuto senza inoltro o registrazione. |
 
 | Caso Java · `DeploymentWakeUpCoordinatorTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |

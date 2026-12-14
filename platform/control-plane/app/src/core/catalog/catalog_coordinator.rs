@@ -139,7 +139,6 @@ pub(crate) enum MutationError {
     ReplicaControlOwned {
         function: String,
     },
-    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     ProviderUnavailable {
         function: String,
     },

@@ -1,5 +1,8 @@
 # M2 Task 5a — LOCAL identity dispatch
 
+The historical DEPLOYMENT refusal below changed to 503 after
+[Java #387](contract-decisions.md#registrazione-senza-provider-dopo-java-387).
+
 Status: **accepted after independent Codex review (2026-12-01).**
 M2 is not complete and no footprint or aggregate-memory claim is made. This
 increment covers only LOCAL identity execution plus its registration, durable

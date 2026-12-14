@@ -2338,9 +2338,9 @@ cargo test --locked --offline --no-default-features \
   modifica, invocazione e rimozione lo rifiutano.
   Nessuna richiesta arriva a Kubernetes e il catalogo
   resta identico byte per byte.
-- Il contratto core rivela ancora le differenze del
-  fallback: 501 Rust, 503 Java senza endpoint, 201 Java
-  con endpoint. [Selezione del provider](control-plane-deployment.md)
+- Il confronto storico sul fallback è superato da Java #387.
+  Senza provider entrambi i core rispondono 503 con e senza endpoint.
+  [Selezione del provider](control-plane-deployment.md)
 - Revisione con DeepSeek via Claude Code `--effort xhigh`.
   Passano 13 riferimenti Java, 32 prove Rust gestite con
   una ignorata, 40 casi della fixture core e dieci regole
@@ -2447,9 +2447,9 @@ cargo test --locked --offline --no-default-features \
   indipendente e ripete il GET dopo il riavvio.
 - Il POST Kubernetes con profilo ADAPTIVE_PER_POD risponde 201,
   crea un Deployment sulla fixture e conserva i parametri del
-  profilo nella risposta e nel catalogo. Per la registrazione
-  senza provider il core Rust conferma 501. Il 503 del riferimento
-  Java esercita l’errore di selezione iniettato nel servizio.
+  profilo nella risposta e nel catalogo. La registrazione senza
+  provider restituiva 501 nel primo porting. Dopo Java #387 il
+  core Rust restituisce 503 anche con un URL esplicito.
   [Matrice HTTP](control-plane-api.md)
 - Revisione con DeepSeek via Claude Code `--effort xhigh`.
   Passano tre riferimenti Java, 28 test Rust core con tre ignorati,
@@ -3807,8 +3807,8 @@ ignorate nel profilo ordinario, passano nell’esecuzione esplicita.
   503 `RUNTIME_HANDLER_SATURATED` e zero richieste all’endpoint
   alternativo quando la funzione gestita è senza repliche. Con lo
   stesso provider configurato e lo stesso endpoint, una funzione
-  EXTERNAL invoca il backend una volta. Resta il 501 M1 quando il core
-  non può registrare una funzione DEPLOYMENT senza provider.
+  EXTERNAL invoca il backend una volta. Una nuova registrazione
+  DEPLOYMENT senza provider ora riceve 503.
 - I test esistenti di `lifecycle_capacity` verificano input originale,
   metadati e filtri sugli header nel POST ricevuto dal runtime.
   [Dispatch del control plane](control-plane-dispatch.md)
@@ -5051,7 +5051,8 @@ cargo test --locked --offline --no-default-features \
 - Con containerd configurato, il probe di registrazione fallito restituisce
   `503 SERVICE_UNAVAILABLE`. Un Transfer RPC dell’immagine fallito restituisce
   `503 IMAGE_REGISTRY_UNAVAILABLE`. La classificazione è limitata a queste
-  due operazioni di registrazione. Il core senza provider conserva il 501.
+  due operazioni di registrazione. Il core senza provider ora usa
+  lo stesso errore di disponibilità del provider.
   Passano 16 casi Java, 58 prove Rust containerd con 3 ignorate, 14 prove
   di registro core, il controllo dei codici Kubernetes e 10 regole sorgente.
   DeepSeek via Claude Code `--effort xhigh` ha rivisto le due fasi.

@@ -218,7 +218,6 @@
       "patch": {
         "description": "Registers EXTERNAL, LOCAL or a managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
         "responses": {
-          "501": null,
           "503": {
             "description": "The catalog or registry cannot accept the operation, a configured provider is unavailable during its registration probe (SERVICE_UNAVAILABLE), or the configured provider reported an image registry failure (IMAGE_REGISTRY_UNAVAILABLE)."
           },

@@ -1,8 +1,8 @@
 use crate::config::FunctionDefaults;
 use crate::java_text::java_is_blank;
 use nanofaas_protocol::{
-    CapabilityUnavailable, ExecutionMode, FunctionEnv, FunctionResponse, FunctionSpec,
-    ResourceQuantity, ResourceSpec, ScalingConfig, ScalingMetric, ScalingStrategy,
+    ExecutionMode, FunctionEnv, FunctionResponse, FunctionSpec, ResourceQuantity, ResourceSpec,
+    ScalingConfig, ScalingMetric, ScalingStrategy,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -302,19 +302,6 @@ fn resolve_deployment_scaling(scaling: ScalingConfig) -> Result<ScalingConfig, R
         max_replicas: Some(max_replicas),
         metrics: Some(metrics),
         concurrency_control: Some(scaling.concurrency_control.unwrap_or_default().normalized()),
-    })
-}
-
-/// Refusal for a validated function when the process has no managed provider.
-/// An omitted execution mode has already resolved to DEPLOYMENT at this point.
-pub fn capability_refusal(spec: &ResolvedFunctionSpec) -> Option<CapabilityUnavailable> {
-    if spec.execution_mode != ExecutionMode::Deployment {
-        return None;
-    }
-    Some(CapabilityUnavailable {
-        error: "PORTING_CAPABILITY_UNAVAILABLE".to_string(),
-        message: "Capability unavailable in experimental M1".to_string(),
-        capability: "execution-mode".to_string(),
     })
 }
 

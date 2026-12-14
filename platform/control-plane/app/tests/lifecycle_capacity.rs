@@ -941,7 +941,7 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     let server = TestServer::start(experimental()).await;
     register_ok(&server, "valid", &upstream.url(), json!({})).await;
 
-    // DEPLOYMENT still needs a managed provider (M4): a valid request is
+    // DEPLOYMENT needs a managed provider. A valid request is
     // refused before registry mutation and never reaches the upstream.
     let deployment = json!({
         "name":"dep","image":"img","executionMode":"DEPLOYMENT",
@@ -955,8 +955,12 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
         &serde_json::to_vec(&deployment).unwrap(),
     )
     .await;
-    assert_eq!(response.status, 501, "DEPLOYMENT: {}", response.text());
-    assert_eq!(response.json()["capability"], "execution-mode");
+    assert_eq!(response.status, 503, "DEPLOYMENT: {}", response.text());
+    assert_eq!(response.json()["error"], "SERVICE_UNAVAILABLE");
+    assert_eq!(
+        response.json()["message"],
+        "No managed deployment provider available for function 'dep'"
+    );
     assert_eq!(
         request(server.api_addr, "GET", "/v1/functions/dep", &[], &[])
             .await

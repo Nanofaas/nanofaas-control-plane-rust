@@ -331,29 +331,24 @@ async fn invalid_resources_report_the_field_or_constraint() {
 async fn experimental_refusals_precede_registration() {
     let server = TestServer::start(experimental_config()).await;
 
-    // An omitted mode resolves to DEPLOYMENT, which needs a managed provider
-    // (M4). This build never silently infers EXTERNAL or LOCAL for it.
-    let refused: Vec<(&str, Value, &str)> = vec![
-        (
-            "omitted execution mode",
-            json!({"name": "fn", "image": "img", "endpointUrl": "http://127.0.0.1:1/invoke", "maxRetries": 0}),
-            "execution-mode",
-        ),
-        (
-            "DEPLOYMENT",
-            json!({"name": "fn", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0}),
-            "execution-mode",
-        ),
-    ];
-
-    for (label, body, capability) in refused {
+    // Omission selects DEPLOYMENT. An endpoint never authorizes a fallback.
+    for body in [
+        json!({"name":"fn","image":"img"}),
+        json!({"name":"fn","image":"img","endpointUrl":"http://127.0.0.1:1/invoke"}),
+        json!({"name":"fn","image":"img","executionMode":"DEPLOYMENT"}),
+        json!({"name":"fn","image":"img","executionMode":"DEPLOYMENT","endpointUrl":"http://127.0.0.1:1/invoke"}),
+    ] {
         let response = post_function(&server, &body).await;
-        assert_eq!(response.status, 501, "{label}: {}", response.text());
-        let body = response.json();
-        assert_eq!(body["error"], "PORTING_CAPABILITY_UNAVAILABLE");
-        assert_eq!(body["message"], "Capability unavailable in experimental M1");
-        assert_eq!(body["capability"], capability, "{label}");
+        assert_eq!(response.status, 503, "{body}: {}", response.text());
+        assert_eq!(
+            response.json(),
+            json!({
+                "error": "SERVICE_UNAVAILABLE",
+                "message": "No managed deployment provider available for function 'fn'"
+            })
+        );
     }
+    assert_eq!(server.state.registry_stats().functions, 0);
 
     // M2 Task 5a implements LOCAL identity dispatch: no endpoint is required
     // and registration succeeds.
@@ -385,9 +380,6 @@ async fn experimental_refusals_precede_registration() {
         assert_eq!(response.json()["maxRetries"], expected, "{label}");
     }
 
-    let valid = post_function(&server, &external_body("accepted")).await;
-    assert_eq!(valid.status, 201, "{}", valid.text());
-
     let malformed_before_refusal = post_function(
         &server,
         &json!({"name": "", "image": "img", "executionMode": "DEPLOYMENT", "maxRetries": 0}),
@@ -417,9 +409,11 @@ async fn experimental_refusals_precede_registration() {
         assert_eq!(response.json()["message"], message);
     }
 
+    // The failed registrations did not reserve the name.
+    let valid = post_function(&server, &external_body("fn")).await;
+    assert_eq!(valid.status, 201, "{}", valid.text());
+    assert_eq!(valid.json()["effectiveExecutionMode"], "EXTERNAL");
     let stats = server.state.registry_stats();
-    // "retry-default", "retry-positive", "accepted" and "local"; refused
-    // DEPLOYMENT modes were not registered.
     assert_eq!(stats.functions, 4);
     assert!(stats.bytes > 0);
 
