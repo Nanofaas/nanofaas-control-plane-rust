@@ -162,7 +162,12 @@ registrazione/lista/lettura/cancellazione, PATCH secondo il contratto Java,
 invocazioni LOCAL identity ed EXTERNAL con retry limitati (default Java `maxRetries: 3`), callback,
 stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
 (replay condiviso, 409 pending, 410 su outcome evitto, 429 sul budget chiavi).
-Le registrazioni gestite con provider non disponibile restano record di
+Per le nuove registrazioni, `DEPLOYMENT` è il valore predefinito. In assenza
+di un provider, una richiesta valida riceve `503 SERVICE_UNAVAILABLE` anche
+se include `endpointUrl`. Per inoltrare le invocazioni a un endpoint esistente
+indicare esplicitamente `executionMode: EXTERNAL`.
+
+Le funzioni gestite già salvate con provider non disponibile restano record di
 recupero nascosti, riservano il nome e rispondono 409
 `FUNCTION_APPLICATION_PENDING`; un DELETE non le dimentica finché il backend non
 è disponibile. Per registrare funzioni `DEPLOYMENT` e gestire le repliche, selezionare

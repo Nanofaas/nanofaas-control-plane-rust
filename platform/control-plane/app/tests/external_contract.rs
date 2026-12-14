@@ -75,23 +75,6 @@ const MUST_NOT_DISPATCH: [&str; 5] = [
     "register-external-maxretries-positive",
 ];
 
-/// Deviations whose capability is implemented in the current increment. Their
-/// original Java oracle expectation is selected instead of the M1 refusal.
-/// Task 2b adds retry scheduling, so the maxRetries registration cases use
-/// their Java expectations; Task 3b adds idempotency, including the empty
-/// header's Java unkeyed path. Task 5a adds LOCAL identity dispatch, so the
-/// explicit-LOCAL registration uses its original Java expectation. The
-/// DEPLOYMENT degradation cases stay on their M1 refusal because managed
-/// provider application remains M4 work.
-const SUPPORTED_DEVIATION_CASES: [&str; 6] = [
-    "callback-internal-complete",
-    "invoke-with-idempotency-key",
-    "invoke-with-empty-idempotency-key",
-    "register-external-maxretries-omitted",
-    "register-external-maxretries-positive",
-    "register-explicit-local",
-];
-
 #[tokio::test]
 async fn m1_fixture_cases_pass() {
     let raw = include_str!("../../../../tests/contracts/core-external.json");
@@ -117,12 +100,24 @@ async fn m1_fixture_cases_pass() {
         }
     }
 
-    for case in selected {
-        run_case(case).await;
+    // Java #387 removed the endpoint fallback. All three fixtures register
+    // "fn" without a provider and now share the original no-endpoint error.
+    let no_provider = selected
+        .iter()
+        .find(|case| case.id == "register-deployment-no-endpoint")
+        .expect("missing provider oracle");
+    for case in &selected {
+        let expected = match case.id.as_str() {
+            "register-omitted-execution-mode" | "register-explicit-deployment-with-endpoint" => {
+                &no_provider.expected
+            }
+            _ => &case.expected,
+        };
+        run_case(case, expected.clone()).await;
     }
 }
 
-async fn run_case(case: &Case) {
+async fn run_case(case: &Case, mut expected: Expected) {
     let upstream = match &case.setup.upstream {
         Some(upstream) => Some(
             FakeUpstream::start(FakeUpstreamConfig {
@@ -198,14 +193,6 @@ async fn run_case(case: &Case) {
         )
     });
 
-    let mut expected = if SUPPORTED_DEVIATION_CASES.contains(&case.id.as_str()) {
-        case.expected.clone()
-    } else {
-        case.deviation
-            .as_ref()
-            .and_then(|deviation| deviation.expected_for_m1.clone())
-            .unwrap_or_else(|| case.expected.clone())
-    };
     if let Some(subset) = &mut expected.json_subset {
         substitute(subset, &upstream_url);
         normalize_expected_headers_for_d10(subset);

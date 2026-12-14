@@ -22,6 +22,8 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
         .expect("valid embedded OpenAPI");
     let replicas = document["paths"].get("/v1/functions/{name}/replicas");
     let register_responses = &document["paths"]["/v1/functions"]["post"]["responses"];
+    assert!(register_responses.get("501").is_none());
+    assert!(register_responses.get("503").is_some());
 
     if cfg!(any(
         feature = "k8s-deployment-provider",
@@ -32,10 +34,8 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
         assert_eq!(replicas["get"]["operationId"], "getFunctionReplicaStatus");
         assert_eq!(replicas["put"]["operationId"], "setFunctionReplicas");
         assert!(register_responses.get("500").is_some());
-        assert!(register_responses.get("501").is_none());
     } else {
         assert!(replicas.is_none());
-        assert!(register_responses.get("501").is_some());
     }
 }
 

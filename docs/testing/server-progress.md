@@ -1,5 +1,8 @@
 # Rust control-plane progress
 
+For current registrations, see the [Java #387 contract update](contract-decisions.md#registrazione-senza-provider-dopo-java-387).
+Missing providers now return 503. The M1 status below records the earlier behavior.
+
 Date: 2026-12-02. Baseline Java: `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`.
 Status: **M1 accepted; M2 Tasks 2–4, LOCAL Task 5a, HTTP Task 5b1 and text charset Task 5b2 independently accepted. Task 5b3a is independently accepted; Task 5b3 and 5c remain open.**
 M1 delivered the bounded EXTERNAL registry, HTTP dispatch, lifecycle and CLI.

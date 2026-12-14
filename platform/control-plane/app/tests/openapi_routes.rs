@@ -70,8 +70,13 @@ fn composed_document_describes_provider_and_retry_errors_for_enabled_modules() {
         feature = "container-deployment-provider",
         feature = "containerd-deployment-provider"
     ));
-    assert_eq!(register["501"].is_object(), !managed);
+    assert!(register.get("501").is_none());
+    assert_eq!(
+        register["503"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ApiError"
+    );
     let unavailable = register["503"]["description"].as_str().unwrap();
+    assert!(unavailable.contains("SERVICE_UNAVAILABLE"));
     assert_eq!(unavailable.contains("IMAGE_REGISTRY_UNAVAILABLE"), managed);
     let scale_conflict =
         paths["/v1/functions/{name}/replicas"]["put"]["responses"]["409"]["description"].as_str();
@@ -355,7 +360,6 @@ async fn served_document_is_the_versioned_m1_subset() {
 
     for schema in [
         "ApiError",
-        "CapabilityUnavailable",
         "InvocationQuotaError",
         "FunctionSpec",
         "FunctionUpdateRequest",

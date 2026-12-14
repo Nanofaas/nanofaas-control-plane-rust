@@ -15,7 +15,7 @@ use crate::log_event::{LogEvent, single_line};
 use crate::registry::{
     DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError, removal_pending_message,
 };
-use crate::resolve::{capability_refusal, resolve, validate_spec};
+use crate::resolve::{resolve, validate_spec};
 use crate::state::AppState;
 use axum::Json;
 use axum::body::Body;
@@ -296,10 +296,10 @@ async fn register(
         }
     };
 
-    if !state.has_managed_provider()
-        && let Some(refusal) = capability_refusal(&resolved)
-    {
-        return (StatusCode::NOT_IMPLEMENTED, Json(refusal)).into_response();
+    if resolved.execution_mode == ExecutionMode::Deployment && !state.has_managed_provider() {
+        return mutation_error_response(MutationError::ProviderUnavailable {
+            function: resolved.name,
+        });
     }
 
     match state.register_function(resolved).await {
@@ -2916,7 +2916,6 @@ fn mutation_error_response(error: MutationError) -> Response {
             "INTERNAL_ERROR",
             "An unexpected error occurred",
         ),
-        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         MutationError::ProviderUnavailable { function } => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
