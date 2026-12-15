@@ -156,6 +156,11 @@ jobs:
           --features "$NANOFAAS_CI_FEATURES" --no-fail-fast --lib
           --test m3_async_queue --test m3_sync_queue --test p2p_membership_process
           --test offload_runtime_process
+      - name: Check Docker tests without one-shot offload
+        if: matrix.provider == 'Docker'
+        run: >-
+          cargo check --locked -p nanofaas-control-plane --no-default-features
+          --features container-deployment-provider,autoscaler,sync-queue --tests
       - name: Test provider contracts and lifecycle
         if: matrix.test_filter
         env:
@@ -164,6 +169,12 @@ jobs:
         run: >-
           cargo test --locked -p nanofaas-control-plane --no-default-features
           --features "$NANOFAAS_CI_FEATURES" --lib "$NANOFAAS_CI_TEST_FILTER"
+      - name: Test Kubernetes wake-up with the server binary
+        if: matrix.provider == 'Kubernetes'
+        run: >-
+          cargo test --locked -p nanofaas-control-plane --no-default-features
+          --features k8s-deployment-provider,autoscaler,sync-queue
+          --test catalog_restart binary_kube
       - name: Assemble and verify the published provider recipe
         env:
           RECIPE: ${{ matrix.recipe }}

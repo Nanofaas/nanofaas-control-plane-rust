@@ -2620,41 +2620,15 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         initial_replicas
     };
 
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let address_offset = match case {
-        KubernetesWakeCase::Readiness => 0x80,
-        KubernetesWakeCase::RoundTrip => 0x40,
-        KubernetesWakeCase::Timeout => 0x20,
-        KubernetesWakeCase::FirstReadTimeout => 0x02,
-        KubernetesWakeCase::LongPollTimeout => 0x01,
-        KubernetesWakeCase::Metrics => 0x10,
-        KubernetesWakeCase::InitialReadFailure => 0x08,
-        KubernetesWakeCase::PreScaleReadFailure => 0x04,
-        KubernetesWakeCase::ScaleWriteFailure => 0x0c,
-        KubernetesWakeCase::FirstReadinessInternal => 0x11,
-        KubernetesWakeCase::FirstReadinessHpa => 0x12,
-        KubernetesWakeCase::Unmanaged => 0x13,
-        KubernetesWakeCase::RemovedBeforeReadiness => 0x14,
-        KubernetesWakeCase::WarmLoad => 0x15,
-        KubernetesWakeCase::FanIn => 0x16,
-        KubernetesWakeCase::ConcurrentReplicaTarget => 0x17,
-        KubernetesWakeCase::HigherProviderTarget => 0x18,
-        KubernetesWakeCase::RemoteTargetFallsToZero => 0x1d,
-        KubernetesWakeCase::ReplaceDuringReadiness => 0x19,
-        KubernetesWakeCase::ShutdownDuringReadiness => 0x1a,
-        KubernetesWakeCase::ScaleCompletionAfterTimeout => 0x1b,
-        KubernetesWakeCase::ReplaceColdTarget => 0x1c,
-    };
     let (release_response, response_signal) = tokio::sync::watch::channel(false);
-    let runtime = Runtime::start_at(
+    let runtime = Runtime::from_listener(
         if metrics {
             Mode::Hold(response_signal)
         } else {
             Mode::Normal
         },
-        SocketAddr::from(([127, a ^ address_offset, b, c], 8080)),
-    )
-    .await;
+        kubernetes_http_fixture::pod_listener().await,
+    );
     let kube = Kube::start().await;
     let catalog = TempCatalog::new("kubernetes-wake-up");
     let kubeconfig = write_loopback_kubeconfig(&catalog, kube.addr);
@@ -4103,8 +4077,8 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
     let server_binary = measurement_binary
         .as_deref()
         .unwrap_or_else(|| Path::new(common::process::BINARY));
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let runtime = Runtime::start_at(Mode::Normal, SocketAddr::from(([127, a, b, c], 8080))).await;
+    let runtime =
+        Runtime::from_listener(Mode::Normal, kubernetes_http_fixture::pod_listener().await);
     for volatile in [false, true] {
         let kube = Kube::start().await;
         let catalog = TempCatalog::new("managed-kubeconfig");

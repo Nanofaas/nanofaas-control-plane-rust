@@ -9043,6 +9043,7 @@ async fn docker_one_shot_expiry_during_catalog_save_keeps_admission_closed() {
     runtime.shutdown().await;
 }
 
+#[cfg(offload_one_shot)]
 fn lease_deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + std::time::Duration::from_secs(60)
 }
@@ -10921,7 +10922,7 @@ async fn docker_one_shot_queued_dispatch_survives_concurrent_response_and_receip
     .await;
 }
 
-#[cfg(feature = "sync-queue")]
+#[cfg(all(feature = "sync-queue", offload_one_shot))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplicaRelease {
     BeforeResponse,
@@ -10930,7 +10931,7 @@ enum ReplicaRelease {
     AfterWaitDeadline,
 }
 
-#[cfg(feature = "sync-queue")]
+#[cfg(all(feature = "sync-queue", offload_one_shot))]
 async fn exercise_queued_replica_shrink(
     release: ReplicaRelease,
     profile: crate::config::AdmissionProfile,
