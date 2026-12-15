@@ -133,7 +133,7 @@ async fn registration_name_follows_pinned_hibernate_notblank_oracle() {
         let body = json!({
             "name": value,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0,
         });
         let response = post_function(&server, &body).await;
@@ -173,7 +173,7 @@ async fn registration_name_follows_pinned_hibernate_notblank_oracle() {
 }
 
 /// Image validation uses the same pinned predicate. Nonblank exotic image text
-/// is accepted and, with LOCAL execution, never contacts a provider.
+/// is accepted and, with ECHO execution, never contacts a provider.
 #[tokio::test]
 async fn registration_image_follows_oracle_and_local_identity_never_uses_provider() {
     let server = TestServer::start(experimental()).await;
@@ -182,7 +182,7 @@ async fn registration_image_follows_oracle_and_local_identity_never_uses_provide
         let body = json!({
             "name": name,
             "image": value,
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0,
         });
         let response = post_function(&server, &body).await;
@@ -209,7 +209,7 @@ async fn registration_image_follows_oracle_and_local_identity_never_uses_provide
             assert_eq!(
                 invoke.status,
                 200,
-                "LOCAL invoke with exotic image {image:?}: {}",
+                "ECHO invoke with exotic image {image:?}: {}",
                 invoke.text()
             );
             let envelope = invoke.json();
@@ -356,7 +356,7 @@ async fn nonblank_exotic_metadata_survives_catalog_restart_and_blank_is_rejected
         &json!({
             "name": name,
             "image": image,
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0,
         }),
     )
@@ -385,7 +385,7 @@ async fn nonblank_exotic_metadata_survives_catalog_restart_and_blank_is_rejected
     assert_eq!(
         invoke.status,
         200,
-        "restored LOCAL invoke: {}",
+        "restored ECHO invoke: {}",
         invoke.text()
     );
     assert_eq!(invoke.json()["output"], "after-restart");
@@ -396,7 +396,7 @@ async fn nonblank_exotic_metadata_survives_catalog_restart_and_blank_is_rejected
         &json!({
             "name": blank_name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0,
         }),
     )

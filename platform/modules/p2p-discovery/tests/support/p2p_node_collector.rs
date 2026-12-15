@@ -118,7 +118,7 @@ async fn collector_preserves_observed_zero_and_reports_unavailable_sources() {
     state.arm_catalog_fault(FaultPoint::AfterRename);
     let spec = resolve(
         serde_json::from_value(json!({
-            "name": "uncommitted", "image": "unused", "executionMode": "LOCAL",
+            "name": "uncommitted", "image": "unused", "executionMode": "ECHO",
         }))
         .unwrap(),
         crate::config::FunctionDefaults::default(),

@@ -12,7 +12,7 @@ async fn fresh_queue_publication_uses_current_capacity_but_keeps_logical_generat
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "replacement", "image": "unused", "executionMode": "LOCAL",
+            "name": "replacement", "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "queueSize": 4, "maxRetries": 1
         }))
         .unwrap(),
@@ -41,7 +41,7 @@ async fn fresh_queue_publication_uses_current_capacity_but_keeps_logical_generat
         .try_acquire(&current, || {})
         .unwrap();
     let (sender, receiver) = oneshot::channel();
-    let input = DispatchInput::Local(Arc::from(
+    let input = DispatchInput::Echo(Arc::from(
         serde_json::value::RawValue::from_string("1".into()).unwrap(),
     ));
     let admitted = admit_queued(

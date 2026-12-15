@@ -410,7 +410,7 @@ async fn cap_two_admits_ordinary_local_and_external_invocations() {
         ..common::direct_default()
     })
     .await;
-    register(&server, "reader-local", "LOCAL", None, 1, 0).await;
+    register(&server, "reader-local", "ECHO", None, 1, 0).await;
     register(
         &server,
         "reader-external",

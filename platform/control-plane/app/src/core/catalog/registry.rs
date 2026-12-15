@@ -371,7 +371,7 @@ use crate::concurrency_control::api::ControlSnapshot;
 /// that the dispatcher never reads.
 #[derive(Debug, Clone)]
 pub struct DispatchSpec {
-    /// The effective execution mode. LOCAL returns the invocation input and
+    /// The effective execution mode. The ECHO test fixture returns the input and
     /// never contacts an endpoint; EXTERNAL uses `endpoint_url`.
     pub execution_mode: ExecutionMode,
     pub timeout_ms: i32,
@@ -661,7 +661,7 @@ impl Registry {
         true
     }
 
-    /// Registers a resolved EXTERNAL or LOCAL function and publishes a new
+    /// Registers a resolved unmanaged function and publishes a new
     /// generation. DEPLOYMENT is refused before this boundary.
     pub(crate) fn register(
         &mut self,
@@ -1475,12 +1475,8 @@ pub(crate) fn response_for(entry: &CatalogEntry) -> FunctionResponse {
 
 /// Decides whether a restored record is publicly available in this build.
 ///
-/// EXTERNAL and LOCAL records are available: LOCAL identity dispatch does not
-/// need a provider or an endpoint, so a restored valid LOCAL record serves
-/// immediately. A managed DEPLOYMENT record is kept as an unavailable recovery
-/// record with the Java missing-provider message. A record with no execution
-/// mode stays unavailable because this build never silently infers LOCAL or
-/// EXTERNAL for it.
+/// Restored EXTERNAL functions are available immediately. Managed functions
+/// need their original provider. Never infer a mode for an incomplete record.
 fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
     let name = entry.spec.name.as_deref().unwrap_or_default();
     let effective = entry
@@ -1488,7 +1484,9 @@ fn availability(entry: &CatalogEntry) -> Option<Unavailable> {
         .effective_execution_mode
         .or(entry.spec.execution_mode);
     match effective {
-        Some(ExecutionMode::External) | Some(ExecutionMode::Local) => None,
+        Some(ExecutionMode::External) => None,
+        #[cfg(feature = "test-echo")]
+        Some(ExecutionMode::Echo) => None,
         Some(ExecutionMode::Deployment) => {
             let backend = entry
                 .deployment_metadata
@@ -1697,12 +1695,12 @@ mod tests {
         assert!(degraded.get("deploymentObjects").is_none());
 
         let spec = serde_json::from_value(json!({
-            "name":"local", "image":"unused", "executionMode":"LOCAL"
+            "name":"local", "image":"unused", "executionMode":"ECHO"
         }))
         .unwrap();
         let local = serde_json::to_value(response_for(&CatalogEntry::new(spec, None))).unwrap();
-        assert_eq!(local["requestedExecutionMode"], "LOCAL");
-        assert_eq!(local["effectiveExecutionMode"], "LOCAL");
+        assert_eq!(local["requestedExecutionMode"], "ECHO");
+        assert_eq!(local["effectiveExecutionMode"], "ECHO");
         for field in [
             "deploymentBackend",
             "degradationReason",
@@ -1718,7 +1716,7 @@ mod tests {
         let entries = ["alpha", "beta"]
             .map(|name| {
                 let spec = serde_json::from_value(serde_json::json!({
-                    "name": name, "image": "unused", "executionMode": "LOCAL", "timeoutMs": 2_000
+                    "name": name, "image": "unused", "executionMode": "ECHO", "timeoutMs": 2_000
                 }))
                 .unwrap();
                 let resolved =

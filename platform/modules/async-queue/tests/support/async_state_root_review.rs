@@ -13,7 +13,7 @@ async fn delayed_delete_notification_preserves_replacement_generation_queue() {
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "replacement", "image": "unused", "executionMode": "LOCAL",
+            "name": "replacement", "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "queueSize": 4, "maxRetries": 0
         }))
         .unwrap(),
@@ -107,7 +107,7 @@ async fn buffered_dispatch_grant_keeps_input_charged_until_its_guard_drops() {
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "buffered", "image": "unused", "executionMode": "LOCAL",
+            "name": "buffered", "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "queueSize": 4, "maxRetries": 0
         }))
         .unwrap(),
@@ -190,7 +190,7 @@ async fn concurrency_patch_wakes_blocked_queue_without_waiting_for_poll_timer() 
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "patch-wake", "image": "unused", "executionMode": "LOCAL",
+            "name": "patch-wake", "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "queueSize": 4, "maxRetries": 0
         }))
         .unwrap(),

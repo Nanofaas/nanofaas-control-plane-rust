@@ -181,7 +181,7 @@ async fn cancelling_unpublished_and_waiting_callers_releases_only_their_ownershi
     };
     let registered = request(
         "/v1/functions",
-        r#"{"name":"fn","image":"unused","executionMode":"LOCAL","timeoutMs":5000}"#,
+        r#"{"name":"fn","image":"unused","executionMode":"ECHO","timeoutMs":5000}"#,
     )
     .await
     .unwrap();
@@ -381,7 +381,7 @@ async fn run_same_key_async_admission_race(reject_first: bool) {
     let router = crate::router(state.clone());
     let register = Request::post("/v1/functions")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"name":"fn","image":"unused","executionMode":"LOCAL","queueSize":1,"concurrency":1,"timeoutMs":5000,"maxRetries":0}"#))
+        .body(Body::from(r#"{"name":"fn","image":"unused","executionMode":"ECHO","queueSize":1,"concurrency":1,"timeoutMs":5000,"maxRetries":0}"#))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(register).await.unwrap().status(),
@@ -536,7 +536,7 @@ async fn archival_replay_uses_the_error_state_even_without_error_details() {
     let register = Request::post("/v1/functions")
         .header("content-type", "application/json")
         .body(Body::from(
-            r#"{"name":"fn","image":"unused","executionMode":"LOCAL","maxRetries":0}"#,
+            r#"{"name":"fn","image":"unused","executionMode":"ECHO","maxRetries":0}"#,
         ))
         .unwrap();
     assert_eq!(

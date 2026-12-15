@@ -85,6 +85,12 @@ def check(binary):
         with server(binary, root) as api:
             status, records = call(api, "GET", "/v1/functions")
             assert status == 200 and {r["name"] for r in records} == expected, (status, records)
+            catalog = root / "state" / "functions.json"
+            original = catalog.read_bytes()
+            for mode in ("LOCAL", "ECHO"):
+                status, error = call(api, "POST", "/v1/functions", {**spec("invalid"), "executionMode": mode})
+                assert status == 400 and error["error"] == "BAD_REQUEST", (mode, status, error)
+                assert catalog.read_bytes() == original
             parent, backup = root / "state", root / "state-backup"
             before = (parent / "functions.json").read_bytes()
             parent.rename(backup)
@@ -108,6 +114,20 @@ def check(binary):
         with server(binary, root) as api:
             status, records = call(api, "GET", "/v1/functions")
             assert status == 200 and {r["name"] for r in records} == expected, (status, records)
+        # A legacy entry must never silently select another transport or
+        # cause the rest of the catalog to be replaced on startup.
+        for mode in ("LOCAL", "ECHO"):
+            snapshot = json.loads(original)
+            snapshot["functions"][0]["spec"]["executionMode"] = mode
+            saved = json.dumps(snapshot).encode()
+            catalog.write_bytes(saved)
+            try:
+                with server(binary, root):
+                    raise AssertionError(f"server accepted {mode}")
+            except AssertionError as exc:
+                assert "cannot parse function catalog" in str(exc) and mode in str(exc), exc
+            assert catalog.read_bytes() == saved
+    print("PASS: production rejects legacy and test modes without overwriting the catalog")
     print("PASS: 16 concurrent registrations survive abrupt restart; no-op avoids storage; failed save preserves disk/memory; deletion survives restart")
     with tempfile.TemporaryDirectory(prefix="nanofaas-catalog-recovery-review-") as temporary:
         root = Path(temporary)

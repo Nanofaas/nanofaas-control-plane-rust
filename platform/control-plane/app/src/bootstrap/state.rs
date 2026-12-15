@@ -1841,7 +1841,7 @@ mod tests {
             serde_json::from_value(json!({
                 "name": name,
                 "image": "unused",
-                "executionMode": "LOCAL",
+                "executionMode": "ECHO",
                 "maxRetries": 0
             }))
             .expect("spec JSON"),
@@ -2045,7 +2045,7 @@ mod tests {
         assert_eq!(
             invoke.status(),
             503,
-            "LOCAL must not be admitted after a failed catalog commit"
+            "ECHO must not be admitted after a failed catalog commit"
         );
         let snapshot = state.invocation_snapshot();
         assert_eq!(snapshot.executions_global, 0);

@@ -75,7 +75,7 @@ async fn register_local(api: SocketAddr, body: &Value) -> common::HttpResponse {
 }
 
 fn omitted_local(name: &str) -> Value {
-    json!({"name": name, "image": "unused", "executionMode": "LOCAL"})
+    json!({"name": name, "image": "unused", "executionMode": "ECHO"})
 }
 
 fn explicit_local(
@@ -88,7 +88,7 @@ fn explicit_local(
     json!({
         "name": name,
         "image": "unused",
-        "executionMode": "LOCAL",
+        "executionMode": "ECHO",
         "timeoutMs": timeout_ms,
         "concurrency": concurrency,
         "queueSize": queue_size,

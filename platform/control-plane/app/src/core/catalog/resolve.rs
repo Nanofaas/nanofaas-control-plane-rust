@@ -314,7 +314,7 @@ mod tests {
         serde_json::from_value(json!({
             "name": "floor",
             "image": "unused",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "timeoutMs": 1,
             "maxRetries": 0
         }))
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn resolver_preserves_env_order_in_durable_spec_and_response() {
         let spec: FunctionSpec = serde_json::from_str(
-            r#"{"name":"env","image":"unused","executionMode":"LOCAL","env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
+            r#"{"name":"env","image":"unused","executionMode":"ECHO","env":{"Z_BASE":"value","A_USE":"$(Z_BASE)","M_USE":"$(A_USE)"}}"#,
         )
         .expect("spec JSON");
         let resolved = resolve(spec, defaults(), Duration::from_secs(30 * 60)).expect("valid spec");
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn resolver_preserves_nullable_image_pull_secrets_in_durable_spec_and_response() {
         let spec: FunctionSpec = serde_json::from_str(
-            r#"{"name":"pull","image":"unused","executionMode":"LOCAL","imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
+            r#"{"name":"pull","image":"unused","executionMode":"ECHO","imagePullSecrets":[null,"","  secret  ","secret",null]}"#,
         )
         .expect("spec JSON");
         let expected = serde_json::json!([null, "", "  secret  ", "secret", null]);
@@ -471,7 +471,7 @@ mod tests {
                 1,
             ),
             (
-                "LOCAL",
+                "ECHO",
                 json!({"strategy":"INTERNAL","maxReplicas":5}),
                 "INTERNAL",
                 5,
@@ -654,7 +654,7 @@ mod tests {
         let explicit: FunctionSpec = serde_json::from_value(json!({
             "name": "explicit",
             "image": "unused",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "timeoutMs": 5000,
             "concurrency": 1,
             "queueSize": 2,
@@ -686,7 +686,7 @@ mod tests {
         let override_spec: FunctionSpec = serde_json::from_value(json!({
             "name": "override",
             "image": "unused",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "timeoutMs": 1,
             "maxRetries": 0
         }))

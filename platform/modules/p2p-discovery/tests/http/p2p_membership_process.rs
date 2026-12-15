@@ -831,7 +831,7 @@ async fn a_peer_receives_catalog_information_with_all_local_sharing_disabled() {
         "POST",
         "/v1/functions",
         &[("Content-Type".into(), "application/json".into())],
-        br#"{"name":"shared-catalog-entry","image":"unused","executionMode":"LOCAL"}"#,
+        br#"{"name":"shared-catalog-entry","image":"unused","executionMode":"ECHO"}"#,
     )
     .await;
     assert_eq!(registered.status, 201, "{}", registered.text());
@@ -1206,7 +1206,7 @@ async fn three_nodes_exchange_provider_images_and_apply_live_masks() {
         ),
         (
             api_c,
-            json!({"name":FUNCTION_C, "image":"catalog:c", "executionMode":"LOCAL"}),
+            json!({"name":FUNCTION_C, "image":"catalog:c", "executionMode":"ECHO"}),
         ),
     ] {
         let response = request(
@@ -1357,7 +1357,7 @@ async fn three_nodes_exchange_provider_images_and_apply_live_masks() {
         "POST",
         "/v1/functions",
         &content_type,
-        br#"{"name":"registered-during-isolation","image":"catalog:latest","executionMode":"LOCAL"}"#,
+        br#"{"name":"registered-during-isolation","image":"catalog:latest","executionMode":"ECHO"}"#,
     )
     .await;
     assert_eq!(changed.status, 201, "{}", changed.text());

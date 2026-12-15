@@ -92,7 +92,7 @@ async fn register_local(
         &serde_json::to_vec(&json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "concurrency": concurrency,
             "queueSize": queue_size,
             "maxRetries": 0

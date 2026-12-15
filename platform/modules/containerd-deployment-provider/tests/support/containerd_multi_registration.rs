@@ -112,11 +112,11 @@ async fn local_http_registration_does_not_connect_to_configured_containerd() {
     let router = crate::api::router(state.clone());
     let (status, local) = register(
         &router,
-        json!({"name": "local", "image": "local-must-not-pull:latest", "executionMode": "LOCAL"}),
+        json!({"name": "local", "image": "local-must-not-pull:latest", "executionMode": "ECHO"}),
     )
     .await;
     assert_eq!(status, 201, "{local}");
-    assert_eq!(local["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(local["effectiveExecutionMode"], "ECHO");
     assert!(local.get("deploymentBackend").is_none());
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 
@@ -147,7 +147,7 @@ async fn local_http_registration_does_not_connect_to_configured_containerd() {
     );
     let catalog = Catalog::new(catalog_path).load(LIMITS).unwrap();
     let [entry] = catalog.as_slice() else {
-        panic!("only the successful LOCAL registration must be saved");
+        panic!("only the successful ECHO registration must be saved");
     };
     assert_eq!(entry.spec.name.as_deref(), Some("local"));
     shutdown(state).await;
@@ -428,7 +428,7 @@ async fn containerd_transfer_failure_leaves_no_registration_or_attempt() {
     );
     let (status, _) = register(
         &router,
-        json!({"name": "echo", "image": IMAGE, "executionMode": "LOCAL"}),
+        json!({"name": "echo", "image": IMAGE, "executionMode": "ECHO"}),
     )
     .await;
     assert_eq!(
@@ -514,7 +514,7 @@ async fn containerd_delete_retains_exact_cleanup_intent_after_observation_rpc_fa
     let deployment = deployment_attempt_entry("echo", attempt, AttemptIntent::Desired);
     let unrelated = CatalogEntry::new(
         serde_json::from_value(
-            json!({"name": "other", "image": "example/other:1", "executionMode": "LOCAL"}),
+            json!({"name": "other", "image": "example/other:1", "executionMode": "ECHO"}),
         )
         .unwrap(),
         None,

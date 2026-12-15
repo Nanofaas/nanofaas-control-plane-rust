@@ -2,7 +2,7 @@
 #[test]
 fn separate_catalog_restores_and_capacity_do_not_reuse_an_identity() {
     let spec = serde_json::from_value(serde_json::json!({
-        "name": "restored", "image": "unused", "executionMode": "LOCAL"
+        "name": "restored", "image": "unused", "executionMode": "ECHO"
     }))
     .unwrap();
     let entries = vec![crate::catalog::CatalogEntry::new(spec, None)];

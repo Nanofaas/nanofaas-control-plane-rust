@@ -131,7 +131,7 @@ async fn remote_native_refusal_keeps_live_and_replay_views_distinct() {
         "/v1/functions",
         &[("Content-Type".into(), "application/json".into())],
         &serde_json::to_vec(&json!({
-            "name": "refused", "image": "unused", "executionMode": "LOCAL", "timeoutMs": 4000,
+            "name": "refused", "image": "unused", "executionMode": "ECHO", "timeoutMs": 4000,
             "maxRetries": 0, "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": target}
         }))
         .unwrap(),
@@ -229,7 +229,7 @@ async fn remote_refusal_after_short_waiter_timeout_still_settles_the_owner() {
         "/v1/functions",
         &content_type,
         &serde_json::to_vec(&json!({
-            "name":"timed-refusal", "image":"unused", "executionMode":"LOCAL", "timeoutMs":4000,
+            "name":"timed-refusal", "image":"unused", "executionMode":"ECHO", "timeoutMs":4000,
             "maxRetries":0, "offload":{"enabled":true, "mode":"ALWAYS", "targetUrl":&target}
         }))
         .unwrap(),
@@ -322,7 +322,7 @@ async fn first_waiter_timeout_does_not_cancel_keyed_remote_dispatch() {
         "/v1/functions",
         &[("Content-Type".into(), "application/json".into())],
         &serde_json::to_vec(&json!({
-            "name":"budget", "image":"unused", "executionMode":"LOCAL", "timeoutMs":4000,
+            "name":"budget", "image":"unused", "executionMode":"ECHO", "timeoutMs":4000,
             "maxRetries":0,
             "offload":{"enabled":true, "mode":"ALWAYS", "targetUrl":remote.url()}
         }))
@@ -465,7 +465,7 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
     let content_type = [("Content-Type".into(), "application/json".into())];
     let register = |name, enabled| {
         json!({
-            "name": name, "image": "unused", "executionMode": "LOCAL", "maxRetries": 0,
+            "name": name, "image": "unused", "executionMode": "ECHO", "maxRetries": 0,
             "offload": {"enabled": enabled, "mode": "ALWAYS", "targetUrl": format!("http://{remote_api}/")}
         })
     };
@@ -687,7 +687,7 @@ async fn eager_offload_reaches_the_remote_function_and_never_relays_an_incoming_
             "/v1/functions",
             &content_type,
             &serde_json::to_vec(&json!({
-                "name": name, "image": "unused", "executionMode": "LOCAL",
+                "name": name, "image": "unused", "executionMode": "ECHO",
                 "timeoutMs": 800, "maxRetries": 0,
                 "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": &base}
             }))
@@ -769,7 +769,7 @@ async fn global_target_respects_master_switch_with_pressure_disabled() {
     };
     register(
         remote_api,
-        json!({"name":"echo", "image":"unused", "executionMode":"LOCAL", "maxRetries":0}),
+        json!({"name":"echo", "image":"unused", "executionMode":"ECHO", "maxRetries":0}),
     )
     .await;
     let upstream = FakeUpstream::start(FakeUpstreamConfig {

@@ -426,7 +426,7 @@ async fn rate_change_reaches_invocation_and_admin_metrics() {
         "POST",
         "/v1/functions",
         &headers,
-        br#"{"name":"echo","image":"unused","executionMode":"LOCAL"}"#,
+        br#"{"name":"echo","image":"unused","executionMode":"ECHO"}"#,
     )
     .await;
     assert_eq!(register.status, 201, "{register:?}");
@@ -624,7 +624,7 @@ async fn scheduler_switch_leaves_public_admission_profiles_unchanged() {
             "POST",
             "/v1/functions",
             &headers,
-            br#"{"name":"echo","image":"unused","executionMode":"LOCAL","maxRetries":0}"#,
+            br#"{"name":"echo","image":"unused","executionMode":"ECHO","maxRetries":0}"#,
         )
         .await;
         assert_eq!(registered.status, 201);

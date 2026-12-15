@@ -288,13 +288,13 @@ async fn local_http_registration_does_not_contact_the_configured_docker_engine()
         )
     };
     let before = fake.requests().len();
-    let local = register("local", "local-must-not-pull:latest", "LOCAL")
+    let local = register("local", "local-must-not-pull:latest", "ECHO")
         .await
         .unwrap();
     assert_eq!(local.status(), 201);
     let body = axum::body::to_bytes(local.into_body(), 4096).await.unwrap();
     let local: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(local["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(local["effectiveExecutionMode"], "ECHO");
     assert!(local.get("deploymentBackend").is_none());
     assert_eq!(fake.requests().len(), before);
 
@@ -1270,7 +1270,7 @@ async fn docker_recovery_never_republishes_a_saved_deployment_as_external() {
         .deployment_objects
         .insert("containerNamePrefix".into(), container_prefix("echo", None));
     let mut healthy = spec("healthy", false);
-    healthy.execution_mode = Some(ExecutionMode::Local);
+    healthy.execution_mode = Some(ExecutionMode::Echo);
     Catalog::new(&catalog.0)
         .save(
             &[
@@ -1625,7 +1625,7 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     };
     let (function, replacement) = (resolve(), resolve());
     let other = serde_json::from_value(json!({
-        "name": "other", "image": "unused", "executionMode": "LOCAL"
+        "name": "other", "image": "unused", "executionMode": "ECHO"
     }))
     .unwrap();
     let other =

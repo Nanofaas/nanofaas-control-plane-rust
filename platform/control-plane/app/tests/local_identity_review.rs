@@ -1,4 +1,4 @@
-//! Independent public contracts for LOCAL identity dispatch (M2 Task 5a).
+//! Independent public contracts for ECHO identity dispatch (M2 Task 5a).
 mod common;
 
 use common::{FakeUpstream, FakeUpstreamConfig, TestServer, request};
@@ -15,7 +15,7 @@ fn headers(key: Option<&str>) -> Vec<(String, String)> {
 }
 
 async fn register(server: &TestServer, endpoint: Option<&str>) {
-    let body = json!({"name":"local-review","image":"unused","executionMode":"LOCAL",
+    let body = json!({"name":"local-review","image":"unused","executionMode":"ECHO",
         "endpointUrl":endpoint,"runtimeCommand":"this-command-must-never-be-executed"});
     let answer = request(
         server.api_addr,
@@ -45,7 +45,7 @@ async fn drained(server: &TestServer) {
         }
     })
     .await
-    .expect("LOCAL ownership did not drain");
+    .expect("ECHO ownership did not drain");
 }
 
 #[tokio::test]
@@ -108,7 +108,7 @@ async fn local_ignores_endpoint_and_preserves_input_types_without_external_io() 
     assert_eq!(
         upstream.request_count(),
         0,
-        "LOCAL contacted its ignored HTTP endpoint"
+        "ECHO contacted its ignored HTTP endpoint"
     );
     server.shutdown().await;
     upstream.shutdown().await;

@@ -342,7 +342,7 @@ async fn canceled_durable_delete_clears_function_estimator_state() {
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "deleted", "image": "unused", "executionMode": "LOCAL", "maxRetries": 0
+            "name": "deleted", "image": "unused", "executionMode": "ECHO", "maxRetries": 0
         }))
         .unwrap(),
         crate::config::FunctionDefaults::default(),

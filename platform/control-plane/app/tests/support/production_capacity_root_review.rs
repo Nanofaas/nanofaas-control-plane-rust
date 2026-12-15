@@ -16,7 +16,7 @@ async fn administrative_expiry_closes_the_held_transport_and_archives_the_error(
 async fn administrative_expiry_releases_offload_input_when_the_remote_transport_drops() {
     expire_held_http_exchange("/held/v1/functions/expiring:invoke", 0, |target| {
         serde_json::json!({
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": target}
         })
     })
@@ -227,7 +227,7 @@ async fn lost_key_claim_during_publication_releases_direct_admission() {
     let state = crate::AppState::new(config.clone()).await.unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "fn", "image": "unused", "executionMode": "LOCAL", "concurrency": 1
+            "name": "fn", "image": "unused", "executionMode": "ECHO", "concurrency": 1
         }))
         .unwrap(),
         config.function_defaults,
@@ -262,7 +262,7 @@ async fn lost_key_claim_during_publication_releases_direct_admission() {
             execution_id: "stale-publication".into(),
             dispatch,
             generation,
-            input: DispatchInput::Local(Arc::from(RawValue::from_string("1".into()).unwrap())),
+            input: DispatchInput::Echo(Arc::from(RawValue::from_string("1".into()).unwrap())),
             idempotency_header: Some(HeaderValue::from_static("key")),
             trace_id: None,
             started_at: SystemTime::now(),
@@ -309,7 +309,7 @@ async fn stale_initial_context_keeps_logical_identity_while_borrowing_current_ca
         .unwrap();
         let spec = crate::resolve::resolve(
             serde_json::from_value(serde_json::json!({
-                "name": "fn", "image": "unused", "executionMode": "LOCAL",
+                "name": "fn", "image": "unused", "executionMode": "ECHO",
                 "concurrency": 1, "maxRetries": 1
             }))
             .unwrap(),
@@ -336,7 +336,7 @@ async fn stale_initial_context_keeps_logical_identity_while_borrowing_current_ca
                     execution_id: "stale-initial".into(),
                     dispatch,
                     generation: logical,
-                    input: DispatchInput::Local(Arc::from(
+                    input: DispatchInput::Echo(Arc::from(
                         RawValue::from_string("1".into()).unwrap(),
                     )),
                     idempotency_header: None,
@@ -350,7 +350,7 @@ async fn stale_initial_context_keeps_logical_identity_while_borrowing_current_ca
             )
             .unwrap();
         // Current-thread runtime: no await between spawn and these observations,
-        // so the physical lease is held but LOCAL has not executed yet.
+        // so the physical lease is held but ECHO has not executed yet.
         let physical = shared.capacity().active_generation("fn").unwrap();
         assert_ne!(physical.id, logical);
         assert_eq!(
@@ -386,7 +386,7 @@ async fn retry_uses_current_patch_limits_and_timeout_patch_preserves_throttle() 
     .unwrap();
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "fn", "image": "unused", "executionMode": "LOCAL",
+            "name": "fn", "image": "unused", "executionMode": "ECHO",
             "concurrency": 2, "maxRetries": 0
         }))
         .unwrap(),

@@ -1141,7 +1141,7 @@ async fn offload_and_callback_keep_the_first_keyed_outcome() {
             "fn",
             &peer.url(),
             json!({
-                "executionMode": "LOCAL", "endpointUrl": null, "timeoutMs": 10_000,
+                "executionMode": "ECHO", "endpointUrl": null, "timeoutMs": 10_000,
                 "offload": {"enabled": true, "mode": "ALWAYS", "targetUrl": peer.url()}
             }),
         )

@@ -17,12 +17,14 @@ use self::retry_state::retry_fits_lifetime;
 pub use crate::capacity::InvocationKind;
 use crate::capacity::{CapacityRegistry, CompletionObservation, DispatchLease, StartKind};
 use crate::config::Config;
+#[cfg(feature = "test-echo")]
 use crate::config::LogLevel;
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::ContainerdAdmission;
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::http_pool::{HttpPool, PoolConfig, PoolError, PoolPolicy};
 use crate::idempotency::{AcquireResult, IdempotencyStore};
+#[cfg(feature = "test-echo")]
 use crate::log_event::LogEvent;
 use crate::registry::DispatchSpec;
 use crate::retry::{RetryBackoff, RetryHint};
@@ -3123,7 +3125,7 @@ impl Drop for KeyedClaimGuard {
 ///
 /// A fresh sync admission's local-first payload for the ordinary pressure hop.
 ///
-/// EXTERNAL/DEPLOYMENT reuse the already serialized upstream body. LOCAL keeps
+/// EXTERNAL/DEPLOYMENT reuse the already serialized upstream body. ECHO keeps
 /// only the raw lexeme plus the deferred envelope inputs, so the live admission
 /// never retains a second payload representation; the upstream body is built
 /// only when the sync gateway actually refuses for pressure.
@@ -3131,7 +3133,8 @@ impl Drop for KeyedClaimGuard {
 #[derive(Debug, Clone)]
 pub enum OrdinaryPressureInput {
     Forwarded(Bytes),
-    Local {
+    #[cfg(feature = "test-echo")]
+    Echo {
         input: Arc<RawValue>,
         metadata: Option<BTreeMap<String, String>>,
         headers: BTreeMap<String, String>,
@@ -3145,16 +3148,17 @@ pub struct OrdinaryPressure {
     pub(crate) forward: crate::offload_api::OrdinaryCloudForward,
 }
 
-/// EXTERNAL retains the serialized upstream body; LOCAL retains the exact raw
+/// EXTERNAL retains the serialized upstream body; ECHO retains the exact raw
 /// input lexeme that becomes the identity output. The two modes never share a
 /// payload, so an EXTERNAL execution does not also retain a second copy of its
-/// input and a LOCAL execution never builds an upstream body.
+/// input and an ECHO execution never builds an upstream body.
 #[derive(Debug, Clone)]
 pub enum DispatchInput {
     External(Bytes),
     #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
     TerminalCloudHttp(Bytes),
     #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
+    #[cfg(feature = "test-echo")]
     TerminalCloudEcho(Arc<RawValue>),
     #[cfg(offload_one_shot)]
     PlannedLocal(Bytes, crate::offload_invocation::RouteFence),
@@ -3171,7 +3175,8 @@ pub enum DispatchInput {
     PlannedOrdinaryPressure(Box<OrdinaryPressure>),
     #[cfg(offload_one_shot)]
     PlannedLocalThenCloud(Bytes, Box<crate::offload_invocation::TerminalForward>),
-    Local(Arc<RawValue>),
+    #[cfg(feature = "test-echo")]
+    Echo(Arc<RawValue>),
 }
 
 impl DispatchInput {
@@ -3230,13 +3235,14 @@ impl DispatchInput {
             *self = if let Some(trigger) = offload {
                 let body = match input {
                     OrdinaryPressureInput::Forwarded(body) => body,
-                    OrdinaryPressureInput::Local {
+                    #[cfg(feature = "test-echo")]
+                    OrdinaryPressureInput::Echo {
                         input,
                         metadata,
                         headers,
                     } => {
                         let Ok(body) = upstream_body(input.as_ref(), metadata, headers) else {
-                            *self = Self::Local(input);
+                            *self = Self::Echo(input);
                             return false;
                         };
                         body.into()
@@ -3247,7 +3253,8 @@ impl DispatchInput {
             } else {
                 match input {
                     OrdinaryPressureInput::Forwarded(body) => Self::External(body),
-                    OrdinaryPressureInput::Local { input, .. } => Self::Local(input),
+                    #[cfg(feature = "test-echo")]
+                    OrdinaryPressureInput::Echo { input, .. } => Self::Echo(input),
                 }
             };
             return true;
@@ -4053,10 +4060,8 @@ struct AttemptContext {
     trace_id: Option<Arc<str>>,
 }
 
-/// Java `LocalDispatcher`: `DispatchResult.warm(InvocationResult.success(
-/// task.request().input()))`. The input is returned as the output, with no
-/// cold-start information, status, headers or encoding, and no endpoint is
-/// contacted.
+#[cfg(feature = "test-echo")]
+/// Test-only identity dispatch, without a network or managed backend.
 fn local_answer(input: Arc<RawValue>) -> TerminalAnswer {
     TerminalAnswer {
         state: TerminalState::Success,
@@ -4079,14 +4084,15 @@ async fn dispatch(
     _generation: &FunctionGeneration,
 ) -> TerminalAnswer {
     match context.spec.execution_mode {
-        ExecutionMode::Local => match context.input {
-            DispatchInput::Local(input) => {
+        #[cfg(feature = "test-echo")]
+        ExecutionMode::Echo => match context.input {
+            DispatchInput::Echo(input) => {
                 let mut event = LogEvent::new(
                     LogLevel::Debug,
-                    "it.unimib.datai.nanofaas.controlplane.dispatch.LocalDispatcher",
-                    "dispatch-local",
+                    "it.unimib.datai.nanofaas.controlplane.dispatch.EchoDispatcher",
+                    "dispatch-echo",
                 );
-                event.event = Some("dispatch-local");
+                event.event = Some("dispatch-echo");
                 event.execution_id = Some(&context.execution_id);
                 event.trace_id = context.trace_id.as_deref();
                 event.function_name = Some(&_generation.function);
@@ -4101,8 +4107,8 @@ async fn dispatch(
                 answer
             }
             _ => TerminalAnswer::error(
-                "LOCAL_INPUT_MISSING",
-                "LOCAL dispatch requires the canonical input value".to_string(),
+                "ECHO_INPUT_MISSING",
+                "ECHO dispatch requires the canonical input value".to_string(),
                 Some(500),
             ),
         },
@@ -4719,8 +4725,10 @@ async fn dispatch_attempt(
         #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
         DispatchInput::PlannedOrdinaryPressure(..) => unreachable!("resolved at admission"),
         #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
+        #[cfg(feature = "test-echo")]
         DispatchInput::TerminalCloudEcho(_) => unreachable!("terminal cloud echo stays local"),
-        DispatchInput::Local(_) => {
+        #[cfg(feature = "test-echo")]
+        DispatchInput::Echo(_) => {
             return Ok(HttpDispatch::Outcome(TerminalAnswer::error(
                 "EXTERNAL_INPUT_MISSING",
                 "EXTERNAL dispatch requires a serialized upstream body".to_string(),
@@ -5455,7 +5463,7 @@ mod tests {
         )
         .unwrap();
         let mut candidate = DispatchInput::PlannedOrdinaryPressure(Box::new(OrdinaryPressure {
-            input: OrdinaryPressureInput::Local {
+            input: OrdinaryPressureInput::Echo {
                 input: Arc::clone(&input),
                 metadata: Some(BTreeMap::from([("trace".into(), "fixture".into())])),
                 headers: BTreeMap::new(),
@@ -5465,7 +5473,7 @@ mod tests {
 
         let mut queued = candidate.clone();
         assert!(queued.resolve_ordinary_pressure(None));
-        let DispatchInput::Local(queued_input) = queued else {
+        let DispatchInput::Echo(queued_input) = queued else {
             panic!("a locally accepted input must remain local");
         };
         assert!(Arc::ptr_eq(&input, &queued_input));

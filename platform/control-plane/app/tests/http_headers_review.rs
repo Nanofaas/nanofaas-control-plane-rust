@@ -209,7 +209,7 @@ async fn timeout_header_uses_spring_integer_conversion_before_range_validation()
         "POST",
         "/v1/functions",
         &[("Content-Type".into(), "application/json".into())],
-        br#"{"name":"timeout-review","image":"unused","executionMode":"LOCAL"}"#,
+        br#"{"name":"timeout-review","image":"unused","executionMode":"ECHO"}"#,
     )
     .await;
     assert_eq!(registration.status, 201);

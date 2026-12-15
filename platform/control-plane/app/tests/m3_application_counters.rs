@@ -268,7 +268,7 @@ async fn application_counters_are_profile_neutral_and_escape_labels() {
         &serde_json::to_vec(&json!({
             "name": escaped,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "concurrency": 1,
             "queueSize": 8,
             "maxRetries": 0
@@ -364,7 +364,7 @@ async fn register_local(
         &serde_json::to_vec(&json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "concurrency": concurrency,
             "queueSize": queue_size,
             "maxRetries": max_retries
@@ -382,7 +382,7 @@ fn cold_headers() -> Vec<(String, String)> {
     ]
 }
 
-/// Normal active outcomes: a LOCAL success is warm, an EXTERNAL success with
+/// Normal active outcomes: a ECHO success is warm, an EXTERNAL success with
 /// cold headers is cold, and an EXTERNAL error is warm. One active conclusion
 /// per invocation, never a passive terminal settlement.
 #[tokio::test]
@@ -1101,7 +1101,7 @@ async fn re_registration_fences_a_late_offload(peer_status: u16, peer_body: &[u8
     let address = server.api_addr;
     let register = |policy| {
         let payload = json!({
-            "name": "fence", "image": "unused", "executionMode": "LOCAL",
+            "name": "fence", "image": "unused", "executionMode": "ECHO",
             "timeoutMs": 5000, "maxRetries": 0, "offload": policy
         });
         async move {
