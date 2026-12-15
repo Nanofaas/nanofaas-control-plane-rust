@@ -61,6 +61,10 @@ impl Fixture {
 
     pub async fn start_at(mode: Mode, addr: SocketAddr) -> Self {
         let listener = TcpListener::bind(addr).await.expect("bind pool fixture");
+        Self::from_listener(mode, listener)
+    }
+
+    pub(crate) fn from_listener(mode: Mode, listener: TcpListener) -> Self {
         let addr = listener.local_addr().expect("fixture address");
         let accepts = Arc::new(AtomicUsize::new(0));
         let paths = Arc::new(Mutex::new(Vec::new()));

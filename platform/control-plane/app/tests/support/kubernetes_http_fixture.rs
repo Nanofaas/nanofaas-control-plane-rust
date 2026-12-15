@@ -164,6 +164,39 @@ struct Responses {
     path: HashMap<String, Reply>,
 }
 
+/// A pod is reached by IP on port 8080, regardless of EndpointSlice ports.
+/// Keep the socket bound until the fixture takes ownership, including across
+/// concurrent test binaries. Linux can use separate IPs in 127/8.
+pub(crate) async fn pod_listener() -> TcpListener {
+    let [_, _, hi, lo] = std::process::id().to_be_bytes();
+    for host in 2..=254 {
+        let addr = SocketAddr::from(([127, hi, lo, host], 8080));
+        match TcpListener::bind(addr).await {
+            Ok(listener) => return listener,
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => break,
+            Err(e) => panic!("bind test pod at {addr}: {e}"),
+        }
+    }
+
+    // macOS normally has only 127.0.0.1. The socket itself serializes pods.
+    // Allow the scale-to-zero test to hold it for the full 60s idle window.
+    let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => return listener,
+            Err(e)
+                if e.kind() == io::ErrorKind::AddrInUse
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => panic!("bind test pod at {addr}: {e}"),
+        }
+    }
+}
+
 pub(crate) struct Fixture {
     pub(crate) addr: SocketAddr,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
@@ -181,6 +214,10 @@ impl Fixture {
         let listener = TcpListener::bind(address)
             .await
             .expect("bind Kubernetes fixture");
+        Self::from_listener(listener)
+    }
+
+    pub(crate) fn from_listener(listener: TcpListener) -> Self {
         let addr = listener.local_addr().expect("fixture address");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Responses::default()));

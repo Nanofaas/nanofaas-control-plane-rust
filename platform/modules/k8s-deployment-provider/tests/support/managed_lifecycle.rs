@@ -3,6 +3,7 @@
 use super::*;
 use crate::catalog_coordinator::MutationError;
 use crate::config::Config;
+use crate::kubernetes_http_fixture::pod_listener;
 use crate::registry::{FunctionUpdateRequest, RegistryError};
 use crate::resolve::resolve;
 use crate::state::AppState;
@@ -738,12 +739,7 @@ async fn ineligible_invocations_skip_kubernetes_wake_up() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let backend = Backend::start_at(
-        Mode::Normal,
-        SocketAddr::from(([127, a ^ 0x2d, b, c], 8080)),
-    )
-    .await;
+    let backend = Backend::from_listener(Mode::Normal, pod_listener().await);
     let fixture = Fixture::start().await;
     let path = managed_catalog_path(&fixture, "wake-eligibility");
     set_initial_view(
@@ -1443,12 +1439,7 @@ async fn wake_up_waits_for_downscale_and_rejects_an_old_sample_during_readiness(
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let backend = Backend::start_at(
-        Mode::Normal,
-        SocketAddr::from(([127, a ^ 0x10, b, c], 8080)),
-    )
-    .await;
+    let backend = Backend::from_listener(Mode::Normal, pod_listener().await);
     let fixture = Fixture::start().await;
     let address = backend.addr.ip().to_string();
     set_initial_view(
@@ -2001,13 +1992,7 @@ async fn expire_waiters_on_a_shared_wake_transition(expire_successor: bool) {
     use tower::ServiceExt;
 
     const LIMIT: Duration = Duration::from_secs(5);
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let address_offset = if expire_successor { 0x08 } else { 0x20 };
-    let backend = Backend::start_at(
-        Mode::Normal,
-        SocketAddr::from(([127, a ^ address_offset, b, c], 8080)),
-    )
-    .await;
+    let backend = Backend::from_listener(Mode::Normal, pod_listener().await);
     let kube = Fixture::start().await;
     let backend_ip = backend.addr.ip().to_string();
     set_initial_view(
@@ -2977,16 +2962,14 @@ async fn managed_body_timeout_and_dispatch_cancellation_release_one_replica_leas
     use tokio::{sync::watch, time::timeout};
 
     const LIMIT: Duration = Duration::from_secs(3);
-    let [_, a, b, c] = std::process::id().to_be_bytes();
     let (stalled, mut response_started) = watch::channel(false);
-    let runtime = Backend::start_at(
+    let runtime = Backend::from_listener(
         Mode::StallResponse {
             status: Some(200),
             stalled,
         },
-        SocketAddr::from(([127, a ^ 0x02, b, c], 8080)),
-    )
-    .await;
+        pod_listener().await,
+    );
     let kube = Fixture::start().await;
     let replica = runtime.addr.ip().to_string();
     set_initial_view(
@@ -3088,9 +3071,7 @@ async fn managed_retry_dispatches_original_envelope_without_mutating_the_catalog
     };
     use tower::ServiceExt;
 
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    // Runtime fixtures use the pod port on separate loopback addresses.
-    let runtime = Fixture::start_at(SocketAddr::from(([127, a ^ 0x04, b, c], 8080))).await;
+    let runtime = Fixture::from_listener(pod_listener().await);
     let fallback = Fixture::start().await;
     let fixture = Fixture::start().await;
     let replica = runtime.addr.ip().to_string();
@@ -3262,9 +3243,7 @@ async fn router_invokes_discovered_replica_over_http() {
     use crate::http_pool_fixture::{Fixture as Backend, Mode};
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
-    // NanoFaaS pods serve on 8080. Isolate parallel test processes by loopback IP.
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    let backend = Backend::start_at(Mode::Normal, SocketAddr::from(([127, a, b, c], 8080))).await;
+    let backend = Backend::from_listener(Mode::Normal, pod_listener().await);
     let fixture = Fixture::start().await;
     let address = backend.addr.ip().to_string();
     let slice = slice_json(
@@ -4517,13 +4496,8 @@ async fn queued_callback_holds_replica_until_backend_response() {
     use crate::http_pool_fixture::{Fixture as Backend, Mode};
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
-    let [_, a, b, c] = std::process::id().to_be_bytes();
     let (release, gate) = tokio::sync::watch::channel(false);
-    let backend = Backend::start_at(
-        Mode::Hold(gate),
-        SocketAddr::from(([127, a ^ 128, b, c], 8080)),
-    )
-    .await;
+    let backend = Backend::from_listener(Mode::Hold(gate), pod_listener().await);
     let fixture = Fixture::start().await;
     let address = backend.addr.ip().to_string();
     set_initial_view(
@@ -5221,11 +5195,7 @@ async fn withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
-    let [_, a, b, c] = std::process::id().to_be_bytes();
-    // Port 8080 is fixed by the runtime ABI. Reserve a different loopback
-    // address from the regular lifecycle and queued-callback fixtures.
-    let backend =
-        Backend::start_at(Mode::Normal, SocketAddr::from(([127, a ^ 64, b, c], 8080))).await;
+    let backend = Backend::from_listener(Mode::Normal, pod_listener().await);
     let fixture = Fixture::start().await;
     let address = backend.addr.ip().to_string();
     let slice = slice_json(

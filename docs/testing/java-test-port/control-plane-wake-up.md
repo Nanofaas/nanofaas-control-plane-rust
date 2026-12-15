@@ -71,7 +71,16 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --test catalog_restart binary_kubernetes_scale_zero_round_trip -- --ignored
 ```
 
-Il round trip usa la finestra di inattività di produzione.
+Il round trip usa la finestra di inattività di produzione di 60 secondi.
+I pod simulati ascoltano sulla porta 8080, come i runtime reali. Su Linux
+usano indirizzi distinti della rete di loopback. Su macOS, quando gli altri
+indirizzi non sono disponibili, i test si alternano su `127.0.0.1:8080`.
+Lasciare libera questa porta prima di avviare la suite. La prenotazione del
+socket attende fino a 120 secondi e precede la misura delle scadenze di wake-up.
+
+Eseguire in sequenza le build con provider diversi se condividono la stessa
+directory Cargo. Ogni avvio del processo figlio usa il binario presente in
+quella directory.
 
 ### Raffica durante la readiness
 
