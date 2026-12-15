@@ -140,7 +140,7 @@ async fn function_attempt_budget_keeps_java_millisecond_floor_comparison() {
     );
     wait_until_ready(management).await;
     let response = request(api, "POST", "/v1/functions", &[("Content-Type".into(), "application/json".into())],
-        br#"{"name":"duration-review","image":"unused","executionMode":"LOCAL","timeoutMs":1,"maxRetries":0}"#).await;
+        br#"{"name":"duration-review","image":"unused","executionMode":"ECHO","timeoutMs":1,"maxRetries":0}"#).await;
     assert_eq!(response.status, 400, "{}", response.text());
     assert!(
         response.text().contains("must be shorter"),

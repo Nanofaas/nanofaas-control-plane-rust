@@ -191,12 +191,12 @@ async fn served_document_is_the_versioned_m1_subset() {
             .is_some_and(|text| text.contains("idempotency"))),
         "idempotency keys must be listed as supported in 3b"
     );
-    assert!(
-        supported
-            .iter()
-            .any(|value| value.as_str().is_some_and(|text| text.contains("LOCAL"))),
-        "LOCAL identity dispatch must be listed as supported in 5a"
-    );
+    for internal in ["LOCAL", "ECHO"] {
+        assert!(
+            !document.to_string().contains(internal),
+            "{internal} leaked into public OpenAPI"
+        );
+    }
     let unavailable = document["x-nanofaas-m1"]["unavailableCapabilities"]
         .as_array()
         .expect("unavailableCapabilities");

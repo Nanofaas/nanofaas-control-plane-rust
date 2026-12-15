@@ -110,13 +110,8 @@ fn deployment_record_keeps_resource_scaling_and_concurrency_fields() {
 #[test]
 fn public_enum_names_match_java_on_the_json_wire() {
     assert_eq!(
-        to_value([
-            ExecutionMode::Local,
-            ExecutionMode::External,
-            ExecutionMode::Deployment
-        ])
-        .unwrap(),
-        json!(["LOCAL", "EXTERNAL", "DEPLOYMENT"])
+        to_value([ExecutionMode::External, ExecutionMode::Deployment]).unwrap(),
+        json!(["EXTERNAL", "DEPLOYMENT"])
     );
     assert_eq!(
         to_value([RuntimeMode::Http, RuntimeMode::Stdio, RuntimeMode::File]).unwrap(),

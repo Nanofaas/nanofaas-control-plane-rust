@@ -52,7 +52,7 @@ async fn replay_reuses_encoded_allocation_while_a_transport_frame_survives() {
         "/v1/functions",
         None,
         json!({
-            "name":"delivery-review", "image":"unused", "executionMode":"LOCAL", "maxRetries":0
+            "name":"delivery-review", "image":"unused", "executionMode":"ECHO", "maxRetries":0
         }),
     )
     .await;

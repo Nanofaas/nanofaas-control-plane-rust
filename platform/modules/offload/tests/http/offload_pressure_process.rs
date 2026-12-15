@@ -83,7 +83,7 @@ async fn assert_pressure_offloads(
         "offload": {"enabled": offload_enabled, "targetUrl": target}
     });
     let remote_spec = json!({
-        "name": "echo", "image": "unused", "executionMode": "LOCAL", "maxRetries": 0
+        "name": "echo", "image": "unused", "executionMode": "ECHO", "maxRetries": 0
     });
     let content_type = [("Content-Type".into(), "application/json".into())];
     for (addr, spec) in [(api, local_spec), (remote_api, remote_spec)] {

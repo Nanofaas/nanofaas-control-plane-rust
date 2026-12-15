@@ -969,11 +969,11 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
         "DEPLOYMENT must not be registered"
     );
 
-    // M2 Task 5a implements LOCAL identity dispatch. Registration needs no
+    // M2 Task 5a implements ECHO identity dispatch. Registration needs no
     // endpoint and invocation returns the input without contacting the
     // registered (or any) endpoint.
     let local = json!({
-        "name":"local","image":"img","executionMode":"LOCAL","maxRetries":0
+        "name":"local","image":"img","executionMode":"ECHO","maxRetries":0
     });
     let registered = request(
         server.api_addr,
@@ -984,13 +984,13 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     )
     .await;
     assert_eq!(registered.status, 201, "{}", registered.text());
-    assert_eq!(registered.json()["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(registered.json()["effectiveExecutionMode"], "ECHO");
     assert_eq!(
         request(server.api_addr, "GET", "/v1/functions/local", &[], &[])
             .await
             .status,
         200,
-        "LOCAL must be registered"
+        "ECHO must be registered"
     );
     let local_invoke = request(
         server.api_addr,
@@ -1006,7 +1006,7 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     assert_eq!(
         upstream.request_count(),
         0,
-        "LOCAL must not dispatch to the registered upstream"
+        "ECHO must not dispatch to the registered upstream"
     );
 
     // M2 Task 2b implements retry scheduling: a positive maxRetries registers.

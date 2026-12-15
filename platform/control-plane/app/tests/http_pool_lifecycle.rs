@@ -87,7 +87,7 @@ async fn register_local(server: &TestServer, name: &str, endpoint: Option<&str>)
     let mut body = json!({
         "name": name,
         "image": "img:latest",
-        "executionMode": "LOCAL",
+        "executionMode": "ECHO",
         "timeoutMs": 3_000,
         "concurrency": 4,
         "queueSize": 4,
@@ -478,7 +478,7 @@ async fn local_https_endpoint_retains_http_address_reference() {
     assert_eq!(
         fixture.accepts(),
         1,
-        "LOCAL identity dispatch must not create an outbound connection"
+        "ECHO identity dispatch must not create an outbound connection"
     );
 
     assert_eq!(delete_function(&server, "http_external").await.status, 204);
@@ -500,7 +500,7 @@ async fn local_https_endpoint_retains_http_address_reference() {
     assert_eq!(
         fixture.accepts(),
         1,
-        "the LOCAL HTTPS endpoint must retain the address reference and the HTTP pool"
+        "the ECHO HTTPS endpoint must retain the address reference and the HTTP pool"
     );
     assert_eq!(
         fixture.connection_paths()[0].len(),
@@ -515,7 +515,7 @@ async fn local_https_endpoint_retains_http_address_reference() {
     assert_eq!(delete_function(&server, "local_https").await.status, 204);
     assert!(
         wait_eofs(&fixture, 1, Duration::from_secs(2)).await,
-        "deleting LOCAL last must retire every protocol pool at the shared host/port"
+        "deleting ECHO last must retire every protocol pool at the shared host/port"
     );
 
     server.shutdown().await;
@@ -1047,7 +1047,7 @@ async fn approved_url_normalization_shares_textual_ip_reference() {
     assert_eq!(
         fixture.accepts(),
         1,
-        "D14 normalized LOCAL reference must retain the actual HTTP destination"
+        "D14 normalized ECHO reference must retain the actual HTTP destination"
     );
     assert_eq!(delete_function(&server, "replacement").await.status, 204);
     assert_eq!(delete_function(&server, "local_alias").await.status, 204);
@@ -1089,7 +1089,7 @@ async fn approved_non_http_endpoint_keeps_local_behavior_without_pool_reference(
     assert_eq!(
         fixture.paths().len(),
         1,
-        "LOCAL must not contact the endpoint"
+        "ECHO must not contact the endpoint"
     );
     server.shutdown().await;
     fixture.shutdown().await;

@@ -95,7 +95,7 @@ async fn zero_rate_refuses_before_parsing_but_preserves_ingress_bounds_and_other
         "POST",
         "/v1/functions",
         &json_headers,
-        br#"{"name":"rate-review","image":"unused","executionMode":"LOCAL","maxRetries":0}"#,
+        br#"{"name":"rate-review","image":"unused","executionMode":"ECHO","maxRetries":0}"#,
     )
     .await;
     assert_eq!(registered.status, 201, "{}", registered.text());

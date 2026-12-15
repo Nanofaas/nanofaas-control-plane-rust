@@ -81,7 +81,7 @@ descrive il perimetro dei controlli, incluse feature, macro e codice dei test.
 
 ## Primi checkpoint del porting
 
-**Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch [LOCAL](docs/testing/local-progress.md) è accettato dopo revisione indipendente: restituisce l’input, senza eseguire processi o contattare endpoint. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
+**Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch di identità è riservato ai test. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
 
 L’incremento [async-queue HTTP/ownership](docs/testing/m3-async-queue-progress.md)
 e le [metriche per funzione e percorso](docs/testing/m3-queue-admission-metrics-progress.md)
@@ -159,13 +159,26 @@ lavoro del processo; `--catalog-path PATH` lo sostituisce e
 porte; un catalogo malformato, con schema sconosciuto o oltre i limiti blocca
 l'avvio senza servire porte. Il core gestisce
 registrazione/lista/lettura/cancellazione, PATCH secondo il contratto Java,
-invocazioni LOCAL identity ed EXTERNAL con retry limitati (default Java `maxRetries: 3`), callback,
+invocazioni EXTERNAL con retry limitati (default Java `maxRetries: 3`), callback,
 stato delle esecuzioni e binding idempotente per `Idempotency-Key` non blank
 (replay condiviso, 409 pending, 410 su outcome evitto, 429 sul budget chiavi).
 Per le nuove registrazioni, `DEPLOYMENT` è il valore predefinito. In assenza
 di un provider, una richiesta valida riceve `503 SERVICE_UNAVAILABLE` anche
 se include `endpointUrl`. Per inoltrare le invocazioni a un endpoint esistente
 indicare esplicitamente `executionMode: EXTERNAL`.
+
+Prima di aggiornare un catalogo esistente, salvare una copia di
+`build/nanofaas/functions.json` o del file configurato. Con la versione
+precedente rimuovere le registrazioni `LOCAL`. Per conservarne la funzionalità
+serve un endpoint HTTP esplicito o un deployment gestito. Il server rifiuta
+`LOCAL` ed `ECHO` con HTTP 400 e interrompe il ripristino di un catalogo che
+li contiene senza modificarlo.
+
+Il trasporto `ECHO` appartiene al grafo di test di Cargo. Le suite di
+integrazione usano un processo dedicato. Per le misure end-to-end usare
+una normale build da ricetta e un worker HTTP reale. Per isolare il costo
+del control plane, i soli microbenchmark possono usare il trasporto di test.
+Non distribuire il binario che Cargo prepara per i test.
 
 Le funzioni gestite già salvate con provider non disponibile restano record di
 recupero nascosti, riservano il nome e rispondono 409
@@ -254,13 +267,12 @@ può ancora leggere l'input; non è la complessità dell'albero JSON né
 fisico possiede un guard RAII fino al drain reale del trasporto (successo,
 timeout, cancellazione, errore di dispatch o shutdown). Un rifiuto al limite
 completa l'esecuzione con il risultato warm `INPUT_CAPACITY_EXHAUSTED` e
-messaggio `canonical input reader limit reached`, senza contattare l'upstream
-né restituire l'identità LOCAL, e risponde con l'involucro di errore Java
+messaggio `canonical input reader limit reached`, senza contattare l'upstream, e risponde con l'involucro di errore Java
 (`200`, `status:"error"`, `statusCode:null`), non con un `429` inventato. La
 base viene rilasciata al settlement logico, separatamente dal drain fisico; il
 gauge diagnostico `input_references` torna a zero e callback duplicati o
-obsoleti non possono rilasciare due volte. Con `max-input-references: 1` sia
-LOCAL sia EXTERNAL falliscono prima del dispatch; con `2` un'invocazione
+obsoleti non possono rilasciare due volte. Con `max-input-references: 1` le
+invocazioni EXTERNAL falliscono prima del dispatch; con `2` un'invocazione
 ordinaria riesce e due esecuzioni non consumano il limite l'una dell'altra.
 Task 5b3 e M2 restano aperti.
 

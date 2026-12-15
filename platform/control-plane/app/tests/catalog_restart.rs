@@ -1887,7 +1887,7 @@ async fn function_patch_logs_only_the_applied_update_as_one_record() {
         let registered = post_function(
             api,
             &json!({
-                "name":name, "image":"img", "executionMode":"LOCAL",
+                "name":name, "image":"img", "executionMode":"ECHO",
                 "timeoutMs":1500, "maxRetries":0,
             }),
         )
@@ -2925,7 +2925,7 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
         let before = kube.requests().len();
         let mut external = external_body("external", &runtime.url("/invoke"));
         external["scalingConfig"] = json!({"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3});
-        let local = json!({"name":"local","image":"unused","executionMode":"LOCAL",
+        let local = json!({"name":"local","image":"unused","executionMode":"ECHO",
             "scalingConfig":{"strategy":"INTERNAL","minReplicas":0,"maxReplicas":3}});
         for (name, body) in [("local", local), ("external", external)] {
             let registered = post_function(api, &body).await;
@@ -3987,7 +3987,7 @@ async fn binary_managed_lifecycle_keeps_the_api_responsive_during_provider_io() 
     let local = post_function(
         api,
         &json!({
-            "name":"local","image":"unused","executionMode":"LOCAL"
+            "name":"local","image":"unused","executionMode":"ECHO"
         }),
     )
     .await;
@@ -4483,7 +4483,7 @@ async fn listeners_open_only_after_managed_reconciliation_finishes() {
         "namespace":"probe", "deployment":"fn-managed", "service":"fn-managed"
     });
     let entries = snapshot["functions"].as_array_mut().unwrap();
-    entries.push(json!({"spec":{"name":"local","image":"unused","executionMode":"LOCAL"}}));
+    entries.push(json!({"spec":{"name":"local","image":"unused","executionMode":"ECHO"}}));
     entries.push(json!({"spec":external_body("external", "http://127.0.0.1:1/invoke")}));
     catalog.write(&snapshot.to_string());
 
@@ -4572,7 +4572,7 @@ async fn listeners_open_only_after_managed_reconciliation_finishes() {
     assert_eq!(names(&list), ["external", "local", "managed"]);
     for (record, mode, backend) in [
         (&list[0], "EXTERNAL", None),
-        (&list[1], "LOCAL", None),
+        (&list[1], "ECHO", None),
         (&list[2], "DEPLOYMENT", Some("k8s")),
     ] {
         assert_eq!(record["requestedExecutionMode"], mode);

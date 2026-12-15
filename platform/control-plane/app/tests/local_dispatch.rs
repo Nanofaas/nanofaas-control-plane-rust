@@ -1,7 +1,7 @@
-//! M2 Task 5a: LOCAL identity dispatch over the real HTTP surface.
+//! M2 Task 5a: ECHO identity dispatch over the real HTTP surface.
 //!
 //! These tests exercise the actual Axum router and, where persistence matters,
-//! the real child process. LOCAL must reuse the accepted admission, ownership,
+//! the real child process. ECHO must reuse the accepted admission, ownership,
 //! idempotency and retention machinery; returning the input before those steps
 //! would be a shortcut, not Java parity.
 
@@ -43,7 +43,7 @@ async fn register_local(server: &TestServer, name: &str) -> HttpResponse {
         &json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0
         }),
     )
@@ -107,7 +107,7 @@ async fn local_dispatch_logs_use_the_current_invocation_context() {
         "POST",
         "/v1/functions",
         &json_headers(),
-        br#"{"name":"identity","image":"img:latest","executionMode":"LOCAL","maxRetries":0}"#,
+        br#"{"name":"identity","image":"img:latest","executionMode":"ECHO","maxRetries":0}"#,
     )
     .await;
     assert_eq!(registration.status, 201);
@@ -150,8 +150,8 @@ async fn local_dispatch_logs_use_the_current_invocation_context() {
         assert_eq!(event["schemaVersion"], 1);
         assert_eq!(event["service"], service);
         assert_eq!(event["level"], "DEBUG");
-        assert_eq!(event["event"], "dispatch-local");
-        assert_eq!(event["message"], "dispatch-local");
+        assert_eq!(event["event"], "dispatch-echo");
+        assert_eq!(event["message"], "dispatch-echo");
         assert_eq!(event["executionId"], expected_id);
         assert_eq!(event["functionName"], "identity");
         assert_eq!(event["attempt"], 1);
@@ -168,32 +168,32 @@ async fn local_registration_requires_no_endpoint_and_reports_local() {
     assert_eq!(
         response.status,
         201,
-        "LOCAL registration must not be refused: {}",
+        "ECHO registration must not be refused: {}",
         response.text()
     );
     let body = response.json();
     assert_eq!(body["name"], "identity");
-    assert_eq!(body["requestedExecutionMode"], "LOCAL");
-    assert_eq!(body["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(body["requestedExecutionMode"], "ECHO");
+    assert_eq!(body["effectiveExecutionMode"], "ECHO");
     assert!(
         body.get("endpointUrl").is_none(),
-        "LOCAL registration must not invent an endpoint: {body}"
+        "ECHO registration must not invent an endpoint: {body}"
     );
     assert!(
         body.get("deploymentBackend").is_none(),
-        "LOCAL must not carry provider recovery metadata: {body}"
+        "ECHO must not carry provider recovery metadata: {body}"
     );
 
     let fetched = request(server.api_addr, "GET", "/v1/functions/identity", &[], &[]).await;
     assert_eq!(fetched.status, 200, "{}", fetched.text());
-    assert_eq!(fetched.json()["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(fetched.json()["effectiveExecutionMode"], "ECHO");
 
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn local_invoke_preserves_raw_arbitrary_precision_input_and_ignores_endpoint() {
-    // A controlled upstream proves LOCAL never performs an outbound request,
+    // A controlled upstream proves ECHO never performs an outbound request,
     // even when the registration carries an endpointUrl.
     let upstream = FakeUpstream::start(FakeUpstreamConfig {
         status: 500,
@@ -206,14 +206,14 @@ async fn local_invoke_preserves_raw_arbitrary_precision_input_and_ignores_endpoi
         &json!({
             "name": "identity",
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "endpointUrl": upstream.url(),
             "maxRetries": 0
         }),
     )
     .await;
     assert_eq!(registration.status, 201, "{}", registration.text());
-    assert_eq!(registration.json()["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(registration.json()["effectiveExecutionMode"], "ECHO");
 
     let input = r#"{"big":9007199254740993,"exponent":1e400,"scale":0.050,"nested":{"a":[1,true,"x",null]},"neg":-12345678901234567890,"flag":false,"text":"é"}"#;
     let body = format!(r#"{{"input":{input}}}"#);
@@ -223,7 +223,7 @@ async fn local_invoke_preserves_raw_arbitrary_precision_input_and_ignores_endpoi
     assert_eq!(envelope["status"], "success");
     assert!(
         envelope["output"].as_object().is_some(),
-        "LOCAL must echo the input object: {envelope}"
+        "ECHO must echo the input object: {envelope}"
     );
     assert_eq!(envelope["error"], Value::Null);
     assert_eq!(envelope["statusCode"], Value::Null);
@@ -246,7 +246,7 @@ async fn local_invoke_preserves_raw_arbitrary_precision_input_and_ignores_endpoi
     );
     assert!(
         response.header("x-nanofaas-function-status").is_none(),
-        "LOCAL has no function-selected status envelope"
+        "ECHO has no function-selected status envelope"
     );
 
     // Give a wrongly-dispatched request a chance to reach the controlled
@@ -255,7 +255,7 @@ async fn local_invoke_preserves_raw_arbitrary_precision_input_and_ignores_endpoi
     assert_eq!(
         upstream.request_count(),
         0,
-        "LOCAL must never contact endpointUrl"
+        "ECHO must never contact endpointUrl"
     );
 
     server.shutdown().await;
@@ -423,7 +423,7 @@ async fn local_validation_and_quota_admission_are_not_bypassed() {
     server.shutdown().await;
 
     // An input that exceeds the retained-input byte limit is rejected before
-    // any LOCAL answer can be produced.
+    // any ECHO answer can be produced.
     let limited = TestServer::start(Config {
         retained_input_max_bytes: 100,
         ..in_memory_config()
@@ -504,7 +504,7 @@ async fn local_validation_and_quota_admission_are_not_bypassed() {
         65,
         "a one-byte structured input accounts for the 64-byte holder overhead"
     );
-    // Keep this a LOCAL admission regression: the EXTERNAL call only holds
+    // Keep this a ECHO admission regression: the EXTERNAL call only holds
     // the shared input budget while the identity function tries to enter.
     assert_eq!(register_local(&quota, "identity").await.status, 201);
     let rejected = invoke(&quota, "identity", None, br#"{"input":1}"#).await;
@@ -568,7 +568,7 @@ async fn repeated_local_invocations_return_every_ownership_slot_to_zero() {
         }
         assert!(
             Instant::now() < deadline,
-            "LOCAL ownership did not drain: {snapshot:?}"
+            "ECHO ownership did not drain: {snapshot:?}"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -669,7 +669,7 @@ mod persistence {
         let catalog = TempCatalog::new("restored");
         catalog.write(
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"restored","image":"img:latest",
-              "executionMode":"LOCAL","timeoutMs":30000,"concurrency":4,"queueSize":100,
+              "executionMode":"ECHO","timeoutMs":30000,"concurrency":4,"queueSize":100,
               "maxRetries":0},"deploymentMetadata":null}]}"#,
         );
         let (process, api, _management) = start(&catalog).await;
@@ -680,7 +680,7 @@ mod persistence {
         assert_eq!(
             invoked.status,
             200,
-            "a restored valid LOCAL record must be invocable: {}",
+            "a restored valid ECHO record must be invocable: {}",
             invoked.text()
         );
         assert_eq!(invoked.json()["status"], "success");
@@ -690,11 +690,11 @@ mod persistence {
         assert_eq!(
             fetched.status,
             200,
-            "a restored valid LOCAL record must be publicly available: {}",
+            "a restored valid ECHO record must be publicly available: {}",
             fetched.text()
         );
-        assert_eq!(fetched.json()["requestedExecutionMode"], "LOCAL");
-        assert_eq!(fetched.json()["effectiveExecutionMode"], "LOCAL");
+        assert_eq!(fetched.json()["requestedExecutionMode"], "ECHO");
+        assert_eq!(fetched.json()["effectiveExecutionMode"], "ECHO");
 
         stop(process).await;
     }
@@ -716,7 +716,7 @@ mod persistence {
             &json!({
                 "name": "identity",
                 "image": "img:latest",
-                "executionMode": "LOCAL",
+                "executionMode": "ECHO",
                 "endpointUrl": upstream.url(),
                 "maxRetries": 0
             }),
@@ -733,7 +733,7 @@ mod persistence {
         )
         .await;
         assert_eq!(patched.status, 200, "{}", patched.text());
-        assert_eq!(patched.json()["effectiveExecutionMode"], "LOCAL");
+        assert_eq!(patched.json()["effectiveExecutionMode"], "ECHO");
         assert_eq!(patched.json()["concurrency"], 7);
         stop(process).await;
 
@@ -741,7 +741,7 @@ mod persistence {
         let fetched = request(api, "GET", "/v1/functions/identity", &[], &[]).await;
         assert_eq!(fetched.status, 200, "{}", fetched.text());
         let fetched = fetched.json();
-        assert_eq!(fetched["effectiveExecutionMode"], "LOCAL");
+        assert_eq!(fetched["effectiveExecutionMode"], "ECHO");
         assert_eq!(fetched["concurrency"], 7);
         assert_eq!(fetched["timeoutMs"], 5000);
         assert_eq!(fetched["maxRetries"], 1);
@@ -755,7 +755,7 @@ mod persistence {
         assert_eq!(
             upstream.request_count(),
             0,
-            "LOCAL must never contact the configured endpoint, before or after restart"
+            "ECHO must never contact the configured endpoint, before or after restart"
         );
         upstream.shutdown().await;
     }

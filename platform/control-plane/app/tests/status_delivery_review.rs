@@ -61,7 +61,7 @@ async fn terminal_status_shares_bytes_without_colliding_with_invocation_or_reviv
             "/v1/functions",
             None,
             json!({
-                "name":"status-review", "image":"unused", "executionMode":"LOCAL", "maxRetries":0
+                "name":"status-review", "image":"unused", "executionMode":"ECHO", "maxRetries":0
             })
         )
         .await

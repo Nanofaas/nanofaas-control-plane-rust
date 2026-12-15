@@ -98,7 +98,7 @@ async fn local_registration_skips_kubernetes_image_validation() {
         ..Config::default()
     };
     let mut local = spec(Some(1), Some(30_000));
-    local.execution_mode = Some(ExecutionMode::Local);
+    local.execution_mode = Some(ExecutionMode::Echo);
     let resolved = resolve(local, config.function_defaults, config.max_lifetime).unwrap();
     let state = AppState::new_with_managed_provider(config, Arc::new(provider(&fixture)))
         .await
@@ -110,7 +110,7 @@ async fn local_registration_skips_kubernetes_image_validation() {
             .get_function(FUNCTION)
             .unwrap()
             .effective_execution_mode,
-        ExecutionMode::Local
+        ExecutionMode::Echo
     );
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
@@ -787,7 +787,7 @@ async fn ineligible_invocations_skip_kubernetes_wake_up() {
     wait_for_watch(&fixture, 1).await;
     assert_eq!(state.list_functions().len(), 2);
     for spec in [
-        json!({"name":"local","image":"fixture:latest","executionMode":"LOCAL"}),
+        json!({"name":"local","image":"fixture:latest","executionMode":"ECHO"}),
         json!({
             "name":"external","image":"fixture:latest","executionMode":"EXTERNAL",
             "endpointUrl":format!("http://{}/external", backend.addr),
@@ -1054,7 +1054,7 @@ async fn catalog_mutations_replace_one_snapshot_at_declared_sizes() {
             let local = |name| {
                 let mut function = spec(Some(1), Some(1_000));
                 function.name = Some(name);
-                function.execution_mode = Some(ExecutionMode::Local);
+                function.execution_mode = Some(ExecutionMode::Echo);
                 function
             };
             let functions: Vec<_> = (0..size)
@@ -1737,7 +1737,7 @@ async fn queued_wake_up_checks_the_generation_after_a_serialized_removal() {
     let resolved = resolve(initial, config.function_defaults, config.max_lifetime).unwrap();
     let unrelated = resolve(
         serde_json::from_value(
-            json!({"name":"local","image":"local:fixture","executionMode":"LOCAL"}),
+            json!({"name":"local","image":"local:fixture","executionMode":"ECHO"}),
         )
         .unwrap(),
         config.function_defaults,

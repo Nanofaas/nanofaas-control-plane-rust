@@ -19,7 +19,8 @@ def catalog_fixture():
     functions = [
         {'spec': {'name': f'function-{n:04d}', 'image': 'unused', 'command': [],
                   'env': {'PADDING': 'a' * VALUE_BYTES}, 'concurrency': 1, 'queueSize': 5,
-                  'timeoutMs': 1000, 'maxRetries': 0, 'executionMode': 'LOCAL'}}
+                  'timeoutMs': 1000, 'maxRetries': 0, 'executionMode': 'EXTERNAL',
+                  'endpointUrl': 'http://127.0.0.1:1/invoke'}}
         for n in range(FUNCTIONS)
     ]
     return json.dumps({'schemaVersion': 1, 'functions': functions},

@@ -59,6 +59,13 @@ def declarations(data, policy):
     for name, package in packages.items():
         allowed = policy["workspace_edges"].get(name, [])
         for dependency in package["dependencies"]:
+            # Cargo also builds a real child binary for integration tests.
+            # Only the host's dev graph may request the test echo transport.
+            if (name == policy["core_package"] and dependency["name"] == name
+                    and dependency["kind"] == "dev" and dependency.get("features") == ["test-echo"]):
+                continue
+            if "test-echo" in dependency.get("features", []):
+                errors.append(f"test echo transport leaks through {name} -> {dependency['name']}")
             if dependency["name"] in packages and dependency["name"] not in allowed:
                 errors.append(f"forbidden workspace dependency: {name} -> {dependency['name']} ({dependency['kind'] or 'normal'})")
     core = packages.get(policy["core_package"])
@@ -68,7 +75,13 @@ def declarations(data, policy):
         if core["features"].get("default", []):
             errors.append("core must have no default optional modules")
         reviewed_features = set(policy["known_features"]) | set(policy["standalone_features"])
-        if set(core["features"]) - {"default"} != reviewed_features:
+        features = core["features"]
+        if features.get("test-echo") != ["nanofaas-protocol/test-echo"]:
+            errors.append("unexpected test echo dependencies")
+        if any(f.split("/")[-1] == "test-echo" for key, values in features.items()
+               if key != "test-echo" for f in values):
+            errors.append("test echo enabled by a product feature")
+        if set(features) - {"default", "test-echo"} != reviewed_features:
             errors.append("core feature inventory differs from the reviewed matrix")
     return errors
 
@@ -354,13 +367,17 @@ class ViolationFixtures(unittest.TestCase):
         policy = json.loads(POLICY.read_text())
         baseline = metadata(ROOT)
         self.assertEqual(declarations(baseline, policy), [])
-        for violation in ("default", "feature", "workspace_edge"):
+        for violation in ("default", "feature", "workspace_edge", "echo_dependency", "echo_feature"):
             with self.subTest(violation=violation):
                 data = json.loads(json.dumps(baseline))
                 packages = {p["name"]: p for p in data["packages"]}
                 core = packages[policy["core_package"]]
                 if violation == "default":
                     core["features"]["default"] = ["async-queue"]
+                elif violation == "echo_dependency":
+                    next(d for d in core["dependencies"] if d["name"] == core["name"])["kind"] = None
+                elif violation == "echo_feature":
+                    core["features"]["async-queue"].append("test-echo")
                 elif violation == "feature":
                     core["features"]["unreviewed"] = []
                 else:

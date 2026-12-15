@@ -36,7 +36,7 @@ async fn register_local(server: &TestServer, name: &str) {
         serde_json::to_vec(&json!({
             "name": name,
             "image": "unused",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": 0
         }))
         .expect("registration JSON")

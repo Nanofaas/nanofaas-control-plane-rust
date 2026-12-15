@@ -43,7 +43,7 @@ async fn register_local(server: &TestServer, name: &str, max_retries: i32) -> Ht
         &json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "maxRetries": max_retries
         }),
     )

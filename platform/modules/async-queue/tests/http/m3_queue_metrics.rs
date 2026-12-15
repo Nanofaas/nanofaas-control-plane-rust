@@ -98,7 +98,7 @@ async fn register_local(
         json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "concurrency": concurrency,
             "queueSize": queue_size,
             "maxRetries": 0

@@ -419,7 +419,6 @@
           "executionMode": {
             "type": "string",
             "enum": [
-              "LOCAL",
               "EXTERNAL",
               "DEPLOYMENT"
             ]

@@ -99,7 +99,7 @@ async fn base_owner_counts_and_reader_refusal_keeps_java_error_envelope_without_
         args.push("--nanofaas.admission.profile=direct".into());
         let mut server = ServerProcess::spawn(&args, &[]);
         wait_until_ready(management).await;
-        for mode in ["LOCAL", "EXTERNAL"] {
+        for mode in ["ECHO", "EXTERNAL"] {
             let name = format!("reader-{}", mode.to_ascii_lowercase());
             let mut spec =
                 json!({"name":name,"image":"unused","executionMode":mode,"maxRetries":0});
@@ -150,7 +150,7 @@ async fn base_owner_counts_and_reader_refusal_keeps_java_error_envelope_without_
                 assert_eq!(body["status"], "success");
                 assert_eq!(
                     body["output"],
-                    if mode == "LOCAL" {
+                    if mode == "ECHO" {
                         json!(17)
                     } else {
                         json!({"value":17})

@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Test harness only. Never selected by a server recipe.
+test-echo = ["nanofaas-protocol/test-echo"]
 # Implemented optional modules. Other module ids are validated by the
 # composition tooling but intentionally have no Cargo feature yet.
 build-metadata = []
@@ -161,6 +163,9 @@ wasmi = { version = "=2.0.5", default-features = false, features = ["std", "vali
 nanofaas-containerd-transport-probe = { path = "../../../tools/containerd-transport-probe", optional = true }
 
 [dev-dependencies]
+# Integration tests launch the Cargo-built child process. Enable its test
+# transport only in the dev graph, not in cargo build or release recipes.
+nanofaas-control-plane = { path = ".", features = ["test-echo"] }
 nanofaas-core-services = { path = "../core/core-services", features = ["test-support"] }
 nanofaas-execution-runtime = { path = "../core/execution-runtime", features = ["bounded-command", "container-runtime-test", "deployment", "managed-replica-test"] }
 nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire" }

@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 default = []
+test-echo = []
 
 [dependencies]
 serde.workspace = true

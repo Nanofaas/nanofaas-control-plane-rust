@@ -106,8 +106,14 @@ async fn m1_fixture_cases_pass() {
         .iter()
         .find(|case| case.id == "register-deployment-no-endpoint")
         .expect("missing provider oracle");
+    // The pinned Java oracle predates removal of LOCAL from the public enum.
+    let bad_request = selected
+        .iter()
+        .find(|case| case.id == "register-unknown-field")
+        .expect("missing invalid registration oracle");
     for case in &selected {
         let expected = match case.id.as_str() {
+            "register-explicit-local" => &bad_request.expected,
             "register-omitted-execution-mode" | "register-explicit-deployment-with-endpoint" => {
                 &no_provider.expected
             }

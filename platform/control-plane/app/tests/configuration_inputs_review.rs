@@ -173,7 +173,7 @@ async fn configured_ingress_limit_affects_real_invocations() {
     wait_until_ready(management).await;
     let headers = vec![("Content-Type".into(), "application/json".into())];
     let registration = serde_json::to_vec(&json!({
-        "name": "config-review", "image": "unused", "executionMode": "LOCAL",
+        "name": "config-review", "image": "unused", "executionMode": "ECHO",
         "maxRetries": 0
     }))
     .unwrap();
@@ -221,7 +221,7 @@ async fn canonical_ingress_limit_also_bounds_registration_patch_and_callback() {
     wait_until_ready(management).await;
     let headers = vec![("Content-Type".into(), "application/json".into())];
     let registration =
-        br#"{"name":"config-review","image":"unused","executionMode":"LOCAL","maxRetries":0}"#;
+        br#"{"name":"config-review","image":"unused","executionMode":"ECHO","maxRetries":0}"#;
     assert!(registration.len() <= 96);
     assert_eq!(
         request(api, "POST", "/v1/functions", &headers, registration)
@@ -233,7 +233,7 @@ async fn canonical_ingress_limit_also_bounds_registration_patch_and_callback() {
         (
             "POST",
             "/v1/functions",
-            br#"{"name":"oversized","image":"unused","executionMode":"LOCAL","maxRetries":0}"#
+            br#"{"name":"oversized","image":"unused","executionMode":"ECHO","maxRetries":0}"#
                 .as_slice(),
         ),
         (
@@ -309,7 +309,7 @@ async fn raising_canonical_ingress_also_raises_the_json_codec_limit() {
     wait_until_ready(management).await;
     let headers = vec![("Content-Type".into(), "application/json".into())];
     let mut registration =
-        br#"{"name":"config-review","image":"unused","executionMode":"LOCAL","maxRetries":0}"#
+        br#"{"name":"config-review","image":"unused","executionMode":"ECHO","maxRetries":0}"#
             .to_vec();
     registration.extend_from_slice(&vec![b' '; 1_048_576]);
     let registered = request(api, "POST", "/v1/functions", &headers, &registration).await;

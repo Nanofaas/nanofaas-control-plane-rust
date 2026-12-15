@@ -103,7 +103,7 @@ async fn timeout_header_uses_spring_number_conversion_for_repeated_first_value()
         "POST",
         "/v1/functions",
         &base,
-        br#"{"name":"timeout-first","image":"unused","executionMode":"LOCAL"}"#,
+        br#"{"name":"timeout-first","image":"unused","executionMode":"ECHO"}"#,
     )
     .await;
     assert_eq!(registration.status, 201, "{}", registration.text());

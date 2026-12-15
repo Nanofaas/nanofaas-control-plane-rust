@@ -485,7 +485,7 @@ async fn identity_and_set_replicas_use_the_accepted_resource_manager() {
     assert!(provider.is_available());
     assert!(KubernetesProvider::supports(&spec));
     assert!(!KubernetesProvider::supports(&FunctionSpec {
-        execution_mode: Some(ExecutionMode::Local),
+        execution_mode: Some(ExecutionMode::Echo),
         ..spec.clone()
     }));
 

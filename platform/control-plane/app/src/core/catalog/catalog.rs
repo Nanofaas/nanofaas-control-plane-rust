@@ -1,8 +1,7 @@
 //! Bounded durable catalog format and atomic filesystem storage (M2 Task 4a).
 //!
 //! This module is deliberately storage-only: it does not start a catalog, wire
-//! configuration, mutate a live registry, interpret a provider, or implement
-//! LOCAL execution. Task 4b owns that transaction and startup integration.
+//! configuration, mutate a live registry, interpret a provider or dispatch work.
 //!
 //! # Format
 //!
@@ -16,10 +15,8 @@
 //! original `FunctionSpec` (including explicit nulls and arbitrary-precision
 //! resource values) plus `DeploymentMetadata`: requested/effective execution
 //! mode, backend id, degradation reason, effective endpoint, deployment objects
-//! and desired replicas. Storage accepts every valid Java schema mode, including
-//! DEPLOYMENT and LOCAL records that the current runtime cannot yet dispatch;
-//! Task 4b turns an unavailable provider restore into an explicit unavailable
-//! state rather than silently converting or dropping the record.
+//! and desired replicas. Unknown modes fail decoding before publication. A managed
+//! record without its provider is retained in an explicitly unavailable state.
 //!
 //! Java constructor/default semantics are preserved on load: a missing or null
 //! `deploymentMetadata` becomes `nonManaged(spec.executionMode, spec.endpointUrl)`;
@@ -1201,7 +1198,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.join("functions.json");
         let mut local = spec("local");
-        local.execution_mode = Some(ExecutionMode::Local);
+        local.execution_mode = Some(ExecutionMode::Echo);
         let local = CatalogEntry::new(local, None);
         let catalog = Catalog::new(&path);
 
@@ -1214,7 +1211,7 @@ mod tests {
                 .iter()
                 .find(|entry| entry.spec.name.as_deref() == Some("local"))
                 .map(|entry| entry.deployment_metadata.effective_execution_mode),
-            Some(Some(ExecutionMode::Local))
+            Some(Some(ExecutionMode::Echo))
         );
         assert_eq!(
             loaded

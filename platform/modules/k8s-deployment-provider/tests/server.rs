@@ -183,7 +183,6 @@ fn execution_mode(value: Option<&str>) -> Option<ExecutionMode> {
     match value {
         Some("DEPLOYMENT") => Some(ExecutionMode::Deployment),
         Some("EXTERNAL") => Some(ExecutionMode::External),
-        Some("LOCAL") => Some(ExecutionMode::Local),
         None => None,
         Some(other) => panic!("unexpected fixture execution mode {other}"),
     }

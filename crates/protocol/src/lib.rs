@@ -22,7 +22,8 @@ pub type FunctionEnv = indexmap::IndexMap<String, String>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionMode {
-    Local,
+    #[cfg(feature = "test-echo")]
+    Echo,
     External,
     Deployment,
 }

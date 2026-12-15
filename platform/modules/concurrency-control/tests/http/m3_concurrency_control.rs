@@ -157,7 +157,7 @@ async fn advanced_metrics_cover_all_five_modes_and_are_lazy() {
         ("sojourn", sojourn_control()),
     ] {
         assert_eq!(
-            register_control(&server, name, "LOCAL", None, 8, 100, control)
+            register_control(&server, name, "ECHO", None, 8, 100, control)
                 .await
                 .status,
             201
@@ -262,7 +262,7 @@ async fn basic_profile_never_exports_controller_decision_gauges() {
         register_control(
             &server,
             "basic-controller",
-            "LOCAL",
+            "ECHO",
             None,
             8,
             100,

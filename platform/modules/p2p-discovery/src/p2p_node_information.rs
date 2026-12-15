@@ -749,7 +749,7 @@ mod tests {
         let limited_functions = (0..100)
             .map(|index| FunctionInfo {
                 name: format!("fn{index}"),
-                execution_mode: ExecutionMode::Local,
+                execution_mode: ExecutionMode::External,
                 image: Some("x".repeat(4_000)),
                 backend: None,
             })
@@ -779,7 +779,7 @@ mod tests {
         let mut info = decode_fixture(0);
         info.functions.data = Some(vec![FunctionInfo {
             name: " \t".to_owned(),
-            execution_mode: ExecutionMode::Local,
+            execution_mode: ExecutionMode::External,
             image: None,
             backend: None,
         }]);
@@ -933,7 +933,7 @@ mod tests {
         let functions = (0..100)
             .map(|index| FunctionInfo {
                 name: format!("fn{index}"),
-                execution_mode: ExecutionMode::Local,
+                execution_mode: ExecutionMode::External,
                 image: Some("x".repeat(4_000)),
                 backend: None,
             })

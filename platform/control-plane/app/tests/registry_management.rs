@@ -350,16 +350,16 @@ async fn experimental_refusals_precede_registration() {
     }
     assert_eq!(server.state.registry_stats().functions, 0);
 
-    // M2 Task 5a implements LOCAL identity dispatch: no endpoint is required
+    // M2 Task 5a implements ECHO identity dispatch: no endpoint is required
     // and registration succeeds.
     let local = post_function(
         &server,
-        &json!({"name": "local", "image": "img", "executionMode": "LOCAL", "maxRetries": 0}),
+        &json!({"name": "local", "image": "img", "executionMode": "ECHO", "maxRetries": 0}),
     )
     .await;
-    assert_eq!(local.status, 201, "LOCAL: {}", local.text());
-    assert_eq!(local.json()["requestedExecutionMode"], "LOCAL");
-    assert_eq!(local.json()["effectiveExecutionMode"], "LOCAL");
+    assert_eq!(local.status, 201, "ECHO: {}", local.text());
+    assert_eq!(local.json()["requestedExecutionMode"], "ECHO");
+    assert_eq!(local.json()["effectiveExecutionMode"], "ECHO");
 
     // M2 Task 2b implements retry scheduling: the Java default 3 and an
     // explicit positive value register normally instead of being refused.

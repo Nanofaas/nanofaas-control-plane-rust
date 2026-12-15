@@ -82,7 +82,7 @@ async fn register_local(
         &serde_json::to_vec(&json!({
             "name": name,
             "image": "img:latest",
-            "executionMode": "LOCAL",
+            "executionMode": "ECHO",
             "concurrency": concurrency,
             "queueSize": queue_size,
             "maxRetries": max_retries
@@ -217,7 +217,7 @@ async fn basic_profile_exports_latency_and_e2e_summaries_only() {
     );
     assert!(
         value(&metrics, "function_e2e_latency_ms_seconds_sum", &labels) >= 0.0,
-        "whole-millisecond truncation may make a LOCAL e2e sample zero"
+        "whole-millisecond truncation may make a ECHO e2e sample zero"
     );
 
     for denied in [

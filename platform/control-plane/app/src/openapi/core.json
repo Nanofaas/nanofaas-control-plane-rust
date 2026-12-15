@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency, durable-catalog and LOCAL identity-dispatch increments, and the optional asynchronous enqueue operation. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. LOCAL registration needs no endpoint, and LOCAL invocation returns the canonical input as the output without contacting endpointUrl or runtimeCommand. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT and replica routes require a managed deployment provider. The asynchronous queue requires its module. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. A GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second) guards only POST :invoke and :enqueue before JSON parsing: a refusal is an empty 429 with Retry-After: 1, while a declared or streamed oversized body remains the outer filter's empty 413. Invocation path matching follows the pinned Spring PathPattern: literal matrix parameters are stripped from each raw segment before percent-decoding, an encoded %3B remains part of the captured name, an empty captured name still matches the mixed capture-plus-literal suffix, and the query string is preserved. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency and durable-catalog increments, and the optional asynchronous enqueue operation. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT and replica routes require a managed deployment provider. The asynchronous queue requires its module. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. A GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second) guards only POST :invoke and :enqueue before JSON parsing: a refusal is an empty 429 with Retry-After: 1, while a declared or streamed oversized body remains the outer filter's empty 413. Invocation path matching follows the pinned Spring PathPattern: literal matrix parameters are stripped from each raw segment before percent-decoding, an encoded %3B remains part of the captured name, an empty captured name still matches the mixed capture-plus-literal suffix, and the query string is preserved. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -25,11 +25,10 @@
     "supportedCapabilities": [
       "EXTERNAL execution",
       "EXTERNAL retry scheduling (Java default maxRetries=3; capped exponential backoff with equal jitter and unmarked 429/503 Retry-After hints)",
-      "LOCAL identity dispatch (registration needs no endpoint; invocation returns the canonical raw input lexeme as the output and performs no outbound request)",
       "GET /openapi.yaml",
       "internal callback completion (attempt fencing, retry preparation and terminal selection)",
       "idempotency keys scoped by (function name, key)",
-      "durable function catalog with atomic publication and startup restore, including available restored LOCAL records",
+      "durable function catalog with atomic publication and startup restore",
       "PATCH /v1/functions/{name} for concurrency, timeoutMs, maxRetries and concurrencyControl",
       "unavailable managed recovery records hidden from public get/list and refused with 409 FUNCTION_APPLICATION_PENDING"
     ],
@@ -46,18 +45,13 @@
   },
   "x-nanofaas-m2": {
     "increment": "5b3c2",
-    "scope": "Implemented callback, retry, idempotency, durable catalog, LOCAL identity dispatch, D12 text charsets, twenty-seven canonical startup inputs, the GLOBAL rate limiter, shared terminal delivery serialization and per-execution physical reader accounting; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
+    "scope": "Implemented callback, retry, idempotency, durable catalog, D12 text charsets, twenty-seven canonical startup inputs, the GLOBAL rate limiter, shared terminal delivery serialization and per-execution physical reader accounting; remaining configuration and aggregate resource ownership remain M2 work, while queues and deployment providers remain subsequent milestones",
     "implemented": [
-      "per-execution retained-input physical reader cap (nanofaas.invocation-capacity.max-input-references, NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES) counts the canonical base owner plus every in-flight physical attempt with native RAII release; a reader refused at the cap completes warm INPUT_CAPACITY_EXHAUSTED before upstream dispatch or LOCAL identity, retries cannot exceed the cap while a prior transport still holds input, and duplicate/stale callbacks cannot double-release a guard; this limits readers, not heap, ingress or output bytes",
+      "per-execution retained-input physical reader cap (nanofaas.invocation-capacity.max-input-references, NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES) counts the canonical base owner plus every in-flight physical attempt with native RAII release; a reader refused at the cap completes warm INPUT_CAPACITY_EXHAUSTED before upstream dispatch, retries cannot exceed the cap while a prior transport still holds input, and duplicate/stale callbacks cannot double-release a guard; this limits readers, not heap, ingress or output bytes",
       "terminal GET execution-status envelopes share one encoded body while a delivery still holds it; every request consults the outcome store first, live status is never cached, invocation and status views use distinct cache keys, and the wire schema is unchanged",
       "GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second, NANOFAAS_RATE_MAXPERSECOND) for POST :invoke/:enqueue before JSON parsing; signed int with zero/negative limits refusing invocations without failing startup; empty 429 with Retry-After: 1 after a bounded, non-collecting body drain; declared and streamed oversized bodies remain 413; Spring PathPattern matrix-parameter and empty-capture semantics preserved before routing",
       "Twenty-seven canonical startup properties/environment inputs with CLI precedence, checked normalization, nanosecond-precise store/retry durations, a shared JSON body limit for registration, PATCH and callback, the GLOBAL rate limit and the per-execution physical reader cap; remaining settings are explicitly unsupported",
       "D12: seven declared text/plain charsets with Java/Netty replacement and BOM behavior; unsupported declared plaintext charsets return EXTERNAL_ERROR HTTP 502",
-      "LOCAL registration needs no endpoint and reports requested/effective LOCAL",
-      "LOCAL invocation returns the canonical raw input lexeme as the output; arbitrary-precision numbers, nested objects/arrays and every scalar survive unchanged",
-      "LOCAL ignores endpointUrl/runtimeCommand and performs zero outbound requests, including when an endpoint is registered",
-      "LOCAL still acquires execution, input, waiter and physical concurrency ownership and uses the shared settlement, idempotency and retention path",
-      "a restored valid LOCAL catalog record becomes available after restart; PATCH preserves LOCAL",
       "POST /v1/internal/executions/{executionId}:complete",
       "positive X-Dispatch-Attempt fencing against the current attempt",
       "callback-selected statusCode, headers and encoding forwarded to the waiting caller",
@@ -125,7 +119,7 @@
       },
       "post": {
         "summary": "Register a function",
-        "description": "Accepts EXTERNAL and LOCAL functions with the Java default maxRetries=3 or any validated non-negative value. timeoutMs x (maxRetries + 1) must fit the execution lifetime. LOCAL does not require endpointUrl. Without a managed provider, DEPLOYMENT (the default) returns 503 before registry mutation, even with endpointUrl. Select EXTERNAL explicitly to forward to an endpoint. An acknowledged registration is persisted atomically before the visible commit. A pre-rename failure leaves the previous catalog and registry intact. A name reserved by an unavailable managed recovery record returns 409 FUNCTION_APPLICATION_PENDING. Image registry validation (Java 422/424) is not implemented.",
+        "description": "Accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value. timeoutMs x (maxRetries + 1) must fit the execution lifetime. Without a managed provider, DEPLOYMENT (the default) returns 503 before registry mutation, even with endpointUrl. Select EXTERNAL explicitly to forward to an endpoint. An acknowledged registration is persisted atomically before the visible commit. A pre-rename failure leaves the previous catalog and registry intact. A name reserved by an unavailable managed recovery record returns 409 FUNCTION_APPLICATION_PENDING. Image registry validation (Java 422/424) is not implemented.",
         "operationId": "registerFunction",
         "requestBody": {
           "required": true,
@@ -345,7 +339,7 @@
     "/v1/functions/{name}:invoke": {
       "post": {
         "summary": "Invoke a function synchronously",
-        "description": "Dispatches one EXTERNAL or LOCAL invocation and waits for the caller's budget. LOCAL returns the canonical input immediately without contacting endpointUrl, while still acquiring admission, ownership, idempotency and retention semantics. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path. Unmarked EXTERNAL text/plain responses support UTF-8 (default), US-ASCII, ISO-8859-1, UTF-16/LE/BE and windows-1252, including their JDK aliases. Other declared plaintext charsets produce EXTERNAL_ERROR HTTP 502 (D12); marked runtime envelopes retain JSON-byte decoding.",
+        "description": "Dispatches one invocation and waits for the caller's budget. The caller's timeout does not cancel the shared execution. An Idempotency-Key binds the (function name, key) pair: a replay returns the original execution's archived result without a second dispatch, a duplicate pending claim waits up to the function timeout, and an evicted keyed outcome returns 410. A blank key follows the unkeyed path. Unmarked EXTERNAL text/plain responses support UTF-8 (default), US-ASCII, ISO-8859-1, UTF-16/LE/BE and windows-1252, including their JDK aliases. Other declared plaintext charsets produce EXTERNAL_ERROR HTTP 502 (D12); marked runtime envelopes retain JSON-byte decoding.",
         "operationId": "invokeFunctionSync",
         "parameters": [
           {
@@ -749,16 +743,15 @@
           },
           "endpointUrl": {
             "type": "string",
-            "description": "HTTP endpoint of the function, required for EXTERNAL execution mode; LOCAL ignores it"
+            "description": "HTTP endpoint of the function, required for EXTERNAL execution mode"
           },
           "executionMode": {
             "type": "string",
             "enum": [
-              "LOCAL",
               "EXTERNAL",
               "DEPLOYMENT"
             ],
-            "description": "Omitted mode resolves to DEPLOYMENT. DEPLOYMENT requires a managed deployment provider. LOCAL returns the invocation input and never contacts an endpoint."
+            "description": "Omitted mode resolves to DEPLOYMENT. DEPLOYMENT requires a managed deployment provider."
           },
           "runtimeMode": {
             "type": "string",
@@ -868,7 +861,6 @@
           "requestedExecutionMode": {
             "type": "string",
             "enum": [
-              "LOCAL",
               "EXTERNAL",
               "DEPLOYMENT"
             ]
@@ -876,7 +868,6 @@
           "effectiveExecutionMode": {
             "type": "string",
             "enum": [
-              "LOCAL",
               "EXTERNAL",
               "DEPLOYMENT"
             ]

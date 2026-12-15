@@ -996,7 +996,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         Ok(input) => input,
         Err(response) => return *response,
     };
-    // The canonical input owns its copy of the raw lexeme (LOCAL) or the
+    // The canonical input owns its copy of the raw lexeme (ECHO) or the
     // forwarded body (EXTERNAL). Release the parsed ingress view and the
     // original request buffer before the caller wait so both are not retained
     // while a detached execution is still running.
@@ -1162,7 +1162,7 @@ async fn resolve_keyed_lookup(
 
 /// Builds the canonical input owned by the execution coordinator.
 ///
-/// LOCAL retains the exact raw input lexeme as the identity output: it never
+/// ECHO retains the exact raw input lexeme as the identity output: it never
 /// builds an upstream body, reads caller headers for forwarding, or touches the
 /// registered endpoint. EXTERNAL keeps the accepted serialized upstream body.
 /// Managed and external HTTP attempts use the same upstream request envelope.
@@ -1173,9 +1173,10 @@ fn dispatch_input(
     headers: &HeaderMap,
 ) -> Result<DispatchInput, ()> {
     match dispatch.execution_mode {
-        ExecutionMode::Local => {
+        #[cfg(feature = "test-echo")]
+        ExecutionMode::Echo => {
             let owned = RawValue::from_string(input.get().to_string()).map_err(|_| ())?;
-            Ok(DispatchInput::Local(Arc::from(owned)))
+            Ok(DispatchInput::Echo(Arc::from(owned)))
         }
         ExecutionMode::External | ExecutionMode::Deployment => {
             upstream_body(input, metadata, filtered_caller_headers(headers))
@@ -1206,7 +1207,8 @@ fn fresh_sync_input(
         match ingress.select_validated(name, generation, input, headers, hop) {
             Ok(None) => {}
             Ok(Some(route)) => {
-                if dispatch.execution_mode == ExecutionMode::Local {
+                #[cfg(feature = "test-echo")]
+                if dispatch.execution_mode == ExecutionMode::Echo {
                     return Err(Box::new(service_unavailable()));
                 }
                 let body = upstream_body(input, metadata, filtered_caller_headers(headers))
@@ -1258,7 +1260,8 @@ fn fresh_sync_input(
                         .map_err(|()| Box::new(bad_request()))?;
                     return Ok(match input {
                         DispatchInput::External(body) => DispatchInput::TerminalCloudHttp(body),
-                        DispatchInput::Local(value) => DispatchInput::TerminalCloudEcho(value),
+                        #[cfg(feature = "test-echo")]
+                        DispatchInput::Echo(value) => DispatchInput::TerminalCloudEcho(value),
                         _ => unreachable!("ordinary input is always local or HTTP"),
                     });
                 }
@@ -1319,7 +1322,7 @@ fn fresh_sync_input(
 /// Builds the local-first payload for an ordinary pressure admission.
 ///
 /// EXTERNAL/DEPLOYMENT serialize the upstream body once and reuse those exact
-/// bytes for either path. LOCAL retains only the raw lexeme plus the deferred
+/// bytes for either path. ECHO retains only the raw lexeme plus the deferred
 /// envelope parts; the serialized body is built only on an actual pressure
 /// redirect, so live admission never stores two payload representations.
 #[cfg(all(feature = "ordinary-offload-preview", feature = "sync-queue"))]
@@ -1330,9 +1333,10 @@ fn ordinary_pressure_input(
     headers: &HeaderMap,
 ) -> Result<crate::invocation::OrdinaryPressureInput, ()> {
     match dispatch.execution_mode {
-        ExecutionMode::Local => {
+        #[cfg(feature = "test-echo")]
+        ExecutionMode::Echo => {
             let owned = RawValue::from_string(input.get().to_string()).map_err(|_| ())?;
-            Ok(crate::invocation::OrdinaryPressureInput::Local {
+            Ok(crate::invocation::OrdinaryPressureInput::Echo {
                 input: Arc::from(owned),
                 metadata,
                 headers: filtered_caller_headers(headers),
@@ -3160,7 +3164,7 @@ mod tests {
             Request::post("/v1/functions")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"name":"echo","image":"unused","executionMode":"LOCAL"}"#,
+                    r#"{"name":"echo","image":"unused","executionMode":"ECHO"}"#,
                 ))
                 .unwrap()
         };

@@ -1348,6 +1348,7 @@ dependencies = [
  "kube",
  "libc",
  "nanofaas-containerd-transport-probe",
+ "nanofaas-control-plane",
  "nanofaas-core-api",
  "nanofaas-core-services",
  "nanofaas-execution-runtime",

@@ -526,7 +526,7 @@ mod tests {
             (0..100)
                 .map(|index| FunctionInfo {
                     name: format!("fn{index}"),
-                    execution_mode: ExecutionMode::Local,
+                    execution_mode: ExecutionMode::External,
                     image: Some("x".repeat(4_000)),
                     backend: None,
                 })

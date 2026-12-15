@@ -136,7 +136,7 @@ fn scratch_dir(prefix: &str) -> std::path::PathBuf {
 fn spec(name: &str) -> crate::resolve::ResolvedFunctionSpec {
     crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": name, "image": "unused", "executionMode": "LOCAL",
+            "name": name, "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "maxRetries": 0
         }))
         .unwrap(),

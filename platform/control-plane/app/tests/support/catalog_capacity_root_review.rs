@@ -46,7 +46,7 @@ async fn capacity_notification_releases_the_catalog_transaction_lock() {
     );
     let spec = crate::resolve::resolve(
         serde_json::from_value(serde_json::json!({
-            "name": "fn", "image": "unused", "executionMode": "LOCAL",
+            "name": "fn", "image": "unused", "executionMode": "ECHO",
             "concurrency": 1, "maxRetries": 0
         }))
         .unwrap(),
@@ -175,7 +175,7 @@ async fn cancelled_registration_adopts_capacity_acquired_during_durable_save() {
         tokio::spawn(async move {
             let spec = crate::resolve::resolve(
                 serde_json::from_value(serde_json::json!({
-                    "name": "adopted", "image": "unused", "executionMode": "LOCAL",
+                    "name": "adopted", "image": "unused", "executionMode": "ECHO",
                     "concurrency": 1, "maxRetries": 0
                 }))
                 .unwrap(),

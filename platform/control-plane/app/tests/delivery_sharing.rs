@@ -54,7 +54,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn local_spec(name: &str) -> Value {
-    json!({"name": name, "image": "unused", "executionMode": "LOCAL", "maxRetries": 0})
+    json!({"name": name, "image": "unused", "executionMode": "ECHO", "maxRetries": 0})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -43,7 +43,7 @@ async fn start(id: &str, seed: Option<SocketAddr>) -> MembershipRuntime {
     };
     let marker = resolve(
         serde_json::from_value(json!({
-            "name":format!("node-{id}"),"image":"unused","executionMode":"LOCAL"
+            "name":format!("node-{id}"),"image":"unused","executionMode":"ECHO"
         }))
         .unwrap(),
         config.function_defaults,
