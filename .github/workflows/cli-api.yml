@@ -31,10 +31,15 @@ jobs:
       - name: Resolve Java CLI reference
         id: java
         env:
+          EVENT: ${{ github.event_name }}
           PINNED_JAVA_SHA: ${{ inputs.java-sha }}
         run: |
           sha="$PINNED_JAVA_SHA"
           if [[ -z "$sha" ]]; then
+            if [[ "$EVENT" != schedule && "$EVENT" != workflow_dispatch ]]; then
+              echo "PR and release checks require a pinned Java commit" >&2
+              exit 1
+            fi
             ref="$(git ls-remote --exit-code https://github.com/Nanofaas/nanofaas.git refs/heads/main)"
             read -r sha _ <<< "$ref"
           fi
