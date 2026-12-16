@@ -386,13 +386,19 @@ async fn generated_identity_survives_corrupt_state_and_an_idle_restart() {
 
 #[cfg(feature = "p2p-discovery")]
 async fn assert_admin_hidden(api: SocketAddr) {
-    for method in ["GET", "PATCH"] {
+    for (method, path) in [
+        ("GET", "/v1/admin/p2p"),
+        ("GET", "/v1/admin/p2p/"),
+        ("GET", "/v1/admin/p2p/config"),
+        ("PATCH", "/v1/admin/p2p/config"),
+        ("PUT", "/v1/admin/p2p/peers/unknown/information"),
+    ] {
         let response = request(
             api,
             method,
-            "/v1/admin/p2p/config",
+            path,
             &[("Content-Type".into(), "application/json".into())],
-            b"{}",
+            b"invalid json",
         )
         .await;
         assert_eq!(response.status, 404);
