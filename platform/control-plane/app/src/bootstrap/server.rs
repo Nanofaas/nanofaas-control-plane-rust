@@ -92,6 +92,9 @@ pub async fn serve_with_shutdown(
     #[cfg(feature = "p2p-membership-preview")]
     let application = match p2p.as_ref().and_then(|runtime| runtime.admin_routes()) {
         Some(admin) => application.merge(admin),
+        #[cfg(feature = "p2p-discovery")]
+        None => application.merge(crate::p2p_membership_runtime::disabled_admin_routes()),
+        #[cfg(not(feature = "p2p-discovery"))]
         None => application,
     };
     #[cfg(offload_one_shot)]
