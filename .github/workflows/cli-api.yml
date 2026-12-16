@@ -31,28 +31,37 @@ jobs:
       - name: Resolve Java CLI reference
         id: java
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PINNED_JAVA_SHA: ${{ inputs.java-sha }}
         run: |
+          # The platform will reuse the old Java name. Follow the original repository by ID.
+          java_id=1141798325
+          identity="$(gh api "repositories/$java_id" --jq '[.id,.full_name] | @tsv')"
+          IFS=$'\t' read -r id repository <<< "$identity"
+          if [[ "$id" != "$java_id" || ! "$repository" =~ ^Nanofaas/[A-Za-z0-9._-]+$ ]]; then
+            echo "Unexpected Java repository identity" >&2
+            exit 1
+          fi
           sha="$PINNED_JAVA_SHA"
           if [[ -z "$sha" ]]; then
             if [[ "$EVENT" != schedule && "$EVENT" != workflow_dispatch ]]; then
               echo "PR and release checks require a pinned Java commit" >&2
               exit 1
             fi
-            ref="$(git ls-remote --exit-code https://github.com/Nanofaas/nanofaas.git refs/heads/main)"
-            read -r sha _ <<< "$ref"
+            sha="$(gh api "repositories/$java_id/commits/main" --jq .sha)"
           fi
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Could not resolve a full Java reference SHA" >&2
             exit 1
           fi
-          echo "Java CLI reference: $sha"
+          echo "Java CLI reference: $repository at $sha"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Checkout resolved Java CLI oracle
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Nanofaas/nanofaas
+          repository: ${{ steps.java.outputs.repository }}
           ref: ${{ steps.java.outputs.sha }}
           path: target/java-reference
           persist-credentials: false
