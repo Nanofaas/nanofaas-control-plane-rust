@@ -409,12 +409,11 @@ la ricetta e il percorso di un checkout Rust pulito.
 
 ```sh
 ./gradlew assembleRecipe -Precipe=../nanofaas-rust/recipes/gradle/local-demo-rust.yaml \
-  -PnanofaasRustDir=../nanofaas-rust \
-  -PnanofaasGradlePluginDir=../nanofaas-gradle-plugin
+  -PnanofaasRustDir=../nanofaas-rust
 ```
 
-Per collaudare un checkout del plugin si usa l’opzione
-`nanofaasGradlePluginDir` mostrata sopra. `assembleRecipe` produce
+Per collaudare una versione locale del plugin dal checkout Java, aggiungi
+`-PnanofaasGradlePluginDir=/percorso/assoluto`. `assembleRecipe` produce
 il binario, il manifest e le immagini locali. Per pubblicare, aggiungi
 `registry.repository` e `registry.tag` alla ricetta ed esegui
 `publishRecipe` con le stesse opzioni. Il report registra le identità
@@ -423,7 +422,8 @@ dimostrativa è pronta per l’assembly locale. Il registry viene scelto
 da chi esegue la pubblicazione.
 
 Nel checkout Rust il wrapper Gradle delega le ricette native a `xtask`.
-Per le ricette Gradle, `nanofaasPluginVersion` seleziona il plugin pubblicato.
+Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.9`
+dal Gradle Plugin Portal.
 Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
 `-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
 anche quando è configurata una release.
