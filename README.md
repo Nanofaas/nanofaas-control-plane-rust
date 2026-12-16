@@ -422,7 +422,15 @@ di origine Rust e i digest delle immagini pubblicate. La ricetta
 dimostrativa è pronta per l’assembly locale. Il registry viene scelto
 da chi esegue la pubblicazione.
 
-Gradle resta negli SDK e negli altri componenti Java originali. Le prove
+Nel checkout Rust il wrapper Gradle delega le ricette native a `xtask`.
+Per le ricette Gradle, `nanofaasPluginVersion` seleziona il plugin pubblicato.
+Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
+`-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
+anche quando è configurata una release.
+
+I [confronti con le implementazioni Java](tools/java-oracles/README.md)
+richiedono `JAVA_REPO` per indicare il checkout con i commit di riferimento.
+Le prove
 EXTERNAL con [Rust, Python, Go, JavaScript, Java Lite e Java Spring invariati](docs/testing/sdk-compatibility-progress.md)
 coprono invocazioni HTTP, retry, callback e replay con chiave di idempotenza.
 

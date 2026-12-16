@@ -25,7 +25,7 @@ and JAR hashes. Native source, lock and result hashes are in provenance.
 
 ```bash
 python3 tools/java-oracles/k8s-kubeconfig-selection/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk-25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk-25 \
   --jar-dir /path/to/fabric8-and-jackson-jars \
   --jar-dir /path/to/spring-jars \
   --output /tmp/nanofaas-kubeconfig-selection-replay

@@ -28,7 +28,7 @@ compares the output byte-for-byte. It never writes to the Java checkout.
 
 ```sh
 python3 -I tools/java-oracles/concurrency-budget-allocation/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk \
   --output /tmp/nanofaas-budget-allocation-replay
 ```
 

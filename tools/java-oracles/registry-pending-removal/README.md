@@ -26,7 +26,7 @@ managed records must still pass the separate startup reconciliation path.
 
 ```sh
 python3 tools/java-oracles/registry-pending-removal/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /path/to/jdk-25 \
   --jar-dir /path/to/verified-jackson-jars \
   --jar-dir /path/to/verified-spring-and-validation-jars \

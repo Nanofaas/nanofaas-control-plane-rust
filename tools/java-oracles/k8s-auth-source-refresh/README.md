@@ -27,7 +27,7 @@ Results SHA-256:
 
 ```bash
 python3 tools/java-oracles/k8s-auth-source-refresh/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk-25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk-25 \
   --jar-dir /path/to/fabric8-and-jackson-jars \
   --jar-dir /path/to/spring-jars \
   --output /tmp/nanofaas-auth-source-refresh-replay

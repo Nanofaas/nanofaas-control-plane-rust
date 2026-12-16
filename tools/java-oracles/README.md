@@ -1,5 +1,15 @@
 # Optional Java differential oracles
 
+For probes that read Java sources, export `JAVA_REPO` from the Rust root.
+Use the Java control-plane clone with the historical commits available.
+The directory name and current branch are irrelevant for probes using
+`git show` or `git archive`. For example, check the one-shot baseline with
+
+```sh
+export JAVA_REPO=/absolute/path/to/nanofaas-control-plane-java
+git -C "$JAVA_REPO" rev-parse --verify '8a681ff4a83badd28f8350f68f227737e8cb5ce8^{commit}'
+```
+
 These tools generate test expectations from the pinned Java dependency versions.
 They are not part of the Rust build or a runtime dependency. SDKs remain unchanged.
 
@@ -71,7 +81,7 @@ recorded JDK and the Java checkout at the pinned commit:
 
 ```sh
 oracle_dir=/tmp/nanofaas-config-oracle
-java_source=../nanofaas
+java_source="${JAVA_REPO:?Set JAVA_REPO}"
 oracle_cp="$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar:$oracle_dir"
 javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
   "$java_source/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/controlplane/config/ExecutionStoreProperties.java" \
@@ -209,7 +219,7 @@ cp /path/to/spring-beans-7.1.0.jar /path/to/spring-context-7.1.0.jar \
   /path/to/spring-core-7.1.0.jar /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
 oracle_cp="$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
 javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
-  ../nanofaas/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RateLimiter.java \
+  "$JAVA_REPO"/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/service/RateLimiter.java \
   tools/java-oracles/RateLimiterProbe.java
 java -Xmx32m -cp "$oracle_cp:$oracle_dir" \
   it.unimib.datai.nanofaas.controlplane.service.RateLimiterProbe \
@@ -245,7 +255,7 @@ cp /path/to/spring-boot-4.2.0.jar /path/to/spring-core-7.1.0.jar \
   /path/to/spring-beans-7.1.0.jar /path/to/spring-context-7.1.0.jar \
   /path/to/spring-expression-7.1.0.jar /path/to/commons-logging-1.3.5.jar "$oracle_dir"/
 oracle_cp="$oracle_dir/spring-boot-4.2.0.jar:$oracle_dir/spring-core-7.1.0.jar:$oracle_dir/spring-beans-7.1.0.jar:$oracle_dir/spring-context-7.1.0.jar:$oracle_dir/spring-expression-7.1.0.jar:$oracle_dir/commons-logging-1.3.5.jar"
-git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java \
+git -C "$JAVA_REPO" show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/registry/FunctionDefaults.java \
   > "$oracle_dir/FunctionDefaults.java"
 javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
   "$oracle_dir/FunctionDefaults.java" \
@@ -342,11 +352,11 @@ idempotent removal, clear/reuse and the turn effect of removing a middle ticket.
 This tests the real index implementations, not the queue engine or HTTP server.
 `scheduling-index-provenance.json` records seven source hashes, the baseline
 commit, JDK version and generator/output hashes. No external Java dependency
-is needed. With Java 25 selected, reproduce from the sibling reference Git repo:
+is needed. With Java 25 selected, reproduce from the reference Git repo in `JAVA_REPO`:
 
 ```bash
 python3 - <<'PY_SCHEDULER'
-import hashlib, json, subprocess, tempfile
+import hashlib, json, os, subprocess, tempfile
 from pathlib import Path
 root = Path('tools/java-oracles')
 manifest = json.loads((root / 'scheduling-index-provenance.json').read_text())
@@ -355,7 +365,7 @@ with tempfile.TemporaryDirectory(prefix='nanofaas-index-oracle-') as temporary:
     sources = []
     for entry in manifest['sources']:
         data = subprocess.check_output([
-            'git', '-C', '../nanofaas', 'show',
+            'git', '-C', os.environ['JAVA_REPO'], 'show',
             manifest['sourceCommit'] + ':' + entry['path'],
         ])
         assert hashlib.sha256(data).hexdigest() == entry['sha256']
@@ -400,7 +410,7 @@ With the same isolated JDK and six binary JARs as the function-default probe,
 set `oracle_dir` and `oracle_cp` as above, then run from the Rust repository:
 
 ```sh
-git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java \
+git -C "$JAVA_REPO" show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/config/HttpClientProperties.java \
   > "$oracle_dir/HttpClientProperties.java"
 javac -sourcepath '' -d "$oracle_dir" -cp "$oracle_cp" \
   "$oracle_dir/HttpClientProperties.java" tools/java-oracles/HttpPoolPropertiesProbe.java
@@ -486,7 +496,7 @@ server, capacity-registry or transport integration test; no worker or switch run
 
 ```bash
 python3 tools/java-oracles/run_engine_pass_probe.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --output /tmp/nanofaas-engine-probe-empty
 ```
 
@@ -511,7 +521,7 @@ scratch directory:
 
 ```bash
 python3 tools/java-oracles/run_engine_pass_probe.py --probe switch \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --output /tmp/nanofaas-switch-probe-empty
 ```
 

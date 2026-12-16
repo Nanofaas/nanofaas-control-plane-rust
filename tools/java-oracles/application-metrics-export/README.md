@@ -48,7 +48,7 @@ must not exist; the runner verifies every hash, extracts pinned sources using
 
 ```sh
 python3 -I tools/java-oracles/application-metrics-export/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --dependency-cache .local/java-probes/queue-metrics-export \
   --output /tmp/nanofaas-application-metrics-replay
 ```

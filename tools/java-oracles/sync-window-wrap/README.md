@@ -18,7 +18,7 @@ Reproduce from the Rust repository root using JDK 25:
 set -e
 probe_dir=$(mktemp -d /tmp/nanofaas-sync-wrap-XXXXXX)
 source_path=platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java
-git -C ../nanofaas show "283e01a81fad40b05ff1f9a0b0586fcbf13e0205:$source_path" > "$probe_dir/WaitEstimator.java"
+git -C "$JAVA_REPO" show "283e01a81fad40b05ff1f9a0b0586fcbf13e0205:$source_path" > "$probe_dir/WaitEstimator.java"
 mkdir "$probe_dir/classes"
 javac -J-Xmx128m -J-XX:ActiveProcessorCount=2 -sourcepath '' \
   -d "$probe_dir/classes" "$probe_dir/WaitEstimator.java" \

@@ -5,7 +5,7 @@ Java `8a681ff4a83badd28f8350f68f227737e8cb5ce8`. Confronta 17 estrazioni
 con pesi nulli, normalizzazioni estreme e valori al confine tra due
 percorsi. Il test Rust legge lo stesso file TSV.
 
-Dal repository Rust, con JDK 25 e checkout Java in `../nanofaas`:
+Dal repository Rust, con JDK 25 e `JAVA_REPO` impostata sul checkout Java:
 
 ```sh
 sh tools/java-oracles/one-shot-route-picker/run.sh \

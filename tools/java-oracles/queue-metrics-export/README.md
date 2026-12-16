@@ -41,7 +41,7 @@ new output directory and either a dependency cache or explicit download:
 
 ```sh
 python3 tools/java-oracles/queue-metrics-export/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --output /tmp/queue-export-replay --download
 ```
 

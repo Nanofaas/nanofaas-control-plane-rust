@@ -6,14 +6,14 @@ It covers nanosecond weighting, intervals with gaps, observed zero, stale traces
 and generation isolation. The one-shot offload module's
 `ProfileEpochInputFactory` uses the selected forecast for each function
 generation and epoch. The oracle is one of the selectable sources for that
-product path. The probe runs with JDK 25 and the sibling Java checkout.
+product path. The probe runs with JDK 25 and `JAVA_REPO` pointing to the Java checkout.
 
 ```sh
 set -eu
 oracle_dir=$(mktemp -d)
 trap 'rm -rf "$oracle_dir"' EXIT
 java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
-git -C ../nanofaas archive "$java_base" \
+git -C "$JAVA_REPO" archive "$java_base" \
   platform/libs/forecasting-api/src/main/java \
   platform/modules/forecasting/src/main/java \
   | tar -xf - -C "$oracle_dir"

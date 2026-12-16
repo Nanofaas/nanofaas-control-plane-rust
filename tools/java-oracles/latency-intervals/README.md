@@ -19,7 +19,7 @@ prove concurrent lifecycle behavior or claim the Rust governor is implemented.
 
 ```sh
 python3 -I tools/java-oracles/latency-intervals/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk \
   --output /tmp/nanofaas-latency-intervals-replay
 ```
 

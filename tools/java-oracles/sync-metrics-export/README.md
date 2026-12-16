@@ -25,7 +25,7 @@ these cached official JARs. The output directory must not exist:
 
 ```sh
 python3 tools/java-oracles/sync-metrics-export/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /path/to/jdk-25 \
   --dependency-cache /path/to/queue-metrics-jars \
   --output /tmp/nanofaas-sync-metrics-replay

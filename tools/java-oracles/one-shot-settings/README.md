@@ -6,7 +6,7 @@ and compiles the original settings records at
 session IDs, duration and instant representations, cloud authority and
 replica negotiation settings. The input fixture is the upstream example.
 
-From the Rust repository root, with sibling `../nanofaas`, JDK 25, and
+From the Rust repository root, with `JAVA_REPO` pointing to the Java checkout, JDK 25, and
 Jackson core and databind 3.1.8 and annotations 2.21 on the Java classpath:
 
 ```sh

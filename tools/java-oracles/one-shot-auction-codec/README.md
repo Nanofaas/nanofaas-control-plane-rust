@@ -7,7 +7,7 @@ phases, the logical V2 envelope, their nullable message slots and the
 ISO timestamps. The decoder also accepts numeric epoch seconds with a
 fractional part.
 
-From the Rust repository root, with the sibling `../nanofaas` checkout,
+From the Rust repository root, with `JAVA_REPO` pointing to the Java checkout,
 JDK 25 and a classpath containing Jackson core and databind 3.1.8 and
 annotations 2.21:
 

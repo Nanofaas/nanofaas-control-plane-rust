@@ -6,7 +6,7 @@ and can remove a different deployment. The probe exercises the unmodified
 provider with an in-memory adapter. It performs no real Docker operations.
 [Java issue #311](https://github.com/Nanofaas/nanofaas/issues/311)
 
-Run from the Rust repository with JDK 25 on PATH and the sibling Java checkout.
+Run from the Rust repository with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Set `JAVA_ORACLE_CLASSPATH` to the absolute paths of these jars, separated by
 colons:
 
@@ -22,7 +22,7 @@ java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 for module in platform/libs/common platform/libs/control-plane-spi \
   platform/libs/container-deployment-runtime platform/modules/container-deployment-provider
 do
-  git -C ../nanofaas archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
+  git -C "$JAVA_REPO" archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
 done
 source_path=$(find "$oracle_dir/platform" -path '*/src/main/java' -type d | paste -sd:)
 javac -cp "$JAVA_ORACLE_CLASSPATH" -sourcepath "$source_path" -d "$oracle_dir/classes" \

@@ -34,8 +34,8 @@ probe_cp=
 for artifact in spring-boot-4.2.0.jar spring-core-7.1.0.jar spring-beans-7.1.0.jar spring-context-7.1.0.jar spring-expression-7.1.0.jar commons-logging-1.3.5.jar jakarta.validation-api-3.1.1.jar; do
   probe_cp="${probe_cp:+$probe_cp:}$probe_cache/$artifact"
 done
-git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/config/SyncQueueProperties.java > "$probe_dir/SyncQueueProperties.java"
-git -C ../nanofaas show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SyncQueueRuntimeDefaults.java > "$probe_dir/SyncQueueRuntimeDefaults.java"
+git -C "$JAVA_REPO" show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/modules/sync-queue/src/main/java/it/unimib/datai/nanofaas/modules/syncqueue/config/SyncQueueProperties.java > "$probe_dir/SyncQueueProperties.java"
+git -C "$JAVA_REPO" show 283e01a81fad40b05ff1f9a0b0586fcbf13e0205:platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/config/SyncQueueRuntimeDefaults.java > "$probe_dir/SyncQueueRuntimeDefaults.java"
 mkdir "$probe_dir/classes"
 javac -J-Xmx128m -J-XX:ActiveProcessorCount=2 -sourcepath '' -parameters \
   -cp "$probe_cp" -d "$probe_dir/classes" "$probe_dir/SyncQueueProperties.java" \

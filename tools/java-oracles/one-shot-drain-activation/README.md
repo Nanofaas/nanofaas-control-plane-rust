@@ -14,7 +14,7 @@ e passare la directory del checkout Java con il commit disponibile.
 deps=$(mktemp -d)
 curl -fsSLo "$deps/reactor-core.jar" https://repo.maven.apache.org/maven2/io/projectreactor/reactor-core/3.8.0/reactor-core-3.8.0.jar
 curl -fsSLo "$deps/reactive-streams.jar" https://repo.maven.apache.org/maven2/org/reactivestreams/reactive-streams/1.0.4/reactive-streams-1.0.4.jar
-python3 tools/java-oracles/one-shot-drain-activation/run.py ../nanofaas "$deps/reactor-core.jar" "$deps/reactive-streams.jar"
+python3 tools/java-oracles/one-shot-drain-activation/run.py "$JAVA_REPO" "$deps/reactor-core.jar" "$deps/reactive-streams.jar"
 ```
 
 Con Temurin 25.0.5.1+2 la prova ha prodotto questo risultato.

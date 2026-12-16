@@ -11,7 +11,7 @@ Con Java e Python 3 nel PATH usare il classpath descritto
 [nella prova della soglia P2P](../p2p-finite-latency/README.md).
 
 ```sh
-python3 tools/java-oracles/p2p-state-temp-cleanup/run.py ../nanofaas "/path/to/jars/*"
+python3 tools/java-oracles/p2p-state-temp-cleanup/run.py "$JAVA_REPO" "/path/to/jars/*"
 ```
 
 Con Temurin 25.0.5.1+2.

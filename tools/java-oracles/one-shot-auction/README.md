@@ -8,8 +8,8 @@ of requests. It has no ready grant or traffic to publish. NanoFaaS Java's
 uses the memory allocation only when closing a round without traffic bids.
 
 The probes compile the original auction and solver classes at
-`8a681ff4a83badd28f8350f68f227737e8cb5ce8` with JDK 25 from the sibling
-`../nanofaas` checkout. Run from the Rust repository root:
+`8a681ff4a83badd28f8350f68f227737e8cb5ce8` with JDK 25 from the checkout
+identified by `JAVA_REPO`. Run from the Rust repository root:
 
 ```sh
 sh tools/java-oracles/one-shot-auction/run.sh bids | diff -u tools/java-oracles/one-shot-auction/bids.tsv -

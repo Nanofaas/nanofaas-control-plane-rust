@@ -1,6 +1,6 @@
 # Scadenze dell’epoca logica one-shot
 
-Dalla radice del repository, con il checkout Java affiancato e un JDK locale:
+Dalla radice del repository, con `JAVA_REPO` impostata sul checkout Java e un JDK locale:
 
 ```sh
 sh tools/java-oracles/one-shot-epoch-timing/run.sh | diff -u tools/java-oracles/one-shot-epoch-timing/results.tsv -

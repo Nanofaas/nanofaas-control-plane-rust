@@ -25,6 +25,6 @@ new results. Requires Git, Python 3 and JDK 25; no network or VM.
 
 ```bash
 python3 tools/java-oracles/ordinary-replica-pool/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk-25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk-25 \
   --output /tmp/nanofaas-ordinary-pool-replay
 ```

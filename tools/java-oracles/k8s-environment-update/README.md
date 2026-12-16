@@ -21,7 +21,7 @@ validation. The 409 is injected, not produced by a real apiserver.
 
 ```sh
 python3 tools/java-oracles/k8s-environment-update/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /path/to/jdk-25 \
   --jar-dir /path/to/verified-jars \
   --output /tmp/nanofaas-env-update-replay

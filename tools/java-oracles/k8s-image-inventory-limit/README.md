@@ -24,7 +24,7 @@ set -eu
 oracle_dir=$(mktemp -d)
 trap 'rm -rf "$oracle_dir"' EXIT
 java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
-git -C ../nanofaas archive "$java_base" \
+git -C "$JAVA_REPO" archive "$java_base" \
   platform/libs/control-plane-spi/src/main/java \
   platform/modules/k8s-deployment-provider/src/main/java \
   | tar -xf - -C "$oracle_dir"

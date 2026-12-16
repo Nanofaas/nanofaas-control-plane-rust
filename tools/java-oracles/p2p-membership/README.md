@@ -44,7 +44,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 source_dir=platform/modules/p2p-discovery/src/main/java/it/unimib/datai/nanofaas/modules/p2pdiscovery
 for class in PeerCluster PeerClusterCodec; do
-  git -C "${JAVA_CHECKOUT:-../nanofaas}" show "$base:$source_dir/$class.java" > "$scratch/$class.java"
+  git -C "${JAVA_REPO:?Set JAVA_REPO}" show "$base:$source_dir/$class.java" > "$scratch/$class.java"
 done
 # Set TRACE_MEMBERSHIP=1 to log message shapes through the original codec.
 if [ "${TRACE_MEMBERSHIP:-0}" = 1 ]; then

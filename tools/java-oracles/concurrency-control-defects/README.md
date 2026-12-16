@@ -52,7 +52,7 @@ implemented by this oracle.
 
 ```sh
 python3 -I tools/java-oracles/concurrency-control-defects/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --dependency-cache /path/to/java-probes \
   --output /tmp/nanofaas-control-defects-replay
 ```

@@ -33,7 +33,7 @@ Replay with a new output directory and the previously cached dependencies:
 
 ```sh
 python3 -I tools/java-oracles/timer-distribution-semantics/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
   --dependency-cache .local/java-probes/queue-metrics-export \
   --output /tmp/nanofaas-timer-distribution-replay

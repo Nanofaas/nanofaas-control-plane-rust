@@ -5,7 +5,7 @@ CLI port queries. The probe compiles the original CLI adapter and provider
 and uses a fake command executor. It performs no real Docker operations.
 [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
 
-Run from the Rust repository with JDK 25 on PATH and the sibling Java checkout.
+Run from the Rust repository with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Use the [same classpath as the namespace recovery probe](../container-delete-namespace/README.md).
 
 ```sh
@@ -16,7 +16,7 @@ java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 for module in platform/libs/common platform/libs/control-plane-spi \
   platform/libs/container-deployment-runtime platform/modules/container-deployment-provider
 do
-  git -C ../nanofaas archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
+  git -C "$JAVA_REPO" archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
 done
 source_path=$(find "$oracle_dir/platform" -path '*/src/main/java' -type d | paste -sd:)
 javac -cp "$JAVA_ORACLE_CLASSPATH" -sourcepath "$source_path" -d "$oracle_dir/classes" \

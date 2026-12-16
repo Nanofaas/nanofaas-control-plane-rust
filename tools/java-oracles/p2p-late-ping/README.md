@@ -13,7 +13,7 @@ Java applica il campione alla nuova entry. Con una soglia di
 Un timeout da 100 ms le attribuisce invece una latenza mai misurata.
 [Issue Java #326](https://github.com/Nanofaas/nanofaas/issues/326)
 
-Dal repository Rust, con JDK 25 e checkout Java in `../nanofaas`:
+Dal repository Rust, con JDK 25 e `JAVA_REPO` impostata sul checkout Java:
 
 ```sh
 sh tools/java-oracles/p2p-late-ping/run.sh \

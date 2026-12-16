@@ -54,7 +54,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 java_src=platform/modules/p2p-discovery/src/main/java/it/unimib/datai/nanofaas/modules/p2pdiscovery
-git -C ../nanofaas show "$base:$java_src/PeerClusterCodec.java" > "$scratch/PeerClusterCodec.java"
+git -C "$JAVA_REPO" show "$base:$java_src/PeerClusterCodec.java" > "$scratch/PeerClusterCodec.java"
 for name in scalecube-cluster scalecube-cluster-api scalecube-transport-api; do
   curl -fsS "https://repo.maven.apache.org/maven2/io/scalecube/$name/2.7.12/$name-2.7.12.jar" \
     -o "$scratch/$name-2.7.12.jar"

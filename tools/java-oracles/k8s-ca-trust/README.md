@@ -17,7 +17,7 @@ Supply a JDK 25 installation and directories containing the pinned JARs:
 
 ```bash
 python3 tools/java-oracles/k8s-ca-trust/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --jar-dir /path/to/jars --output /tmp/new-ca-probe-directory
 ```
 
