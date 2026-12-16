@@ -632,8 +632,14 @@ async fn review_cpu_precision_is_validated_before_rounding() {
 
 #[tokio::test]
 async fn review_attempt_budget_is_validated_before_capability_refusal() {
-    let server = TestServer::start(experimental_config()).await;
-    for (timeout_ms, retries) in [(1_800_000, 0), (450_000, 3)] {
+    // Keep each timeout within the HTTP limit while both attempt budgets
+    // equal the lifetime. Equality must fail even with zero retries.
+    let server = TestServer::start(Config {
+        max_lifetime: std::time::Duration::from_secs(300),
+        ..experimental_config()
+    })
+    .await;
+    for (timeout_ms, retries) in [(300_000, 0), (75_000, 3)] {
         let response = post_function(&server, &json!({"name":"lifetime","image":"img","executionMode":"EXTERNAL","maxRetries":retries,"timeoutMs":timeout_ms})).await;
         assert_eq!(response.status, 400, "{}", response.text());
         assert_eq!(response.json()["error"], "BAD_REQUEST");
