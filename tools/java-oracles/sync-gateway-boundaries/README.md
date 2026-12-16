@@ -54,7 +54,7 @@ Reproduce from the Rust checkout with the cached dependencies:
 
 ```bash
 python3 tools/java-oracles/sync-gateway-boundaries/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
   --dependency-cache .local/java-probes \
   --output /tmp/nanofaas-sync-gateway-replay

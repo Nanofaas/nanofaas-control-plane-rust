@@ -384,6 +384,31 @@ async fn generated_identity_survives_corrupt_state_and_an_idle_restart() {
     );
 }
 
+#[cfg(feature = "p2p-discovery")]
+async fn assert_admin_hidden(api: SocketAddr) {
+    for (method, path) in [
+        ("GET", "/v1/admin/p2p"),
+        ("GET", "/v1/admin/p2p/"),
+        ("GET", "/v1/admin/p2p/config"),
+        ("PATCH", "/v1/admin/p2p/config"),
+        ("PUT", "/v1/admin/p2p/peers/unknown/information"),
+    ] {
+        let response = request(
+            api,
+            method,
+            path,
+            &[("Content-Type".into(), "application/json".into())],
+            b"invalid json",
+        )
+        .await;
+        assert_eq!(response.status, 404);
+        assert!(response.text().is_empty(), "{}", response.text());
+    }
+    let missing = request(api, "GET", "/v1/admin/p2p-other", &[], &[]).await;
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["error"], "NOT_FOUND");
+}
+
 #[tokio::test]
 async fn admin_switch_does_not_expose_a_disabled_membership() {
     let (api, management) = free_addr_pair();
@@ -391,6 +416,8 @@ async fn admin_switch_does_not_expose_a_disabled_membership() {
     args.push("--nanofaas.p2p.admin.enabled=true".into());
     let mut server = ServerProcess::spawn(&args, &[]);
     wait_until_ready(management).await;
+    #[cfg(feature = "p2p-discovery")]
+    assert_admin_hidden(api).await;
     for path in [
         "/v1/admin/p2p/peers",
         "/v1/admin/p2p/information",
@@ -421,6 +448,8 @@ async fn admin_config_reports_effective_policy_and_explicit_null_overrides() {
     let mut args = membership_args(api, management, free_addr(), "edge");
     let mut disabled = ServerProcess::spawn(&args, &[]);
     wait_until_ready(management).await;
+    #[cfg(feature = "p2p-discovery")]
+    assert_admin_hidden(api).await;
     assert_eq!(request(api, "GET", route, &[], &[]).await.status, 404);
     for path in [
         "/v1/admin/p2p/information",

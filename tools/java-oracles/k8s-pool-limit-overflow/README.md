@@ -26,7 +26,7 @@ Reproduce locally with JDK 25; output directory must not already exist:
 
 ```sh
 python3 tools/java-oracles/k8s-pool-limit-overflow/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk-25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk-25 \
   --output /tmp/nanofaas-pool-overflow-replay
 ```
 

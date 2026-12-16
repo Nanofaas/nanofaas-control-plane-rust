@@ -27,7 +27,7 @@ JDK=/home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2
 probe_dir=$(mktemp -d /tmp/nanofaas-sync-epoch-XXXXXX)
 "$JDK/bin/javac" -J-Xmx128m -J-XX:ActiveProcessorCount=2 -sourcepath '' \
   -d "$probe_dir/classes" \
-  ../nanofaas/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java \
+  "$JAVA_REPO"/platform/libs/execution-runtime/src/main/java/it/unimib/datai/nanofaas/execution/admission/WaitEstimator.java \
   tools/java-oracles/sync-epoch-clock/SyncEpochClockProbe.java
 "$JDK/bin/java" -Xmx32m -XX:ActiveProcessorCount=2 -cp "$probe_dir/classes" \
   SyncEpochClockProbe > "$probe_dir/results.tsv"

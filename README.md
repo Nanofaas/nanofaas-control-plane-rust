@@ -409,12 +409,11 @@ la ricetta e il percorso di un checkout Rust pulito.
 
 ```sh
 ./gradlew assembleRecipe -Precipe=../nanofaas-rust/recipes/gradle/local-demo-rust.yaml \
-  -PnanofaasRustDir=../nanofaas-rust \
-  -PnanofaasGradlePluginDir=../nanofaas-gradle-plugin
+  -PnanofaasRustDir=../nanofaas-rust
 ```
 
-Per collaudare un checkout del plugin si usa l’opzione
-`nanofaasGradlePluginDir` mostrata sopra. `assembleRecipe` produce
+Per collaudare una versione locale del plugin dal checkout Java, aggiungi
+`-PnanofaasGradlePluginDir=/percorso/assoluto`. `assembleRecipe` produce
 il binario, il manifest e le immagini locali. Per pubblicare, aggiungi
 `registry.repository` e `registry.tag` alla ricetta ed esegui
 `publishRecipe` con le stesse opzioni. Il report registra le identità
@@ -422,7 +421,17 @@ di origine Rust e i digest delle immagini pubblicate. La ricetta
 dimostrativa è pronta per l’assembly locale. Il registry viene scelto
 da chi esegue la pubblicazione.
 
-Gradle resta negli SDK e negli altri componenti Java originali. Le prove
+Nel checkout Rust il wrapper Gradle richiede JDK 25 e delega le ricette
+native a `xtask`. I comandi Cargo diretti restano indipendenti dal JDK.
+Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.9`
+dal Gradle Plugin Portal.
+Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
+`-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
+anche quando è configurata una release.
+
+I [confronti con le implementazioni Java](tools/java-oracles/README.md)
+richiedono `JAVA_REPO` per indicare il checkout con i commit di riferimento.
+Le prove
 EXTERNAL con [Rust, Python, Go, JavaScript, Java Lite e Java Spring invariati](docs/testing/sdk-compatibility-progress.md)
 coprono invocazioni HTTP, retry, callback e replay con chiave di idempotenza.
 

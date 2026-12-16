@@ -14,7 +14,7 @@ whenever the output is clamped to zero.
 
 ```sh
 python3 -I tools/java-oracles/load-forecast/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk \
   --output /tmp/nanofaas-load-forecast-replay
 ```
 

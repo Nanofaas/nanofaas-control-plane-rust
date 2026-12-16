@@ -30,14 +30,14 @@ and run from the Rust repository root:
 
 ```sh
 python3 - <<'PY'
-import hashlib, json, shutil, subprocess, tempfile
+import hashlib, json, os, shutil, subprocess, tempfile
 from pathlib import Path
 fixture = Path('tools/java-oracles/sync-admission')
 manifest = json.loads((fixture / 'provenance.json').read_text())
 work = Path(tempfile.mkdtemp(prefix='nanofaas-sync-admission-'))
 (work / 'classes').mkdir()
 for item in manifest['sources']:
-    data = subprocess.check_output(['git', '-C', '../nanofaas', 'show',
+    data = subprocess.check_output(['git', '-C', os.environ['JAVA_REPO'], 'show',
                                     manifest['baseline'] + ':' + item['path']])
     assert hashlib.sha256(data).hexdigest() == item['sha256']
     (work / Path(item['path']).name).write_bytes(data)

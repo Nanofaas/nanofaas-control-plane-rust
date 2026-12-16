@@ -38,7 +38,7 @@ Reproduce from the Rust checkout:
 
 ```bash
 python3 tools/java-oracles/retry-publication-overflow/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
   --output /tmp/nanofaas-retry-overflow-replay
 ```

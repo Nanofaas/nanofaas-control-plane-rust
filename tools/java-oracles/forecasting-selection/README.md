@@ -6,7 +6,7 @@ the WASM provider. It records patch inputs and exact validation errors.
 Jackson binds decimal patch values to Java doubles, so a decimal rounded
 exactly to seven passes the same check as `7.0`.
 
-Run from the Rust checkout with JDK 25 on PATH and the sibling Java checkout.
+Run from the Rust checkout with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Set `JAVA_ORACLE_CLASSPATH` to paths for Jackson Core and Databind 3.1.8,
 Jackson Annotations 2.21, SLF4J API 2.0.20 and Spring Boot 4.2.0.
 

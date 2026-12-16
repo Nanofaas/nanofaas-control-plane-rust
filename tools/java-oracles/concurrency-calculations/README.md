@@ -37,7 +37,7 @@ empty sourcepath, runs the driver, and requires byte-identical output.
 
 ```sh
 python3 -I tools/java-oracles/concurrency-calculations/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /home/michele/projects/.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
   --jakarta-jar .local/java-probes/jakarta.validation-api-3.1.1.jar \
   --output /tmp/nanofaas-concurrency-calculations-replay

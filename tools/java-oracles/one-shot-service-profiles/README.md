@@ -7,8 +7,8 @@ commit. `profile.json` is the same fixture, included by the Rust test.
 `results.tsv` records whether each upload succeeds, conflicts or is invalid.
 Successful rows include the revision, SHA-256 digest and original byte count.
 
-From the Rust repository root, use a sibling `../nanofaas` checkout, JDK 25,
-and a Java classpath with Jackson core and databind 3.1.8 and annotations 2.21.
+Run from the Rust repository root with `JAVA_REPO` pointing to the Java checkout,
+JDK 25 and a Java classpath with Jackson core and databind 3.1.8 and annotations 2.21.
 The script accepts a directory wildcard in its classpath argument.
 
 ```sh

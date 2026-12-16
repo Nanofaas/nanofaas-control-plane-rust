@@ -9,5 +9,5 @@ commit indicato nello script. Usa un record minimo per eseguirle senza avviare
 Spring o Micrometer. Con JDK 25 e Python 3 nel `PATH`, dalla radice Rust:
 
 ```sh
-sh tools/java-oracles/autoscaler-ratio-gauge/run.sh ../nanofaas
+sh tools/java-oracles/autoscaler-ratio-gauge/run.sh "$JAVA_REPO"
 ```

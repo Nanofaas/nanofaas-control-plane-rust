@@ -5,7 +5,7 @@
 three input `double` bit patterns and the Oracle flag. The result is either
 an error message or the discrete units and both output bit patterns.
 
-From the Rust repository root, with the sibling `../nanofaas` checkout, JDK
+From the Rust repository root, with `JAVA_REPO` pointing to the Java checkout, JDK
 25 and the pinned Rust toolchain on `PATH`:
 
 ```sh

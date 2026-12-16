@@ -16,7 +16,7 @@ curl -fsSLo "$deps/reactive-streams.jar" https://repo.maven.apache.org/maven2/or
 curl -fsSLo "$deps/jackson-core.jar" https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.1.8/jackson-core-3.1.8.jar
 curl -fsSLo "$deps/jackson-databind.jar" https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.1.8/jackson-databind-3.1.8.jar
 curl -fsSLo "$deps/jackson-annotations.jar" https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar
-python3 tools/java-oracles/one-shot-status-overlap/run.py ../nanofaas "$deps/*"
+python3 tools/java-oracles/one-shot-status-overlap/run.py "$JAVA_REPO" "$deps/*"
 ```
 
 Con Temurin 25.0.5.1+2 la prova ha prodotto questo risultato.

@@ -10,7 +10,7 @@ Rust gives the calculation one detached observation per metric type and
 applies every configured target to that observation. The caller owns sampling
 and dispatch history. Both orders in the regression recommend ten replicas.
 
-Run from the Rust checkout with JDK 25 on PATH and the sibling Java checkout.
+Run from the Rust checkout with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Set `JAVA_ORACLE_CLASSPATH` to paths for Jakarta Validation API 3.1.1, Spring
 Boot 4.2.0, SLF4J API 2.0.20 and Jackson Annotations 2.21.
 

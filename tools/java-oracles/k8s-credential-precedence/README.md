@@ -29,7 +29,7 @@ these as a permanent scope exclusion or an approved behavior choice.
 
 ```sh
 python3 tools/java-oracles/k8s-credential-precedence/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /path/to/jdk25 \
   --jar-dir /path/to/fabric8-and-jackson-jars \
   --jar-dir /path/to/spring-jars \

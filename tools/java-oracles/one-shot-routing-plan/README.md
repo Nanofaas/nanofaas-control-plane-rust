@@ -7,7 +7,7 @@ vengono confrontati nel test Rust a tre nodi. Il calcolo della capacità
 del venditore segue `ReplicaPlanActuator.installLocalReadiness` e
 assegna prima i flussi in ingresso in ordine di ID.
 
-Dal repository Rust, con JDK 25 e checkout Java in `../nanofaas`:
+Dal repository Rust, con JDK 25 e `JAVA_REPO` impostata sul checkout Java:
 
 ```sh
 sh tools/java-oracles/one-shot-routing-plan/run.sh \

@@ -24,7 +24,7 @@ base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 module=platform/modules/p2p-discovery/src/main/java/it/unimib/datai/nanofaas/modules/p2pdiscovery
 inventory=platform/libs/control-plane-spi/src/main/java/it/unimib/datai/nanofaas/controlplane/deployment/ImageInventory.java
 for path in "$module/NodeInformation.java" "$module/NodeInformationCodec.java" "$inventory"; do
-  git -C ../nanofaas archive "$base" "$path" | tar -xf - -C "$oracle_dir"
+  git -C "$JAVA_REPO" archive "$base" "$path" | tar -xf - -C "$oracle_dir"
 done
 javac -cp "$JAVA_ORACLE_CLASSPATH" -d "$oracle_dir/classes" \
   "$oracle_dir/$module/NodeInformation.java" "$oracle_dir/$module/NodeInformationCodec.java" \

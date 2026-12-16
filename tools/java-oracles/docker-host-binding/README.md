@@ -10,7 +10,7 @@ Usare Java 25, Python 3 e un classpath con `docker-java-api-3.7.1.jar`,
 del JAR Docker è `dad153d484b1f4ef009e2fdbad27e07aeb3191122da52b8985507ac504300081`.
 
 ```sh
-python3 tools/java-oracles/docker-host-binding/run.py ../nanofaas '/path/to/jars/*'
+python3 tools/java-oracles/docker-host-binding/run.py "$JAVA_REPO" '/path/to/jars/*'
 ```
 
 ```text

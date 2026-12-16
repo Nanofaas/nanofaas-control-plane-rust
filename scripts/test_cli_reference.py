@@ -28,6 +28,51 @@ class CliReferenceTest(unittest.TestCase):
         self.assertRegex(pinned, r"^[0-9a-f]{40}$")
         self.assertEqual(pinned, probe.JAVA_COMMIT)
 
+    def test_checkout_tracks_java_repository_identity(self):
+        workflow = SCRIPT.parents[1] / ".github/workflows/cli-api.yml"
+        steps = yaml.safe_load(workflow.read_text())["jobs"]["cli-api"]["steps"]
+        resolve = next(s for s in steps if s.get("id") == "java")
+        checkout = next(s["with"] for s in steps if s.get("with", {}).get("path") == "target/java-reference")
+        self.assertEqual(checkout["repository"], "${{ steps.java.outputs.repository }}")
+        self.assertEqual(checkout["ref"], "${{ steps.java.outputs.sha }}")
+        # Run the real resolver without credentials or network access.
+        mock = dedent("""\
+            gh() {
+              case "$1 $2" in
+                "api repositories/1141798325") printf '%s\\t%s\\n' "$ID" "$REPO" ;;
+                "api repositories/1141798325/commits/main") echo "$MAIN" ;;
+                *) return 1 ;;
+              esac
+            }
+        """)
+        before = "Nanofaas/" + "nanofaas"
+        after = "Nanofaas/nanofaas-control-plane-java"
+        pin = probe.JAVA_COMMIT
+        for repo, identity, event, requested, expected in [
+            (before, "1141798325", "pull_request", pin, pin),
+            (after, "1141798325", "schedule", "", "a" * 40),
+            (after, "1141798325", "workflow_dispatch", pin, pin),
+            (before, "999", "schedule", "", None),
+            ("another/java", "1141798325", "pull_request", pin, None),
+            (after, "1141798325", "pull_request", "", None),
+            (after, "1141798325", "push", "main", None),
+        ]:
+            with self.subTest(repo=repo, event=event, requested=requested), tempfile.TemporaryDirectory() as work:
+                output = Path(work) / "output"
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", mock + resolve["run"]],
+                    env=dict(ID=identity, REPO=repo, MAIN="a" * 40, EVENT=event,
+                             PINNED_JAVA_SHA=requested, GITHUB_OUTPUT=str(output)),
+                    capture_output=True, text=True,
+                )
+                if expected:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertCountEqual(output.read_text().splitlines(),
+                                          [f"repository={repo}", f"sha={expected}"])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+
     def test_reference_mismatch_and_explicit_sha(self):
         with self.assertRaisesRegex(RuntimeError, f"expected {'b' * 40}.*found {'a' * 40}"):
             probe.verify_reference("a" * 40, "b" * 40)

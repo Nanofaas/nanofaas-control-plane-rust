@@ -14,7 +14,7 @@ il commit. Passare come classpath una directory contenente
 `slf4j-api` 2.0.20. I JAR sono disponibili da Maven Central.
 
 ```sh
-python3 tools/java-oracles/p2p-finite-latency/run.py ../nanofaas "/path/to/jars/*"
+python3 tools/java-oracles/p2p-finite-latency/run.py "$JAVA_REPO" "/path/to/jars/*"
 ```
 
 Con Temurin 25.0.5.1+2 la patch viene accettata. Al riavvio

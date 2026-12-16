@@ -20,7 +20,7 @@ the exact files listed in `provenance.json`):
 
 ```bash
 python3 tools/java-oracles/k8s-partial-deprovision/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk ../.toolchains/temurin-25.0.5.1+2/jdk-25.0.5.1+2 \
   --jar-dir .local/m4-k8s-builder-oracle/deps \
   --jar-dir .local/m4-k8s-deprovision-oracle/deps \

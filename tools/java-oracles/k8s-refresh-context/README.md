@@ -27,7 +27,7 @@ No cluster, real credentials, production source substitution or SDK changes.
 
 ```sh
 python3 tools/java-oracles/k8s-refresh-context/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --jar-dir /path/to/fabric8-and-jackson-jars \
   --jar-dir /path/to/spring-jars \
   --output /tmp/new-refresh-context-replay

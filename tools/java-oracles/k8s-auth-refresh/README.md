@@ -18,7 +18,7 @@ Run with JDK25, the pinned Java checkout and JAR directories containing the hash
 
 ```sh
 python3 tools/java-oracles/k8s-auth-refresh/run.py \
-  --java-repo ../nanofaas \
+  --java-repo "$JAVA_REPO" \
   --jdk /path/to/jdk25 \
   --jar-dir /path/to/fabric8-and-jackson-jars \
   --jar-dir /path/to/spring-jars \

@@ -60,6 +60,15 @@ pub(crate) struct MembershipRuntime {
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
+/// Match Java's disabled admin gate without starting membership or parsing request bodies.
+#[cfg(feature = "p2p-discovery")]
+pub(crate) fn disabled_admin_routes() -> axum::Router {
+    axum::Router::new().nest_service(
+        "/v1/admin/p2p",
+        axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+    )
+}
+
 impl MembershipRuntime {
     pub(crate) async fn start(state: &AppState) -> io::Result<Option<Self>> {
         Self::start_with_routes(state, |_| Vec::new()).await

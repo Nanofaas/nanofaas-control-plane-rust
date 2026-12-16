@@ -63,3 +63,23 @@ class MatrixTest(unittest.TestCase):
                             "platform/modules/k8s-deployment-provider/src/lib.rs"])
         self.assertEqual({row["name"] for row in combined["recipes"]}, {"offload", "peers", "kubernetes"})
         self.assertEqual({row["provider"] for row in combined["providers"]}, {"Docker", "Kubernetes"})
+
+    def test_api_cli_and_shared_inputs(self):
+        for path in ["api/schema", "cli/command", "tests/handler"]:
+            with self.subTest(path=path):
+                self.assertEqual(ci.plan(["platform/modules/async-queue/" + path]),
+                                 ci.plan(["platform/modules/async-queue/src/file"]))
+        for shared in ["platform/libs/scheduler/api/change", "platform/control-plane/core/api/file",
+                       "platform/modules/async-queue/module.properties"]:
+            self.assertEqual(ci.plan([shared]), ci.plan(None))
+
+    def test_release_checks_are_read_only(self):
+        workflow = Path(".github/workflows/ci.yml").read_text()
+        self.assertIn("tags: ['v*']", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("docker push", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertIn("cargo test --locked --workspace", workflow)
+        cli = Path(".github/workflows/cli-api.yml").read_text()
+        self.assertIn("github.event_name", cli)
+        self.assertNotIn("contents: write", cli)

@@ -15,7 +15,7 @@ oracle_dir=$(mktemp -d)
 trap 'rm -rf "$oracle_dir"' EXIT
 java_base=8a681ff4a83badd28f8350f68f227737e8cb5ce8
 for module in platform/libs/control-plane-spi platform/libs/container-deployment-runtime; do
-  git -C ../nanofaas archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
+  git -C "$JAVA_REPO" archive "$java_base" "$module/src/main/java" | tar -xf - -C "$oracle_dir"
 done
 source_path=$(find "$oracle_dir/platform" -path '*/src/main/java' -type d | paste -sd:)
 javac -sourcepath "$source_path" -d "$oracle_dir/classes" \

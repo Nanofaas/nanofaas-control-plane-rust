@@ -40,6 +40,6 @@ Reproduce with JDK 25; compiler/runtime are limited to 128/32 MiB and two CPUs:
 
 ```sh
 python3 tools/java-oracles/retry-observer-boundaries/run.py \
-  --java-repo ../nanofaas --jdk /path/to/jdk25 \
+  --java-repo "$JAVA_REPO" --jdk /path/to/jdk25 \
   --output /tmp/nanofaas-retry-observer-replay
 ```
