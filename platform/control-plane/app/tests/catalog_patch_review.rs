@@ -16,6 +16,33 @@ async fn send(server: &TestServer, method: &str, path: &str, body: Value) -> Htt
     .await
 }
 
+#[tokio::test]
+async fn http_timeout_limit_is_inclusive_and_rejected_updates_do_not_mutate() {
+    let server = registered().await;
+    let path = "/v1/functions/patch-review";
+    let at_limit = send(&server, "PATCH", path, json!({"timeoutMs":300000})).await;
+    assert_eq!(at_limit.status, 200);
+    for response in [
+        send(&server, "PATCH", path, json!({"timeoutMs":300001})).await,
+        send(
+            &server,
+            "POST",
+            "/v1/functions",
+            json!({
+                "name":"oversized", "image":"unused", "executionMode":"EXTERNAL",
+                "endpointUrl":"http://127.0.0.1:1/", "timeoutMs":300001
+            }),
+        )
+        .await,
+    ] {
+        assert_eq!(response.status, 400, "{}", response.text());
+        assert_eq!(response.json()["error"], "VALIDATION_ERROR");
+    }
+    let stored = request(server.api_addr, "GET", path, &[], &[]).await;
+    assert_eq!(stored.json()["timeoutMs"], 300000);
+    server.shutdown().await;
+}
+
 async fn registered() -> TestServer {
     let server = TestServer::start(Config {
         experimental_in_memory: true,

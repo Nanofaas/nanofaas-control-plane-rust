@@ -230,6 +230,26 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Image not found in registry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "424": {
+            "description": "Image pull authentication required (configure imagePullSecrets)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }

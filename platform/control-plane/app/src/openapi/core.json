@@ -250,6 +250,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The deletion removed only part of the deployment. The function is in pending removal\nuntil a retried DELETE succeeds; the body carries `FUNCTION_REMOVAL_PENDING` and the\nresources still owned by the backend.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       },
@@ -470,7 +480,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvocationQuotaError"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InvocationQuotaError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -493,7 +510,27 @@
             }
           },
           "503": {
-            "description": "Runtime stopping; the response body is empty."
+            "description": "Runtime stopping; the response body is empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Invocation failed"
+          },
+          "504": {
+            "description": "Upstream invocation timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -506,6 +543,12 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/FunctionName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/TraceId"
           }
         ],
         "requestBody": {
@@ -562,7 +605,20 @@
                   "type": "integer"
                 }
               }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationQuotaError"
+                }
+              }
             }
+          },
+          "409": {
+            "description": "The function is in pending removal: a previous DELETE deprovisioned it only partially\nand its deployment backend still owns resources. No new invocation is admitted under\nthat generation until a retried DELETE finishes the cleanup. Body carries\n`FUNCTION_REMOVAL_PENDING`.\n"
+          },
+          "410": {
+            "description": "The invocation already completed under this `Idempotency-Key`, but its\noutcome payload was evicted for capacity before the retention window\nended. The function was NOT re-invoked; the `X-Execution-Id` header names\nthe completed execution.\n"
           }
         }
       }
@@ -795,7 +851,8 @@
           "timeoutMs": {
             "type": "integer",
             "minimum": 1,
-            "nullable": true
+            "nullable": true,
+            "maximum": 300000
           },
           "maxRetries": {
             "type": "integer",
@@ -803,7 +860,11 @@
             "nullable": true
           },
           "concurrencyControl": {
-            "$ref": "#/components/schemas/ConcurrencyControlConfig"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConcurrencyControlConfig"
+              }
+            ]
           }
         }
       },
