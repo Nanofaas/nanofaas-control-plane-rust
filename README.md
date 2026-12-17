@@ -423,7 +423,7 @@ da chi esegue la pubblicazione.
 
 Nel checkout Rust il wrapper Gradle richiede JDK 25 e delega le ricette
 native a `xtask`. I comandi Cargo diretti restano indipendenti dal JDK.
-Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.9`
+Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.10`
 dal Gradle Plugin Portal.
 Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
 `-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
