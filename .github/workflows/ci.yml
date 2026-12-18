@@ -1,5 +1,6 @@
 name: NanoFaaS Rust CI
 
+run-name: CI ${{ github.sha }}
 on:
   push:
     branches: [main]
@@ -21,10 +22,14 @@ env:
 
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     name: Select composition checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      scope: ${{ steps.matrix.outputs.scope }}
       recipes: ${{ steps.matrix.outputs.recipes }}
       providers: ${{ steps.matrix.outputs.providers }}
     steps:
@@ -34,15 +39,23 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Test matrix selection
-        run: python3 -m unittest discover -s scripts -p 'test_ci_matrix.py'
+        run: |
+          python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          python3 -m unittest discover -s scripts -p 'test_ci_matrix.py'
+      - name: Check documentation and prior verification
+        id: scope
+        uses: Nanofaas/.github/actions/ci-scope@ef8470b4c3f289512f4efae88c8b8ff0bf7e908e
       - name: Select checks from the merge diff
         id: matrix
         shell: bash
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE: ${{ steps.scope.outputs.base }}
+          CHANGE_SCOPE: ${{ steps.scope.outputs.scope }}
         run: python3 scripts/ci_matrix.py | tee -a "$GITHUB_OUTPUT"
 
   core:
+    needs: plan
+    if: contains(fromJSON('["full","modules","app"]'), needs.plan.outputs.scope)
     name: Core workspace
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -63,11 +76,14 @@ jobs:
           cargo metadata --locked --format-version 1 --no-deps > /dev/null
           cargo test --locked --workspace --no-fail-fast
       - name: Compile profile tests without a managed provider or peer transport
+        if: needs.plan.outputs.scope != 'app'
         run: >-
           cargo check --tests --locked -p nanofaas-control-plane --no-default-features
           --features offload,forecasting,offload-profile-api
 
   gradle-parity:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
     name: Gradle and xtask recipe parity
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -85,6 +101,8 @@ jobs:
       - run: python3 scripts/test_gradle_parity.py
 
   architecture:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full' || needs.plan.outputs.scope == 'modules'
     name: Architecture and test inventory
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -134,6 +152,12 @@ jobs:
             cargo run --locked -p xtask -- build --profile dev --verify "${selector[@]}" --output target/verified
             cat target/verified/artifact-manifest.json
           fi
+
+      - name: Exercise the packaged core on the disposable runner
+        if: matrix.name == 'core'
+        run: |
+          sh scripts/test-package-control-plane-image-failure.sh
+          sh scripts/test-core-image-local.sh /var/run/docker.sock target/verified
 
   cli-api:
     needs: plan
@@ -203,3 +227,31 @@ jobs:
           cargo run --locked -p xtask -- recipe assemble --recipe "recipes/$RECIPE.yaml" --output "$output"
           digest=$(jq -er '.binarySha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$output/artifact-manifest.json")
           printf '%s  %s\n' "$digest" "$output/nanofaas-control-plane" | sha256sum -c -
+      - name: Invoke the assembled Docker provider
+        if: matrix.provider == 'Docker'
+        run: sh scripts/test-docker-native.sh /var/run/docker.sock target/verified-docker-one-shot/nanofaas-control-plane
+
+  required:
+    name: Required Rust checks
+    if: always()
+    needs: [plan, core, gradle-parity, architecture, selected-modules, cli-api, providers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify the planned jobs
+        env:
+          SCOPE: ${{ needs.plan.outputs.scope }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = {'plan', 'core', 'gradle-parity', 'architecture', 'selected-modules', 'cli-api', 'providers'}
+          required = {
+              'docs': {'plan'}, 'reused': {'plan'}, 'app': {'plan', 'core'},
+              'modules': jobs - {'gradle-parity'}, 'full': jobs,
+          }[os.environ['SCOPE']]
+          expected = {key: 'success' if key in required else 'skipped' for key in jobs}
+          actual = {k: v['result'] for k, v in json.loads(os.environ['JOB_RESULTS']).items()}
+          if expected != actual:
+              raise SystemExit(f'Expected {expected}, got {actual}')
+          PY

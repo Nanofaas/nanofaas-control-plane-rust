@@ -51,12 +51,25 @@ def changed_paths(base, cwd="."):
     return [os.fsdecode(name) for name in diff.stdout.split(b"\0") if name]
 
 
+# These integration targets run unconditionally in the default workspace suite.
+# Feature-specific tests and shared support code need the full matrix.
+CORE_TESTS = {f"platform/control-plane/app/tests/{name}.rs" for name in (
+    "api_connection_limit", "http_method_validation_review", "input_shape_review",
+    "http_pool_configuration", "http_pool_lifecycle", "http_pool_transport",
+)}
+
+
+def descriptive(path):
+    return path == "README.md" or (path.startswith("docs/") and path.endswith(".md")
+                                   and not path.startswith(("docs/experiments/", "docs/examples/")))
+
+
 def changed_modules(paths):
     if not paths:
         return None
     changed = set()
     for path in paths:
-        if path == "README.md" or (path.startswith("docs/") and path.endswith(".md")):
+        if path in CORE_TESTS or descriptive(path):
             continue
         if not path.startswith("platform/modules/") or path.endswith("/module.properties"):
             return None
@@ -83,7 +96,25 @@ def plan(paths):
     return {"recipes": recipes, "providers": providers}
 
 
+def scope(paths):
+    modules = changed_modules(paths)
+    if modules is None:
+        return "full"
+    code = [p for p in paths if not descriptive(p)]
+    if not code:
+        return "docs"
+    if not modules:
+        return "app"
+    return "modules"
+
+
 if __name__ == "__main__":
-    paths = changed_paths(os.environ.get("PR_BASE"))
-    for name, entries in plan(paths).items():
+    requested = os.environ.get("CHANGE_SCOPE", "run")
+    if requested in ("reused", "docs"):
+        mode, matrix = requested, {"recipes": [], "providers": []}
+    else:
+        paths = changed_paths(os.environ.get("PR_BASE")) if requested == "run" else None
+        mode, matrix = scope(paths), plan(paths)
+    print(f"scope={mode}")
+    for name, entries in matrix.items():
         print(f"{name}={json.dumps(entries, separators=(',', ':'))}")

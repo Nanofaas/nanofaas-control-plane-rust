@@ -83,3 +83,44 @@ class MatrixTest(unittest.TestCase):
         cli = Path(".github/workflows/cli-api.yml").read_text()
         self.assertIn("github.event_name", cli)
         self.assertNotIn("contents: write", cli)
+
+
+class JobScopeTest(unittest.TestCase):
+    def test_scopes_and_shared_inputs(self):
+        app = "platform/control-plane/app/tests/"
+        module = "platform/modules/async-queue/tests/server.rs"
+        for scope, paths in [
+            ("docs", ["docs/ROADMAP.md"]), ("app", [app + "http_pool_lifecycle.rs", "README.md"]),
+            ("modules", [module]), ("full", [app + "support/http_pool_fixture.rs"]),
+            ("full", [app + "catalog_restart.rs"]), ("full", [module, "Cargo.lock"]),
+            ("full", ["docs/examples/run.md"]), ("full", None), ("full", []),
+        ]:
+            with self.subTest(paths=paths):
+                self.assertEqual(ci.scope(paths), scope)
+        self.assertEqual(ci.scope([module, app + "api_connection_limit.rs"]), "modules")
+        self.assertEqual(ci.plan([module, app + "api_connection_limit.rs"]), ci.plan([module]))
+        self.assertEqual(ci.plan([app + "api_connection_limit.rs"])["providers"], [])
+
+    def test_gate_requires_exact_results(self):
+        import json
+        import os
+        import yaml
+        jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+        gate = jobs["required"]
+        self.assertEqual(set(gate["needs"]), set(jobs) - {"required"})
+        self.assertIn("test-core-image-local.sh", str(jobs["selected-modules"]))
+        self.assertIn("test-docker-native.sh", str(jobs["providers"]))
+        for mode, active in {"docs": [], "reused": [], "app": ["core"],
+                             "modules": ["core", "architecture", "selected-modules", "cli-api", "providers"],
+                             "full": list(gate["needs"])}.items():
+            planned = {name: {"result": "success" if name in active or name == "plan" else "skipped"}
+                       for name in gate["needs"]}
+            def check(outcomes):
+                env = dict(os.environ, JOB_RESULTS=json.dumps(outcomes), SCOPE=mode)
+                return subprocess.run(["bash", "-e", "-c", gate["steps"][0]["run"]],
+                                      env=env, capture_output=True).returncode == 0
+            self.assertTrue(check(planned), mode)
+            for name in ("plan", *active):
+                for result in ("cancelled", "skipped", "failure"):
+                    self.assertFalse(check({**planned, name: {"result": result}}))
+            self.assertFalse(check({k: v for k, v in planned.items() if k != "core"}))

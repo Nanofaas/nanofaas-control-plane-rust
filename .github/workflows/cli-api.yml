@@ -79,9 +79,11 @@ jobs:
           cargo test --locked --offline -p xtask --lib cli_admin_excludes_execution_runtime
       - name: Build Rust CLI recipes
         run: |
-          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-core.yaml --output target/cli-bin/cli-core
-          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-admin.yaml --output target/cli-bin/cli-admin
-          cargo run --locked --offline -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-bin/cli-offload
+          for recipe in cli-core cli-admin cli-offload; do
+            cargo run --locked --offline -p xtask -- recipe cli \
+              --recipe "recipes/$recipe.yaml" --output "target/cli-bin/$recipe"
+            test -x "target/cli-bin/$recipe/nanofaas"
+          done
       - name: Probe the shared OpenAPI CLI contract
         env:
           EXPECTED_JAVA_SHA: ${{ steps.java.outputs.sha }}
