@@ -57,10 +57,11 @@ secondo le [istruzioni di accettazione](docs/testing/port-acceptance.md).
 
 Per una PR limitata a moduli noti, la [selezione CI](scripts/ci_matrix.py)
 esegue le ricette e i provider che includono almeno un modulo modificato,
-oltre a core, architettura e parità CLI. Una PR limitata al README principale
-e ai file Markdown in `docs/` conserva core e architettura. Su `main`, su
-richiesta, per modifiche condivise, descrittori `module.properties` o in
-assenza di un confronto Git affidabile, la matrice resta completa.
+oltre a core, architettura e parità CLI. Per i test locali esplicitamente
+riconosciuti basta il job core. Una modifica solo descrittiva passa dal
+controllo dei riferimenti. Su `main` si riusa una PR verde soltanto a parità
+di workflow, base e albero Git. I tag, l'avvio manuale, gli input condivisi
+e un diff non disponibile richiedono la matrice completa.
 Per vedere la selezione locale usa `PR_BASE=$(git merge-base origin/main HEAD) python3 scripts/ci_matrix.py`.
 Il confronto considera i commit fino a `HEAD`, incluse cancellazioni e rinomine.
 
