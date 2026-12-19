@@ -385,11 +385,12 @@ il client applicativo da `AppState::peer_messaging()` dopo l’avvio.
 
 `recipe convert` importa nome e selezione esatta dei moduli da una ricetta
 Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file
-di destinazione nuovo. Prima di convertire una ricetta con
+di destinazione nuovo. Impostare `JAVA_REPO` sul percorso assoluto del checkout
+Java. Prima di convertire una ricetta con
 `concurrency-control`, includere `forecasting` nella lista dei moduli.
 
 ```bash
-cargo run -p xtask --locked -- recipe convert --recipe ../nanofaas/recipes/local-demo.yaml --profile release --output local-demo-rust.yaml
+cargo run -p xtask --locked -- recipe convert --recipe "${JAVA_REPO:?}/recipes/local-demo.yaml" --profile release --output local-demo-rust.yaml
 cargo run -p xtask --locked -- recipe validate --recipe local-demo-rust.yaml
 ```
 
@@ -405,12 +406,16 @@ resta aperta. Le ricette Java originali continuano a usare
 Gradle può assemblare anche una distribuzione mista con un control plane Rust.
 La [ricetta dimostrativa](recipes/gradle/local-demo-rust.yaml) usa il formato
 del plugin Gradle e i workload Java Lite e Python originali. Dal checkout
-Java, con una versione del plugin che supporta `build.mode: rust`, passa
-la ricetta e il percorso di un checkout Rust pulito.
+Java, imposta `RUST_REPO` sul percorso assoluto di un checkout Rust pulito.
+Dalla versione 0.1.13 il plugin richiede un percorso esplicito per le
+ricette miste v2. Il nome della directory è libero. Per assemblare le immagini
+serve Linux con Docker. Su macOS usa `validateRecipe` al posto di
+`assembleRecipe` per verificare la selezione.
 
 ```sh
-./gradlew assembleRecipe -Precipe=../nanofaas-rust/recipes/gradle/local-demo-rust.yaml \
-  -PnanofaasRustDir=../nanofaas-rust
+./gradlew assembleRecipe -PnanofaasLegacyCatalog=true \
+  "-Precipe=${RUST_REPO:?}/recipes/gradle/local-demo-rust.yaml" \
+  "-PnanofaasRustDir=$RUST_REPO"
 ```
 
 Per collaudare una versione locale del plugin dal checkout Java, aggiungi
@@ -424,7 +429,7 @@ da chi esegue la pubblicazione.
 
 Nel checkout Rust il wrapper Gradle richiede JDK 25 e delega le ricette
 native a `xtask`. I comandi Cargo diretti restano indipendenti dal JDK.
-Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.11`
+Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.13`
 dal Gradle Plugin Portal.
 Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
 `-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
