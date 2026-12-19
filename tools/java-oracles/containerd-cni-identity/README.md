@@ -5,7 +5,7 @@ CNI. The probe uses identical container IDs, separate adapter caches and
 two verified Linux network namespaces. The real host-local plugin rejects
 the second ADD and a DEL using the second task’s namespace releases the
 first allocation.
-[Java issue #342](https://github.com/Nanofaas/nanofaas/issues/342)
+[Java issue #342](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/342)
 
 Use JDK 25, Linux user and network namespaces and the host-local CNI
 executable. Set `JAVA_ORACLE_CLASSPATH` as in the

@@ -21,7 +21,7 @@ Java dei conteggi non corrispondono direttamente a componenti Rust.
 | Caso Java · `ManagedDeploymentFallbackTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
 | `providerAvailable_returnsProvisionResult` | Pubblicare modalità, backend e risultato del provisioning | Portato per esito · `router_invokes_discovered_replica_over_http` verifica 201, modalità richiesta ed effettiva DEPLOYMENT, backend k8s, risorse persistite coerenti e dispatch effettivo. Il risultato Rust non include un endpoint o un motivo di degradazione. Java verifica l’URL del Service restituito dal provider. |
-| `noProvider_withEndpoint_degradesToPool` | Caso storico sostituito da `noProvider_withEndpoint_rejectsRegistration` in [Java #387](https://github.com/Nanofaas/nanofaas/pull/387) | Equivalente al contratto aggiornato · `register-explicit-deployment-with-endpoint` verifica 503 anche con URL esplicito. |
+| `noProvider_withEndpoint_degradesToPool` | Caso storico sostituito da `noProvider_withEndpoint_rejectsRegistration` in [Java #387](https://github.com/Nanofaas/nanofaas-control-plane-java/pull/387) | Equivalente al contratto aggiornato · `register-explicit-deployment-with-endpoint` verifica 503 anche con URL esplicito. |
 | `noProvider_withoutEndpoint_rejectsRegistration` | Senza endpoint né provider, rifiutare la registrazione | Equivalente · `register-deployment-no-endpoint` verifica 503 in entrambi i core. |
 | `fallback_neverDegradesToLocal` | Evitare cambi di modalità impliciti | Equivalente · `s7_unsupported_rejections_do_not_admit_dispatch_or_mutate` verifica il rifiuto senza inoltro o registrazione. |
 
@@ -51,7 +51,7 @@ Java dei conteggi non corrispondono direttamente a componenti Rust.
 | `repeatedInvalidateWhileAFetchIsBlockedCannotQueueUnboundedNewRefreshes` | Invalidazioni ripetute non accumulano lavoro | Equivalente per I/O · `resize_invalidates_cached_and_in_flight_positive_readiness` esegue 200 modifiche e prova altrettante letture di readiness mentre il primo GET è sospeso. I future sospesi vengono cancellati; Kubernetes osserva soltanto il primo GET e i GET di verifica delle scritture. La risposta vecchia viene scartata. Java misura anche la coda e i rifiuti dell’executor periodico. |
 | `invalidatedEntriesAreRemovedSoRepeatedChurnLeavesNothingBehind` | Eliminare le osservazioni e non accumulare entry | Portato al confine del provider · `deprovision_drops_the_observed_service_records_under_name_churn` osserva mille nomi distinti e rimuove ciascun nome due volte. L’indice del provider resta vuoto e il riferimento debole al record appena ritirato non è più promuovibile. |
 | `invalidate_forcesARefetchOnTheNextObservation` | Una modifica invalida il valore condiviso | Equivalente per readiness Kubernetes · `resize_invalidates_cached_and_in_flight_positive_readiness` forza un GET nuovo dopo la revisione |
-| `aRemovalDuringAGetDiscardsTheAnswerAndDoesNotReinsertTheEntry` | Non pubblicare un risultato che appartiene a un record ritirato | Portato · `a_deployment_get_after_deprovision_cannot_restore_the_retired_pods` prova che l’indice resta vuoto e il riferimento alla vecchia entry scade. `replica_route_discards_a_response_from_a_replaced_generation` prova anche che il router scarta i conteggi della registrazione ritirata. [Issue Rust #4](https://github.com/Nanofaas/nanofaas-rust/issues/4) |
+| `aRemovalDuringAGetDiscardsTheAnswerAndDoesNotReinsertTheEntry` | Non pubblicare un risultato che appartiene a un record ritirato | Portato · `a_deployment_get_after_deprovision_cannot_restore_the_retired_pods` prova che l’indice resta vuoto e il riferimento alla vecchia entry scade. `replica_route_discards_a_response_from_a_replaced_generation` prova anche che il router scarta i conteggi della registrazione ritirata. [Issue Rust #4](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/4) |
 | `aReRegistrationUnderAnotherBackendDuringAGetDiscardsTheOldBackendsAnswer` | Escludere il risultato di una registrazione superata anche se il nome coincide | Portato per esito · `replica_route_discards_a_response_from_a_replaced_generation` sospende il GET, sostituisce la funzione sotto lo stesso nome e consegna un conteggio vecchio pari a nove. La vecchia richiesta riceve 500 senza conteggi e quella nuova vede una replica. Il passaggio tra provider nello stesso processo è specifico della composizione Java. |
 | `aCompletionThatLandsAfterTheFreshnessDeadlineStillPopulatesTheCache` | Il chiamante ha una deadline indipendente dal lavoro della cache | Specifico della cache autonoma Java. La coroutine Rust che legge il provider possiede l'I/O e non popola deliberatamente lo stato dopo cancellazione |
 | `refresh_alwaysFetchesFreshIgnoringTheCacheAndItsTtl` | Una lettura di gestione sequenziale interroga il provider ogni volta | Equivalente al confine Rust · `replica_status_shares_concurrent_reads_but_fetches_each_sequential_read` controlla i GET e gli esiti sequenziali |
@@ -74,7 +74,7 @@ Baseline Java:
   --tests 'it.unimib.datai.nanofaas.controlplane.deployment.*'
 ```
 
-Il riproduttore dell’[issue Rust #4](https://github.com/Nanofaas/nanofaas-rust/issues/4)
+Il riproduttore dell’[issue Rust #4](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/4)
 verifica la risposta pubblica su una fixture Kubernetes locale:
 
 ```sh

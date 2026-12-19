@@ -89,8 +89,8 @@ sh scripts/test-docker-native.sh - target/debug/nanofaas-control-plane /percorso
 Tutte e tre le varianti hanno risposto con HTTP 201, 200, 200 e 204.
 Il test confronta l’ID della replica prima e dopo il riavvio del control
 plane con catalogo persistente e verifica che la cancellazione la
-rimuova. La prova copre una funzione ordinaria. [Issue Java #339](https://github.com/Nanofaas/nanofaas/issues/339)
-· [Issue Java #340](https://github.com/Nanofaas/nanofaas/issues/340)
+rimuova. La prova copre una funzione ordinaria. [Issue Java #339](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/339)
+· [Issue Java #340](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/340)
 
 
 ## One-shot con SDK Rust su Docker Engine reale

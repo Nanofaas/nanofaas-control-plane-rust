@@ -30,8 +30,8 @@ D27, approved2026-12-04, bounds endpoint count, computes in u64 and caps the
 global pool limit at i32::MAX. Per-Pod limits remain unchanged. Actual admission
 now succeeds for the second lease in both original overflowing examples;
 zero/ordinary/exact-cap/usize::MAX arithmetic controls pass. Original Java bug
-oracles remain unchanged ([#300](https://github.com/Nanofaas/nanofaas/issues/300),
-[#301](https://github.com/Nanofaas/nanofaas/issues/301)).
+oracles remain unchanged ([#300](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/300),
+[#301](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/301)).
 
 ## Review and verification
 

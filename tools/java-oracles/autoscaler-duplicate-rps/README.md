@@ -4,7 +4,7 @@ The resolver accepts two internal `rps` targets for a DEPLOYMENT function.
 The Java calculator and reader return different desired replica counts when
 the only change is the target order. Reading the identical cumulative
 counter for the second target consumes a sample already used by the first.
-[Java issue #321](https://github.com/Nanofaas/nanofaas/issues/321)
+[Java issue #321](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/321)
 
 Rust gives the calculation one detached observation per metric type and
 applies every configured target to that observation. The caller owns sampling

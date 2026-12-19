@@ -41,7 +41,7 @@
     "ordinary_observations": 24,
     "diagnostic_observations": 4,
     "automatic_native_crossmatch": false,
-    "reported_expiry_bug": "https://github.com/Nanofaas/nanofaas/issues/291"
+    "reported_expiry_bug": "https://github.com/Nanofaas/nanofaas-control-plane-java/issues/291"
   },
   "limitations": [
     "Private test-only: no queue feature or runtime integration",

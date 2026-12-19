@@ -55,7 +55,7 @@ L’OpenAPI effettivamente servita da `/openapi.yaml` coincide byte per byte pri
 Rust parte da `1bb8dba00e983098c92908396b6f0cb4392c669f`.
 Il riferimento strutturale Java è `2ecd0e8ae298569347a18b292f0db3a0d473e7f0`
 con il plugin Gradle `0.1.5`. Il riferimento per l'interoperabilità warm
-sarà quello della [issue Java #371](https://github.com/Nanofaas/nanofaas/issues/371).
+sarà quello della [issue Java #371](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/371).
 
 ### Composizione
 

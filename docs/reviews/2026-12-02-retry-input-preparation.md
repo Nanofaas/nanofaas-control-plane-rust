@@ -19,7 +19,7 @@ Nessun nuovo limite, nessun cambiamento SDK, nessuna riapertura di D15. Il norma
 
 ## Evidenza e limiti
 
-[Issue Java #293](https://github.com/Nanofaas/nanofaas/issues/293), aperta su richiesta dell’utente. Baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`; verificata la stessa sequenza non protetta nel sorgente main `AttemptCompletion.java`, blob `8c35354f8097e5bd9ca9c9db26d6886889174cf0`.
+[Issue Java #293](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/293), aperta su richiesta dell’utente. Baseline `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`; verificata la stessa sequenza non protetta nel sorgente main `AttemptCompletion.java`, blob `8c35354f8097e5bd9ca9c9db26d6886889174cf0`.
 
 DeepSeek ha eseguito una prova locale con 35 sorgenti originali e cinque stand-in espliciti: due interfacce di logging, FunctionSpec, InvocationRequest e l’API di completamento dello store. Codex ha estratto nuovamente i sorgenti dalla baseline, controllato gli hash e ricompilato/eseguito il driver in una directory distinta, riproducendo i due fallimenti. Lo store sostitutivo usa il settlement reale del record ma non implementa cache Caffeine ed expiry. Non sono stati eseguiti server Spring HTTP, callback runtime reali o integrazione AttemptCoordinator/AttemptTransport.
 

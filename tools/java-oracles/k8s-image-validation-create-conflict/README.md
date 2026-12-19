@@ -5,7 +5,7 @@ Java baseline `8a681ff4a83badd28f8350f68f227737e8cb5ce8` with the Fabric8
 8.0.0 JDK client on loopback. It checks the returned error and verifies that
 the recorded GET and DELETE target the exact name from the POST. There is
 no Spring application startup or real Kubernetes workload.
-[Java issue #319](https://github.com/Nanofaas/nanofaas/issues/319)
+[Java issue #319](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/319)
 
 From the Rust checkout with JDK 25 on PATH and the Java checkout beside it,
 set `JAVA_ORACLE_CLASSPATH` to the JARs in the

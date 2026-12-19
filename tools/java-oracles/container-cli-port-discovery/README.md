@@ -3,7 +3,7 @@
 The pinned Java provider can remove a running replica after three unsuccessful
 CLI port queries. The probe compiles the original CLI adapter and provider
 and uses a fake command executor. It performs no real Docker operations.
-[Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+[Java issue #312](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/312)
 
 Run from the Rust repository with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Use the [same classpath as the namespace recovery probe](../container-delete-namespace/README.md).

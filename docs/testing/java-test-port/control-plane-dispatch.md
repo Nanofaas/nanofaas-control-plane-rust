@@ -11,11 +11,11 @@ o nei loro moduli di supporto.
 | `resolvedEndpointReusesEnvelopeAndHeadersWithoutChangingTheSpec` | Usare la destinazione scelta dal provider senza modificare la specifica e preservando envelope e header | Portato al confine del prodotto · `managed_retry_dispatches_original_envelope_without_mutating_the_catalog` invia il tentativo originale e il retry alla replica scoperta. Body, ID dell’esecuzione e trace ID coincidono. La chiave di idempotenza compare al primo invio. La risposta marcata 201 conserva l’esito di cold start nell’archivio. |
 | `providerEvidenceWinsOverUntrustedResponseHeaders` | Attribuire l’esecuzione usando l’evidenza del provider e trattenere l’indicazione di retry | Portato al confine HTTP · `terminal_cloud_errors_require_correlated_execution_evidence_on_replay` confronta due risposte 503 non marcate con header di esecuzione applicativi identici. Solo la ricevuta fisica valida attribuisce il nodo. Entrambe conservano `Retry-After: 2` nella risposta e al replay, con un solo POST al runtime. [Prova offload](offload-dispatch.md#errori-da-una-replica-gestita) |
 | `synchronousTransportSetupFailureClosesUnsentReservation` | Restituire la prenotazione non consumata se il trasporto non parte | Portato al confine del trasporto · Java inietta un URI invalido. `managed_connection_refusal_returns_unsent_one_shot_replica` interrompe la connessione TCP verso l’URL valido generato da Docker. Il 502 lascia libera la replica senza ricevuta. Riaperto lo stesso endpoint, una nuova esecuzione invia un solo POST. |
-| `timeoutDuringBodyAndCallerCancellationCloseExactlyOnce` | Timeout del corpo e cancellazione liberano la singola prenotazione una sola volta | Portato al confine del dispatch · `managed_body_timeout_and_dispatch_cancellation_release_one_replica_lease` trattiene il body dopo gli header, poi fa scadere o cancella la future del dispatch. In ciascun caso il runtime vede un POST e una chiusura, e torna acquisibile un solo slot. [Issue Java #360](https://github.com/Nanofaas/nanofaas/issues/360) |
+| `timeoutDuringBodyAndCallerCancellationCloseExactlyOnce` | Timeout del corpo e cancellazione liberano la singola prenotazione una sola volta | Portato al confine del dispatch · `managed_body_timeout_and_dispatch_cancellation_release_one_replica_lease` trattiene il body dopo gli header, poi fa scadere o cancella la future del dispatch. In ciascun caso il runtime vede un POST e una chiusura, e torna acquisibile un solo slot. [Issue Java #360](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/360) |
 | `theReplicaIsReleasedBeforeTheResultReachesTheRestOfTheControlPlane` | Il consumatore dell'esito vede la replica già libera | Portato per Docker ordinario · `ordinary_docker_releases_the_replica_before_returning_the_result` verifica che l’unico posto sia occupato mentre la risposta è sospesa e riacquisibile dal task che riceve l’esito HTTP, sia per un 200 sia per un 500 del runtime. I retry sono disabilitati. |
 | `aReplicaThatNeverFreedUpIsTheSame503AsNoReplicaAtAll` | Esaurimento e assenza di replica restituiscono lo stesso 503 | Equivalente al confine HTTP · `docker_one_shot_accepted_waiter_expires_after_resume_without_dispatching` verifica 503 `RUNTIME_HANDLER_SATURATED` allo scadere dell’attesa di rilascio, senza invii del chiamante scaduto. `managed_dispatch_does_not_fall_back_to_an_explicit_endpoint` verifica lo stesso stato e codice in assenza di repliche. |
 | `aReplicaThatStopsBeingAdmissibleBeforeTheSendIsTheSame503` | Revoca prima dell'invio restituisce 503 senza POST | Equivalente · `withdrawn_endpoint_rejects_reserved_invocation_after_http_pool_wait` forza la revoca dopo la prenotazione |
-| `anAnswerReceivedInTimeIsNotLostToTheExecutionCheck` | La risposta tempestiva sopravvive al successivo controllo | Portato · `managed_error_answer_survives_evidence_after_the_http_deadline` raccoglie il 500 del runtime prima del termine HTTP e trattiene la ricevuta oltre quel termine. Restano 502, `EXTERNAL_ERROR`, corpo di errore originale e attribuzione valida. [Issue Java #359](https://github.com/Nanofaas/nanofaas/issues/359) |
+| `anAnswerReceivedInTimeIsNotLostToTheExecutionCheck` | La risposta tempestiva sopravvive al successivo controllo | Portato · `managed_error_answer_survives_evidence_after_the_http_deadline` raccoglie il 500 del runtime prima del termine HTTP e trattiene la ricevuta oltre quel termine. Restano 502, `EXTERNAL_ERROR`, corpo di errore originale e attribuzione valida. [Issue Java #359](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/359) |
 
 | Caso Java · `ExternalDispatcherTest` | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ ancora attiva.
 
 Il riferimento Java fallisce in isolamento prima che il server
 osservi il POST, mentre la classe completa passa.
-[Issue Java #360](https://github.com/Nanofaas/nanofaas/issues/360)
+[Issue Java #360](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/360)
 
 ```sh
 cargo test --locked --offline --no-default-features \
@@ -138,7 +138,7 @@ nodo. Il provider osserva un solo POST al runtime.
 Il test Java isolato ha restituito 504 in due esecuzioni. L’intera
 classe ha passato le otto prove. Il risultato dipende dalla sequenza
 di esecuzione osservata e riguarda la riproducibilità del test.
-[Issue Java #359](https://github.com/Nanofaas/nanofaas/issues/359)
+[Issue Java #359](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/359)
 
 ```sh
 cargo test --locked --offline --no-default-features \
@@ -212,7 +212,7 @@ cargo test --locked --offline --no-default-features -p nanofaas-control-plane \
 ```
 
 Le 14 invocazioni di `ReactiveInvocationCoordinatorOffloadTest` sono
-la baseline complementare per l’attribuzione. La [issue #3](https://github.com/Nanofaas/nanofaas-rust/issues/3)
+la baseline complementare per l’attribuzione. La [issue #3](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/3)
 conserva il riproduttore della perdita sul primo 200 e sul replay
 della revisione iniziale Rust. Nella worktree del porting
 `offload_ready_assignment_crosses_http_once` verifica già la

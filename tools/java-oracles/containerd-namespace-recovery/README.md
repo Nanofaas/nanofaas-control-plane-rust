@@ -7,7 +7,7 @@ same generated ID and labels. They have different CNI IPs. The second provider
 adopts the replica in the other namespace using the first provider's saved
 deployment objects. Deprovision removes that replica and leaves the original
 one present. The test only uses local in-memory inventories.
-[Java issue #317](https://github.com/Nanofaas/nanofaas/issues/317)
+[Java issue #317](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/317)
 
 Run with JDK 25 from the Rust repository, with the Java checkout beside it.
 Set `JAVA_ORACLE_CLASSPATH` as in the

@@ -105,7 +105,7 @@ Dopo l’integrazione del trasporto HTTP, la [misura breve del core `53ab66a`](d
 - [Piano della prima milestone](docs/superpowers/plans/2026-12-01-local-feasibility.md)
 - [Revisione del contributo DeepSeek](docs/reviews/2026-12-01-deepseek.md)
 
-Il riferimento è [NanoFaaS Java](https://github.com/Nanofaas/nanofaas), inizialmente al commit `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. Gli aggiornamenti upstream vengono valutati esplicitamente, senza spostare la baseline durante una verifica.
+Il riferimento è [NanoFaaS Java](https://github.com/Nanofaas/nanofaas-control-plane-java), inizialmente al commit `283e01a81fad40b05ff1f9a0b0586fcbf13e0205`. Gli aggiornamenti upstream vengono valutati esplicitamente, senza spostare la baseline durante una verifica.
 
 Codex mantiene architettura, piano e revisione. DeepSeek, tramite Claude Code con effort `xhigh`, contribuisce all'analisi e implementa incarichi circoscritti. Ogni consegna richiede verifica indipendente. Tutte le verifiche di esecuzione avvengono localmente, senza creare VM.
 

@@ -6,7 +6,7 @@ The store finds full coverage in every case. The base case returns four
 units. Splitting a constant 0.1 load or combining equal windows at 0.1
 and 0.7 produces a small rounding error, so Java rejects both exact loads.
 The genuinely off-grid mean of 0.15 is also rejected.
-[Upstream issue #323](https://github.com/Nanofaas/nanofaas/issues/323)
+[Upstream issue #323](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/323)
 
 From the Rust repository root, with `JAVA_REPO` pointing to the Java checkout and
 JDK 25 on `PATH`:

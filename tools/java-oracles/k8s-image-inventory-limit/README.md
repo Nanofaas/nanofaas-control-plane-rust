@@ -2,7 +2,7 @@
 
 The original inventory is used by the P2P node information collector when
 image sharing is enabled. It reads `Node.status.images`, which is a kubelet
-cache observation with unknown freshness. [Java issue #320](https://github.com/Nanofaas/nanofaas/issues/320)
+cache observation with unknown freshness. [Java issue #320](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/320)
 
 The probe runs the unchanged Java source at
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8` with Fabric8 8.0.0 on loopback.

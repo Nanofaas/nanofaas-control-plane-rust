@@ -4,7 +4,7 @@ The pinned Java provider rejects recovery when the saved prefix belongs to
 another namespace. Its name-only teardown still lists the current namespace
 and can remove a different deployment. The probe exercises the unmodified
 provider with an in-memory adapter. It performs no real Docker operations.
-[Java issue #311](https://github.com/Nanofaas/nanofaas/issues/311)
+[Java issue #311](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/311)
 
 Run from the Rust repository with JDK 25 on PATH and `JAVA_REPO` pointing to the Java checkout.
 Set `JAVA_ORACLE_CLASSPATH` to the absolute paths of these jars, separated by

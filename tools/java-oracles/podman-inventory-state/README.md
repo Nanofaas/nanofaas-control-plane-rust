@@ -5,7 +5,7 @@ with tab-separated fields. Podman 4.3.1 presents a running replica as
 `Up <duration> ago`. Java reports `running=false`, so the replica cannot
 be adopted during recovery. Rust accepts that running form and keeps
 paused and exited replicas ineligible.
-[Java issue #340](https://github.com/Nanofaas/nanofaas/issues/340) ·
+[Java issue #340](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/340) ·
 [Podman 4.3.1 state formatter](https://github.com/containers/podman/blob/v4.3.1/cmd/podman/containers/ps.go#L354-L374)
 
 Use the JDK, pinned source extraction, source path and classpath from the

@@ -2,7 +2,7 @@
 
 Status: approved by the user on 2026-12-04: explicit bundle only, reject invalid
 bundles. Implementation still requires independent acceptance.
-Java invalid-bundle defect: [issue #302](https://github.com/Nanofaas/nanofaas/issues/302).
+Java invalid-bundle defect: [issue #302](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/302).
 
 The independent Java [probe](../../tools/java-oracles/k8s-ca-trust/README.md)
 passed five observations on 2026-12-04, using the original factory and pinned

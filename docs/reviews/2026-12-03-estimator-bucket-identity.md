@@ -7,7 +7,7 @@ integration remains pending.
 
 ## Observed Java defect
 
-[Issue #294](https://github.com/Nanofaas/nanofaas/issues/294) records a reproduced
+[Issue #294](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/294) records a reproduced
 problem in the original `WaitEstimator`: its 31-slot ring keeps only 32 bits of
 the bucket number. Old samples can become visible again after the tag and slot
 wrap; the ordering check can also reject a new sample as older.

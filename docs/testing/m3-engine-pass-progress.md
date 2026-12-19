@@ -23,7 +23,7 @@ No new SDK process probe, footprint measurement or production queue claim follow
 
 The Java reference probe has 24 ordinary observations and four diagnostics; these
 are not an automated cross-language match of the entire engine. The expiry defect
-was reported as [Java issue #291](https://github.com/Nanofaas/nanofaas/issues/291).
+was reported as [Java issue #291](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/291).
 
 ## Scope and sequencing
 

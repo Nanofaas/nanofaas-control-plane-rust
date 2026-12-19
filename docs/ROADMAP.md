@@ -67,7 +67,7 @@ Il [profilo Docker per funzioni ordinarie e one-shot su rete nominata](superpowe
 è disponibile con Cargo e `xtask` su Unix. Le prove locali del binario con Engine
 simulato esercitano registrazione, scaling, dispatch, cancellazione e recupero
 del catalogo. Il PATCH del timeout riprende un aggiornamento parziale anche
-dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https://github.com/Nanofaas/nanofaas/issues/316)
+dopo un riavvio e conserva le repliche già aggiornate. [Issue Java #316](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/316)
 
 La release misurata pesa 9,11 MiB. Il picco RSS del control plane è stato
 8,97 MiB nelle 20 invocazioni seriali della prova locale. [Misura e riproduzione](testing/m4-docker-release-preview.md)
@@ -151,7 +151,7 @@ assembla questo binario con il solo modulo pubblico
 `containerd-deployment-provider`.
 [Piano e prove di accettazione del coordinatore](superpowers/plans/2026-12-04-local-container-providers.md#native-runtime-progress-and-remaining-lifecycle).
 [Revisione e prove native](reviews/2026-12-04-containerd-adapter-first-review.md) ·
-[Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
+[Issue Java #341](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/341)
 
 Le durate di readiness, polling, disponibilità, arresto e timeout CNI di
 `nanofaas.containerd` rispettano lo stesso limite all’avvio.
@@ -385,8 +385,8 @@ La [fondazione privata della capacità M3](testing/m3-capacity-progress.md) è
 accettata dopo 27 test specifici e 284 test di libreria verificati indipendentemente.
 La revisione ha corretto una race di configurazione e verificato il rilascio delle
 vecchie generazioni; i due difetti Java riprodotti sono segnalati nelle issue
-[#288](https://github.com/Nanofaas/nanofaas/issues/288) e
-[#289](https://github.com/Nanofaas/nanofaas/issues/289). I moduli queue restano da integrare.
+[#288](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/288) e
+[#289](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/289). I moduli queue restano da integrare.
 
 Il [deposito pending M3](testing/m3-pending-work-progress.md) è accettato come
 fondazione privata: 21 test specifici, 305 di libreria e confronto automatico
@@ -445,7 +445,7 @@ Prossimo incremento: ownership degli input in coda e integrazione del motore.
 
 D18 approvata dall’utente: se il retain dell’input impedisce la preparazione di un retry,
 concludere con l’errore precedente invece di lasciare un’esecuzione accodata senza lavoro.
-Difetto Java riprodotto sui componenti e segnalato come [#293](https://github.com/Nanofaas/nanofaas/issues/293);
+Difetto Java riprodotto sui componenti e segnalato come [#293](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/293);
 [proposta e limiti della prova](reviews/2026-12-02-retry-input-preparation.md).
 Nessun nuovo limite, nessun cambiamento SDK; D18 è stata poi verificata nelle prove HTTP
 dell’incremento async-queue `ce33c35`, comprese le callback prima del drain fisico.
@@ -520,7 +520,7 @@ di osservabilità core restano la consegna successiva; M3 resta aperta.
 
 D20 è [approvata e integrata nei timer](reviews/2026-12-03-timer-sum-overflow.md):
 somme dei timer Rust a 128 bit per non riprodurre l’overflow con cambio di segno
-di Java ([issue #295](https://github.com/Nanofaas/nanofaas/issues/295)). La verifica dei timer e del
+di Java ([issue #295](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/295)). La verifica dei timer e del
 [residuo di metriche core](superpowers/plans/2026-12-03-core-workload-observability.md)
 è completata nei checkpoint successivi.
 
@@ -588,7 +588,7 @@ M4/D23: accettata la [primitiva privata di rimozione HTTP Kubernetes](reviews/20
 
 Piano M4 ripreso: [sequenza di integrazione e gate](superpowers/plans/2026-12-03-m4-provider-integration.md). Incarico attivo: [provision/reconcile/scale/stato](superpowers/plans/2026-12-03-kubernetes-resource-operations.md). Preparato e verificato il [contratto Java del PATCH ambiente](reviews/2026-12-03-kubernetes-environment-update-wire.md), inclusa resourceVersion; implementazione Rust nel passo successivo.
 
-D24 approvata il2026-12-03: il port rispetterà il massimo fra backoff e Retry-After valido nelle richieste di gestione Kubernetes, correggendo il difetto Fabric8 riprodotto nell’[issue Java #299](https://github.com/Nanofaas/nanofaas/issues/299). Limiti dei tentativi, cancellazione e SDK invariati. [Decisione e prova](reviews/2026-12-03-kubernetes-retry-after.md); implementazione privata accettata nel seguito; integrazione pubblica ancora aperta.
+D24 approvata il2026-12-03: il port rispetterà il massimo fra backoff e Retry-After valido nelle richieste di gestione Kubernetes, correggendo il difetto Fabric8 riprodotto nell’[issue Java #299](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/299). Limiti dei tentativi, cancellazione e SDK invariati. [Decisione e prova](reviews/2026-12-03-kubernetes-retry-after.md); implementazione privata accettata nel seguito; integrazione pubblica ancora aperta.
 
 ### 2026-12-03 — client Kubernetes condiviso e retry D24
 
@@ -604,7 +604,7 @@ M4: accettato il [recupero dei watch EndpointSlice vuoti](reviews/2026-12-03-kub
 
 M4: accettate le [deadline del client di gestione Kubernetes](reviews/2026-12-03-kubernetes-management-timeouts.md):955 test core passati/1 ignorato, timeout degli header distinto dal limite comprendente il replay401, corpi fuori deadline, cancellazione e retry watch preservati. Bootstrap, provider pubblico e D23 restano aperti; SDK invariati.
 
-D27 proposta, in attesa: overflow del limite globale del pool Kubernetes, riprodotto in quattro casi con le classi Java originali; [issue #301](https://github.com/Nanofaas/nanofaas/issues/301), [proposta](reviews/2026-12-03-kubernetes-pool-limit-overflow.md). Nessuna correzione Rust assunta senza decisione.
+D27 proposta, in attesa: overflow del limite globale del pool Kubernetes, riprodotto in quattro casi con le classi Java originali; [issue #301](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/301), [proposta](reviews/2026-12-03-kubernetes-pool-limit-overflow.md). Nessuna correzione Rust assunta senza decisione.
 
 ### 2026-12-04 — decisioni di compatibilità
 
@@ -616,7 +616,7 @@ D27 approvata il 2026-12-04: prodotto senza overflow e tetto i32::MAX per il lim
 
 977 test core passati/1 ignorato, dipendenze normali e SDK262 invariati. [Revisione](reviews/2026-12-04-kubernetes-private-provider.md). D25 e D27 implementate e verificate; D26 approvata guida il [prossimo bootstrap](superpowers/plans/2026-12-04-kubernetes-bootstrap-sources.md). Nessuna feature pubblica Kubernetes ancora abilitata.
 
-D28 proposta: policy delle CA esplicite e rifiuto dei bundle invalidi, [prova e scelta](reviews/2026-12-04-kubernetes-ca-trust.md); difetto Java [#302](https://github.com/Nanofaas/nanofaas/issues/302). Bootstrap D26 in revisione, non ancora accettato.
+D28 proposta: policy delle CA esplicite e rifiuto dei bundle invalidi, [prova e scelta](reviews/2026-12-04-kubernetes-ca-trust.md); difetto Java [#302](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/302). Bootstrap D26 in revisione, non ancora accettato.
 
 D28 approvata il 2026-12-04: solo bundle CA esplicito quando presente, rifiuto all’avvio di bundle vuoti/malformati; CA di sistema se nessun bundle fornito. Implementazione ancora da accettare, SDK invariati.
 
@@ -627,7 +627,7 @@ Estrazione privata delle credenziali accettata: [revisione indipendente](reviews
 Anche il [refresh privato su HTTP 401](reviews/2026-12-04-kubernetes-source-facade-root-review.md) è accettato: 1.075 test core passati/uno ignorato, 17 prove mirate nella verifica finale, fmt/Clippy e controlli architetturali superati. Conserva il trasporto TLS, pubblica le credenziali in un unico stato e disabilita retry nativi concorrenti. Prossimo incremento: refresh preventivo dopo oltre 60 secondi; plugin e provider pubblico restano aperti.
 
 D29: [nessuna credenziale exec nei log](reviews/2026-12-04-exec-credential-logging.md).
-Difetto Java riprodotto e segnalato nella [issue #303](https://github.com/Nanofaas/nanofaas/issues/303).
+Difetto Java riprodotto e segnalato nella [issue #303](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/303).
 La correzione Rust rientra nell'autorizzazione permanente sui bug dimostrati;
 sarà verificata nell'integrazione exec, ancora da implementare. Nessuna modifica SDK.
 
@@ -651,7 +651,7 @@ Il server espone `runtime-config` su attivazione esplicita, con limiti di
 ammissione e cambio dello scheduler nelle build con code. Nella verifica
 locale, 1.060 test di libreria e quattro prove HTTP passano con entrambe le
 code, con un test di libreria ignorato. Passano anche le quattro prove HTTP
-del profilo senza code. La correzione del [bug Java #318](https://github.com/Nanofaas/nanofaas/issues/318)
+del profilo senza code. La correzione del [bug Java #318](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/318)
 restituisce 422 per valori nulli senza avanzare la revisione. I comandi CLI
 `control-plane config get/validate/patch` sono verificati anche contro il
 server Rust locale. Una quinta prova HTTP verifica che il cambio con lavoro
@@ -665,7 +665,7 @@ La registrazione Kubernetes `DEPLOYMENT` valida l’immagine prima di
 applicare Deployment e Service o scrivere il catalogo. Il validatore usa
 il client del provider e la stessa pull policy del Deployment, configurabile
 con `nanofaas.k8s.image-pull-policy`. Gli errori immagine diventano HTTP
-422, 424 o 503 secondo la causa. Il [bug Java #319](https://github.com/Nanofaas/nanofaas/issues/319)
+422, 424 o 503 secondo la causa. Il [bug Java #319](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/319)
 è riprodotto con il validatore originale e Fabric8 su loopback. Rust
 richiede una creazione confermata e l’UID della risorsa per il cleanup.
 Nel profilo Kubernetes passano 1.029 test di libreria, con uno ignorato.
@@ -677,7 +677,7 @@ L’inventario immagini Kubernetes per il futuro collector P2P è verificato
 con tre prove locali. Le pagine dei Node riportano una cache di freschezza
 sconosciuta. Il gestore conserva al massimo il numero di voci richiesto e
 interrompe l’intera lettura alla scadenza. La correzione del
-[bug Java #320](https://github.com/Nanofaas/nanofaas/issues/320)
+[bug Java #320](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/320)
 esclude dal limite i record senza nomi. L’inventario è compilato solo nei
 test finché il collector P2P non lo richiama.
 [Riproduzione e prove](../tools/java-oracles/k8s-image-inventory-limit/README.md)
@@ -734,7 +734,7 @@ Il calcolo riusa un solo campione per tipo di metrica a ogni decisione.
 Due target `rps` possono quindi essere configurati in qualsiasi ordine
 senza consumare due volte il delta del contatore. Il caso è riprodotto
 con il resolver e il calcolatore Java originali.
-[Bug Java #321](https://github.com/Nanofaas/nanofaas/issues/321) ·
+[Bug Java #321](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/321) ·
 [Riproduzione locale](../tools/java-oracles/autoscaler-duplicate-rps/README.md)
 
 Il campionatore usa i conteggi della capacità e della coda. Conserva
@@ -824,7 +824,7 @@ Il timeout di risveglio e l'intervallo tra le letture usano
 con default di 30 s e 250 ms. La prova `binary_kubernetes_wake_up_uses_the_configured_deadline`
 osserva sia il polling rapido sia la scadenza senza dispatch. Rust rifiuta
 all'avvio durate non rappresentabili come nanosecondi con segno.
-[Issue Java #329](https://github.com/Nanofaas/nanofaas/issues/329) ·
+[Issue Java #329](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/329) ·
 [Riproduzione locale](../tools/java-oracles/wake-up-duration-overflow/README.md).
 
 Con il provider Kubernetes, registrazione e ripristino di un target positivo
@@ -1095,11 +1095,11 @@ P2P operativo, il montaggio nel binario e la modalità V1.
 
 I payload numerici che eccedono il range finito di binary64 sono
 rifiutati per evitare la collisione Java con le stringhe `"Infinity"`
-e `"-Infinity"`. [Issue Java #331](https://github.com/Nanofaas/nanofaas/issues/331)
+e `"-Infinity"`. [Issue Java #331](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/331)
 
 Lo schema del port dichiara lo stesso massimo di 128 voci per funzioni e
 co-location applicato dall’upload. Il limite dichiarato nello schema Java
-era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas/issues/322)
+era di 100.000 voci. [Issue Java #322](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/322)
 
 Il percorso Oracle del solver verifica la griglia sulla media ponderata
 esatta delle righe, calcolata dalle durate in nanosecondi. Accetta anche le

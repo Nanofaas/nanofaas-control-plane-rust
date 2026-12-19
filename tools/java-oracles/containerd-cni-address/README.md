@@ -5,7 +5,7 @@ assigns the first IP to a host interface and the second to the replica's
 `eth0`. The unmodified Java CNI converter drops the interface association.
 The original NanoFaaS adapter selects the first IP as the endpoint.
 The Rust regression checks selection by interface and sandbox using the same JSON.
-[Java issue #338](https://github.com/Nanofaas/nanofaas/issues/338) ·
+[Java issue #338](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/338) ·
 [CNI result format](https://github.com/containernetworking/cni/blob/spec-v1.1.0/SPEC.md#result)
 
 Use JDK 25 and the same `JAVA_ORACLE_CLASSPATH` as the

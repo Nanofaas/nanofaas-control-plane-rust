@@ -11,14 +11,14 @@ The runner is independent of `.local`; README contains replay instructions.
 
 - D30: pass exec arguments literally, without an implicit shell. Original Java
   expands `$(printf synthetic-expanded)` before the intended command sees it.
-  [Issue #304](https://github.com/Nanofaas/nanofaas/issues/304).
+  [Issue #304](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/304).
 - D31: parse credential stdout only; discard diagnostic stderr. Original Java
   merges streams and ignores a valid credential when stderr precedes stdout.
-  [Issue #305](https://github.com/Nanofaas/nanofaas/issues/305).
+  [Issue #305](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/305).
 - D29 also covers parser exception snippets: the expanded oracle detects four
   additional credential-bearing lines from the merged-output parsing failure,
   in addition to two nonzero-exit warnings. Never format parser errors containing
-  credential input. [Issue #303](https://github.com/Nanofaas/nanofaas/issues/303).
+  credential input. [Issue #303](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/303).
 
 These corrections use the user's standing authorization for demonstrated bugs.
 The Kubernetes [ExecConfig contract](https://kubernetes.io/docs/reference/config-api/kubeconfig.v1/)

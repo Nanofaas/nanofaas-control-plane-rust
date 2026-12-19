@@ -3,7 +3,7 @@
 The pinned Java adapter rejects an immutable local image even when a real
 Podman inspect succeeds and returns the same full digest. Podman returns
 the hexadecimal ID without the `sha256:` prefix. Rust accepts either
-spelling after an exact digest comparison. [Java issue #339](https://github.com/Nanofaas/nanofaas/issues/339)
+spelling after an exact digest comparison. [Java issue #339](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/339)
 
 Run with JDK 25 from the Rust repository, with the Java checkout beside it.
 Use the [Java oracle classpath](../container-delete-namespace/README.md).

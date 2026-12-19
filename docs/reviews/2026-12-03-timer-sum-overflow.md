@@ -26,7 +26,7 @@ intero dispatch HTTP. Il percorso applicativo è verificato sul sorgente della
 baseline e sul main corrente. Le classi sono state ricompilate in una directory
 nuova e i risultati sono byte-identici. [Driver e replay](../../tools/java-oracles/timer-distribution-semantics/README.md).
 
-Issue aperta su richiesta dell’utente: [Java #295](https://github.com/Nanofaas/nanofaas/issues/295).
+Issue aperta su richiesta dell’utente: [Java #295](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/295).
 
 ## Decisione Rust approvata
 

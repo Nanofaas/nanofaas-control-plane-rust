@@ -28,4 +28,4 @@ anchor. Rust preserves the same value as Java’s direct binding and ISO
 representation. Instant values must fit the Jiff timestamp range. The
 operational config caps durations at 24 hours, and cloud URLs must parse
 as HTTP or HTTPS endpoints with a valid port. Public route and live epoch
-coordination are pending. [Java issue #324](https://github.com/Nanofaas/nanofaas/issues/324)
+coordination are pending. [Java issue #324](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/324)

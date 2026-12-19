@@ -73,7 +73,7 @@ cargo test --locked --offline --no-default-features \
 ```
 
 The CLI subprocess must drain its output while waiting for exit.
-[Java issue #310](https://github.com/Nanofaas/nanofaas/issues/310) reproduces
+[Java issue #310](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/310) reproduces
 the wait-before-drain failure with a successful child producing 256 KiB.
 Pin the same output case in the Rust suite. Treat hitting the output limit as
 a failure so that truncated discovery cannot be interpreted as absent
@@ -87,7 +87,7 @@ the original Java behavior for comparison with the explicit Rust binding.
 The [private CLI adapter checkpoint](../../reviews/2026-12-04-container-cli-adapter.md)
 exercises the original workflows with a static fake executable. An exhausted
 port query now produces a discovery error, preserving the running replica for
-retry. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+retry. [Java issue #312](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/312)
 
 ### Docker CLI process fixture
 
@@ -96,7 +96,7 @@ An explicit path selects a Docker-compatible executable and `docker-java`
 selects the socket API. The CLI uses host publication. It calls `create` and
 records the returned ID before `start`, so rollback can target that ID. It
 publishes the resolved `bind-host` and requires the same address during
-rediscovery. [Docker create command](https://docs.docker.com/reference/cli/docker/container/create/) · [Java issue #309](https://github.com/Nanofaas/nanofaas/issues/309)
+rediscovery. [Docker create command](https://docs.docker.com/reference/cli/docker/container/create/) · [Java issue #309](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/309)
 
 New CLI deployments record the configured `containerRuntimeAdapter` string
 under `deploymentObjects`. That metadata is also included in the recovery
@@ -167,7 +167,7 @@ The Java product path joins the daemon's RootlessKit namespaces, calls a
 namespaced Unix socket and reaches functions at their CNI addresses. It uses
 `crun`, an `overlayfs` snapshotter and CNI bridge callbacks. NanoLab has
 recorded rootless containerd deployments. Preserve this product path when
-evaluating transports. [Pinned deployment guide](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/deployment-containerd.md)
+evaluating transports. [Pinned deployment guide](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/deployment-containerd.md)
 
 The upstream Rust `containerd-client` can supply Unix gRPC transport and
 request namespaces. Its API generation requires `protoc`. The isolated
@@ -198,7 +198,7 @@ provider must persist the namespace in the deployment identity and verify it
 before inventory or removal. Keep the identity when recovery fails and leave
 both deployments alone. A Java catalog without a namespace requires an
 explicit compatibility decision before enabling adoption. This is separate
-from Docker's namespace handling. [Java issue #317](https://github.com/Nanofaas/nanofaas/issues/317) · [Local original-source probe](../../../tools/java-oracles/containerd-namespace-recovery/README.md)
+from Docker's namespace handling. [Java issue #317](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/317) · [Local original-source probe](../../../tools/java-oracles/containerd-namespace-recovery/README.md)
 
 ### Native runtime progress and remaining lifecycle
 
@@ -210,7 +210,7 @@ With a delegated cgroup, the fixture verifies the configured CPU and memory
 attributes, restarts containerd, and confirms the same owner, PID and
 reachable address. The Rust address selector follows the CNI interface
 index and sandbox. The same fixture reproduces Java choosing a host-side
-address. [Runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas/issues/338)
+address. [Runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/338)
 
 The native control-plane fixture joins the Rust network and task
 operations for one attempt and confirms that releasing it preserves a
@@ -573,7 +573,7 @@ The Java local provider selects one-shot admission only when the function
 environment contains the exact marker `NANOFAAS_ONE_SHOT_PROFILE=true`.
 Registration and catalog recovery must use the same predicate on the
 resolved function spec. A function's HTTP, STDIO or FILE runtime mode does
-not select admission. [Pinned Java predicate](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L712-L714)
+not select admission. [Pinned Java predicate](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L712-L714)
 
 The current Kubernetes lease releases its slot when the HTTP dispatch future
 ends. In a one-shot runtime, HTTP cancellation can leave the handler active.
@@ -626,7 +626,7 @@ finishes. Runtime identity and the exact dispatch object fence each release.
 In Java, a matching receipt on the error path can separately attribute a failed
 invocation to the planned local execution node. That consumer belongs to the
 offload integration. The current observer releases physical occupancy and leaves
-the invocation result to its existing owner. [Pinned Java dispatch](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java#L65-L82)
+the invocation result to its existing owner. [Pinned Java dispatch](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/control-plane/src/main/java/it/unimib/datai/nanofaas/controlplane/dispatch/ExternalDispatcher.java#L65-L82)
 
 ```sh
 cargo test --locked --offline --no-default-features \
@@ -650,7 +650,7 @@ The private drain wait uses one absolute deadline for the receipt probes and
 the intervals between them. The original Java wait can report success after
 its budget expires. The Rust fixture stalls a matching response past the
 deadline, keeps admission closed and requires a separate wait to observe the
-release. [Java issue #313](https://github.com/Nanofaas/nanofaas/issues/313) ·
+release. [Java issue #313](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/313) ·
 [Reproduction](../../../tools/java-oracles/container-drain-deadline/README.md)
 
 ### Lifecycle acceptance before public wiring
@@ -665,7 +665,7 @@ release. [Java issue #313](https://github.com/Nanofaas/nanofaas/issues/313) ·
 The catalog serializes mutations and owns desired replica count. The provider
 owns observed identities and routing eligibility. Runtime and readiness I/O
 run without holding the observed-state lock. Run these cases before using the
-private lifecycle through the public catalog. [Pinned Java lifecycle](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java)
+private lifecycle through the public catalog. [Pinned Java lifecycle](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java)
 
 ### Docker Engine lifecycle on a named network
 
@@ -737,9 +737,9 @@ leaves containers in place if the drain fails. As with the one-shot wait, the
 shared Rust drain helper uses the caller's absolute deadline. An ordinary
 lease wakes drain waiters when it releases the last in-flight slot. The
 recorded release time decides whether it met the deadline, including when
-the waiter resumes later. [Java issue #343](https://github.com/Nanofaas/nanofaas/issues/343)
+the waiter resumes later. [Java issue #343](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/343)
 [Original Java admission and removal probe](../../../tools/java-oracles/container-ordinary-lifecycle/README.md) ·
-[Pinned Java removal](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
+[Pinned Java removal](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/libs/container-deployment-runtime/src/main/java/it/unimib/datai/nanofaas/containerdeployment/LocalManagedDeploymentProvider.java#L284-L318)
 
 The same probe reproduced the signed limit overflow in the local provider.
 Both Rust providers use the accepted D27 calculation. The private Docker
@@ -748,7 +748,7 @@ the Java multiplication. It drives the HTTP pre-send hook after recovery
 with the same Engine ID and checks a subsequent replacement at the same DNS
 address. The committed ordinary timeout remains in effect when recovery fails.
 The independent control-plane library run passed 992 tests with one ignored.
-[Java issue #314](https://github.com/Nanofaas/nanofaas/issues/314)
+[Java issue #314](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/314)
 
 ```sh
 cargo test --locked --offline --no-default-features \
@@ -770,7 +770,7 @@ within the desired range. Java can leave replicas 1 and 3 after a failed
 rolling update and then try to recreate replica 3 instead of replica 2.
 Rust restart reconciliation and live scale-up fill the gap while preserving
 the higher replica.
-[Java issue #315](https://github.com/Nanofaas/nanofaas/issues/315)
+[Java issue #315](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/315)
 
 The private Rust scale-down fences and drains one departing replica at a
 time. It leaves the global admission limit in place while that replica has
@@ -807,7 +807,7 @@ The Java probe also shows an independent failure after replica 3 is replaced
 and replica 2 fails to start. An identical PATCH returns success with replica
 2 missing and replica 1 still running the old environment. The Rust update
 must keep application pending and reconcile the remaining replicas, including
-after a control-plane restart. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
+after a control-plane restart. [Java issue #316](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/316)
 
 The managed PATCH transaction saves the desired timeout to the existing
 catalog. The Docker provider records one applied timeout per observed replica
@@ -887,7 +887,7 @@ The Engine cleanup worker requires a catalog identity validated against the
 current function and namespace. This closes the dispatch to the wrong
 namespace reproduced with the original Java provider and a fake adapter.
 The eventual catalog entry point must perform that check before detaching the
-record. [Java issue #311](https://github.com/Nanofaas/nanofaas/issues/311)
+record. [Java issue #311](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/311)
 · [Reproduction](../../../tools/java-oracles/container-delete-namespace/README.md)
 
 The identity constructor also enforces Java's configured namespace format
@@ -907,7 +907,7 @@ Automatic reconciliation requires a successful discovery before it changes
 resources. A failed CLI port query leaves the replica in place. An explicit
 DELETE can still remove previously verified Engine IDs when discovery fails.
 It retains the discovery failure so a later DELETE can check for other
-replicas. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312)
+replicas. [Java issue #312](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/312)
 
 ```sh
 cargo test --locked --offline --no-default-features \

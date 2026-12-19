@@ -6,7 +6,7 @@ the input with Jackson. The namespace validators report their ordinary type
 errors for JSON null. The service fails before calling them because it copies
 the patch with `Map.copyOf`. The controller maps namespace validation to HTTP
 422. The fixture runs the service directly and does not start Spring.
-[Java issue #318](https://github.com/Nanofaas/nanofaas/issues/318)
+[Java issue #318](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/318)
 
 Run from the Rust repository with JDK 25 and the Java checkout beside it.
 Set `JAVA_ORACLE_CLASSPATH` to Jackson annotations 2.21, Jackson core and

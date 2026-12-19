@@ -11,7 +11,7 @@ timeout.
 Java applica il campione alla nuova entry. Con una soglia di
 25 ms, il vecchio pong da 5 ms la rende attiva senza una misura nuova.
 Un timeout da 100 ms le attribuisce invece una latenza mai misurata.
-[Issue Java #326](https://github.com/Nanofaas/nanofaas/issues/326)
+[Issue Java #326](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/326)
 
 Dal repository Rust, con JDK 25 e `JAVA_REPO` impostata sul checkout Java:
 

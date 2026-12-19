@@ -31,7 +31,7 @@ prototipo Rust.
 - **Recovery.** Il prototipo verifica namespace e prefisso in un helper,
   ma la verifica non è ancora collegata a tutte le mutazioni. La release
   richiede un’identità persistente verificata prima di inventario o cleanup,
-  inclusi ID, etichette e replica. [Bug Java #317](https://github.com/Nanofaas/nanofaas/issues/317)
+  inclusi ID, etichette e replica. [Bug Java #317](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/317)
 
 Le configurazioni supportate e gli scenari già usati sono nel
 [piano containerd](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance).
@@ -85,7 +85,7 @@ Il resolver Java di `containerd-java` 0.25.0 rifiuta i manifest senza
 `mediaType` nel corpo, anche con descrittore valido. Rust accetta l’omissione
 prevista dal formato OCI. La verifica Java usa stub gRPC locali. Il test
 Rust usa il daemon e il registry sintetico.
-[Issue Java #336](https://github.com/Nanofaas/nanofaas/issues/336) ·
+[Issue Java #336](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/336) ·
 [Oracolo Java riproducibile](../../tools/java-oracles/containerd-oci-media-type/README.md)
 
 ## Esecuzione reale del task
@@ -133,7 +133,7 @@ del processo UID 1000, GID 1001 e gruppo supplementare 1002. Il lettore
 confinato nel mount usa `openat2` e accetta solo file regolari entro la
 dimensione prevista dal chiamante. Il lifecycle del provider dovrà
 preparare e smontare lo snapshot prima di inviare la specifica OCI.
-[Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337) ·
+[Issue Java #337](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/337) ·
 [Oracolo Java](../../tools/java-oracles/containerd-oci-user/README.md)
 
 ## Catena CNI in Rust
@@ -467,7 +467,7 @@ prima di DEL lascia l’indirizzo originale allocato anche quando detach
 restituisce successo. La prova usa il plugin host-local reale e conferma
 che ripristinando il conflist originale si libera l’indirizzo. La cache
 Java preserva il risultato, il nome della rete, l’ID e l’interfaccia.
-[Riproduzione Java](../../tools/java-oracles/containerd-cni-config-drift/README.md) · [Issue Java #341](https://github.com/Nanofaas/nanofaas/issues/341)
+[Riproduzione Java](../../tools/java-oracles/containerd-cni-config-drift/README.md) · [Issue Java #341](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/341)
 
 ## Arresto con controllo di proprietà
 
@@ -507,7 +507,7 @@ secondo task libera l’allocazione del primo. Rust usa come identità CNI
 il token del singolo tentativo, mantenendo namespace e ID containerd nel
 record di proprietà. La prova nativa collega due tentativi con lo stesso
 ID e verifica che la pulizia del primo lasci intatto l’IP del secondo.
-[Riproduzione Java](../../tools/java-oracles/containerd-cni-identity/README.md) · [Issue Java #342](https://github.com/Nanofaas/nanofaas/issues/342)
+[Riproduzione Java](../../tools/java-oracles/containerd-cni-identity/README.md) · [Issue Java #342](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/342)
 
 
 ## Avvio del task con la rete Rust
@@ -761,7 +761,7 @@ and has no production consumer for it. In Rust, `--listen ADDR`
 configures the control-plane API listener. The containerd deployment
 uses the observed CNI address for each function endpoint. This keeps
 listener ownership with the server and replica addressing with the
-provider. [Java issue #344](https://github.com/Nanofaas/nanofaas/issues/344)
+provider. [Java issue #344](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/344)
 
 ### Callback injection at replica launch
 

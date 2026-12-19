@@ -43,7 +43,7 @@ un trasporto locale senza peer e due orologi pilotati. Con un budget di
 500 ms e 40 ms ancora disponibili nel calendario UTC, l’asta Java
 completa se gli input sono già pronti. Se il congelamento fa avanzare
 entrambi gli orologi di 100 ms, la stessa asta Java termina con
-`DEADLINE`. [Issue Java #353](https://github.com/Nanofaas/nanofaas/issues/353).
+`DEADLINE`. [Issue Java #353](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/353).
 
 Dalla radice del port, impostare `JAVA_REPO` al checkout Java e
 `JAVA_PROBE_DEPS` al percorso assoluto di una directory con Reactor Core 3.9.0,
