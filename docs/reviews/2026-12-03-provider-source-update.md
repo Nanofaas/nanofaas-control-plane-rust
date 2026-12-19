@@ -27,7 +27,7 @@ dipendenze equivalenti nel core Rust. Sono invece osservabili:
 - i permessi RBAC necessari per validazione delle immagini e modifica dei
   Service.
 
-Fonti: [diff Java fissato](https://github.com/Nanofaas/nanofaas/compare/283e01a81fad40b05ff1f9a0b0586fcbf13e0205...8a681ff4a83badd28f8350f68f227737e8cb5ce8),
+Fonti: [diff Java fissato](https://github.com/Nanofaas/nanofaas-control-plane-java/compare/283e01a81fad40b05ff1f9a0b0586fcbf13e0205...8a681ff4a83badd28f8350f68f227737e8cb5ce8),
 `KubernetesClientConfig`, `KubernetesDeploymentBuilder`,
 `KubernetesResourceManager` e `LocalManagedDeploymentProvider` a tale revisione.
 I test upstream sono stati letti; questa ricognizione non equivale alla loro

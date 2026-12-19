@@ -8,4 +8,4 @@ Decisione Rust: quando cambia l’etichetta del servizio, aggiornare lo stato co
 
 Prova ripetuta localmente:1 sorgente originale,0 sostituzioni di classi di produzione; il client/DSL/store sono fixture dichiarati. SHA256 a10b2cd8a7367897e8433cdbe601972e08b6247b10cfe1930a247bb1067986b1. Nessun cluster reale o test di admission Kubernetes; nessuna modifica al repository Java.
 
-Segnalazione Java: [issue #300](https://github.com/Nanofaas/nanofaas/issues/300), aperta dopo la riproduzione. Il connettore GitHub non consentiva la creazione (403); è stato usato gh nell’autorizzazione dell’utente a segnalare i difetti Java.
+Segnalazione Java: [issue #300](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/300), aperta dopo la riproduzione. Il connettore GitHub non consentiva la creazione (403); è stato usato gh nell’autorizzazione dell’utente a segnalare i difetti Java.

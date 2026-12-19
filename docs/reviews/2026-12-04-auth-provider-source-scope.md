@@ -69,7 +69,7 @@ incorrectly expired; past exp 946684800 is correctly expired. Versioned driver,
 runner, source scope and reproduction commands:
 `tools/java-oracles/k8s-oidc-expiry`. No HTTP, signature or authorization claim.
 
-Reported [Java #306](https://github.com/Nanofaas/nanofaas/issues/306).
+Reported [Java #306](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/306).
 The [JWT standard](https://www.rfc-editor.org/rfc/rfc7519.html) specifies
 Base64URL and NumericDate without a signed-32-bit ceiling. Rust must decode
 URL-safe payloads and preserve numeric expiration range while retaining the
@@ -89,7 +89,7 @@ refresh token it returns the original token without HTTP or error.
 
 Evidence: `tools/java-oracles/k8s-oidc-refresh`, three cases, 16 pinned original
 JARs, no modified original source. Reported
-[Java #307](https://github.com/Nanofaas/nanofaas/issues/307).
+[Java #307](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/307).
 
 For Rust, absence of both CA sources must preserve client default/system trust,
 not decode a null value. A supplied invalid bundle is a separate condition;

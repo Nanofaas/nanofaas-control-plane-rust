@@ -1,6 +1,6 @@
 # Replay dell’attivazione dopo il rilascio one-shot
 
-[Java #332](https://github.com/Nanofaas/nanofaas/issues/332) è riprodotto
+[Java #332](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/332) è riprodotto
 sul commit `8a681ff4a83badd28f8350f68f227737e8cb5ce8`. Lo script estrae
 `LogicalPreparation`, `activate` e i due metodi `drainAndRelease`
 dai sorgenti Java originali. La fixture usa Reactor e sostituisce

@@ -4,7 +4,7 @@ With `x-cli.build.push: false`, the CLI builds and tags an image in its
 local runtime and submits the same tag to the control plane. The
 Java `container-local` provider calls `pull` for that tag even when
 its own Podman store has the image. A local `localhost/...` tag thus
-fails when no registry is running. [Java issue #346](https://github.com/Nanofaas/nanofaas/issues/346)
+fails when no registry is running. [Java issue #346](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/346)
 
 The Java probe exercises the original `CliContainerRuntimeAdapter` at
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8` with a disposable Podman 4.3.1

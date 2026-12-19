@@ -51,7 +51,7 @@ ends the watch with exit 70 and does not change the execution.
 
 The watch uses one monotonic deadline for sleeps and HTTP requests. It
 starts no poll after expiry and gives a response arriving at or after the
-deadline no effect. This corrects [Java issue #327](https://github.com/Nanofaas/nanofaas/issues/327).
+deadline no effect. This corrects [Java issue #327](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/327).
 The pinned command returned success after 1,021 ms with a 400 ms timeout.
 The [Java oracle](../../tools/java-oracles/cli-watch-timeout/run.sh) uses the
 unchanged watch loop with a controlled status source. The local CLI tests
@@ -96,7 +96,7 @@ Jackson's distinction between integral and floating-point values. The
 case and each referenced file use the CLI's existing 16 MiB per-file limit.
 
 A bare case filename such as `case.json` resolves input references from the
-current directory. This corrects [Java issue #328](https://github.com/Nanofaas/nanofaas/issues/328).
+current directory. This corrects [Java issue #328](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/328).
 The [Java oracle](../../tools/java-oracles/cli-payload-relative-path/run.sh)
 runs the unchanged reference resolver with a local input file. The CLI
 process check exercises the corrected case against a real control plane.

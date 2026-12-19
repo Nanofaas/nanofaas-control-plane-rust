@@ -3,7 +3,7 @@
 Decision: correct the demonstrated Java defect under the user's standing
 authorization to report Java bugs and implement corrected Rust behavior. No new
 compatibility approval is needed. Java issue:
-[NanoFaaS #303](https://github.com/Nanofaas/nanofaas/issues/303).
+[NanoFaaS #303](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/303).
 
 Original Fabric8 8.0.0 KubeConfigUtils logs merged exec stdout/stderr at WARN
 when the process exits nonzero, before parsing that output. A synthetic command

@@ -123,14 +123,14 @@ l’URI originale, query inclusa. Per
 `FUNCTION_NOT_FOUND`. La prova confronta il JAR Java della revisione
 fissata con i test Rust sul registro volatile. Le route amministrative
 P2P aggiunte in fase di avvio usano lo stesso formato per il 405.
-[Riproduzione dello scostamento iniziale](https://github.com/Nanofaas/nanofaas-rust/issues/1)
+[Riproduzione dello scostamento iniziale](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/1)
 
 Java omette `Allow` nei 405 osservati. Rust lo include per i metodi
 rifiutati da Axum e ora anche per `POST /v1/functions/missing`, dove
 riporta `GET`, `HEAD`, `PATCH` e `DELETE`. Il controllo locale
 `method_not_allowed_lists_supported_methods_for_plain_function_paths`
 copre il ramo manuale e il rifiuto automatico sulla collezione.
-[Issue Java #364](https://github.com/Nanofaas/nanofaas/issues/364) ·
+[Issue Java #364](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/364) ·
 [RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6).
 
 Sulla collezione e su un nome senza suffisso, `OPTIONS` restituisce

@@ -1,6 +1,6 @@
 # Docker Engine transport review
 
-[Java issue #309](https://github.com/Nanofaas/nanofaas/issues/309) records
+[Java issue #309](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/309) records
 the host port binding behavior. Both Java adapters use the configured
 `bindHost` to construct the connection URL. The Engine request omits
 a binding IP, and the CLI omits it from `-p`. The latter forms inherit the

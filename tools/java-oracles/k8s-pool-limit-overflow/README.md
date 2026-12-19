@@ -1,7 +1,7 @@
 # Kubernetes pool limit overflow — original Java evidence
 
 Baseline `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.
-[Java issue #301](https://github.com/Nanofaas/nanofaas/issues/301).
+[Java issue #301](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/301).
 
 The driver evaluates the exact provider expression
 `Math.max(1, backends.size() * perPod)` and passes it to seven unchanged

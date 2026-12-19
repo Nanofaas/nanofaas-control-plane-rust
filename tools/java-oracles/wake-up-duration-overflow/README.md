@@ -3,7 +3,7 @@
 Il record Java dei parametri accetta `PT2562048H` sia per il timeout sia per
 l'intervallo. Quando il codice calcola una scadenza o programma la prossima
 lettura, la conversione in nanosecondi genera `ArithmeticException`.
-[Issue #329](https://github.com/Nanofaas/nanofaas/issues/329).
+[Issue #329](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/329).
 
 La prova usa il record Java originale e le due espressioni estratte dal commit
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8`. Usa un orologio fisso. Verifica

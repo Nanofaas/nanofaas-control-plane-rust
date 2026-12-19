@@ -5,7 +5,7 @@ parziale». La correzione è un requisito dell'implementazione M4; non è
 ancora implementata nel provider Rust.
 
 Difetto Java riprodotto e segnalato in
-[issue #298](https://github.com/Nanofaas/nanofaas/issues/298).
+[issue #298](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/298).
 Riferimento: `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.
 
 ## Evidenza

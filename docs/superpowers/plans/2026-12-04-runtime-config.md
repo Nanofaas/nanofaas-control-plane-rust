@@ -6,7 +6,7 @@ scenario and HTTP. Port the opt-in `runtime-config` surface with both the
 present. The scheduler already has two Rust strategies and a tested switch
 operation. The admin path must call that operation and report the active
 strategy after it commits. Restart restores the configured start strategy.
-[Pinned HTTP contract](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/modules/runtime-config/openapi.yaml) · [NanoLab scenario](https://github.com/Nanofaas/nanofaas/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/experiments/scheduler-switching-2026-09/NANOLAB.md)
+[Pinned HTTP contract](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/platform/modules/runtime-config/openapi.yaml) · [NanoLab scenario](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/8a681ff4a83badd28f8350f68f227737e8cb5ce8/docs/experiments/scheduler-switching-2026-09/NANOLAB.md)
 
 The admin transaction owns request admission, revision checking and coherent
 snapshot publication. The scheduler retains its switch commit point, and the
@@ -34,7 +34,7 @@ for a null value inside a JSON object. Preserve the presence of that key
 through parsing and return the namespace's validation error with HTTP 422.
 Cover null scheduler strategy and null rate limit on both validation and
 PATCH. Assert unchanged revision and a succeeding valid switch.
-[Java issue #318](https://github.com/Nanofaas/nanofaas/issues/318) · [Original service fixture](../../../tools/java-oracles/runtime-config-null-validation/README.md)
+[Java issue #318](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/318) · [Original service fixture](../../../tools/java-oracles/runtime-config-null-validation/README.md)
 
 ## Riproduzione locale
 

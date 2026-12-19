@@ -21,8 +21,8 @@ resolver ma usano registrazioni non gestite nel driver. I sette sorgenti
 rilevanti del main Java corrente coincidono con la baseline verificata.
 [Driver, risultati e riproduzione](../../tools/java-oracles/concurrency-control-defects/README.md).
 
-Issue aperte su richiesta dell’utente: [#296](https://github.com/Nanofaas/nanofaas/issues/296)
-e [#297](https://github.com/Nanofaas/nanofaas/issues/297).
+Issue aperte su richiesta dell’utente: [#296](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/296)
+e [#297](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/297).
 
 ## D21 — Modalità nulla nel governor
 

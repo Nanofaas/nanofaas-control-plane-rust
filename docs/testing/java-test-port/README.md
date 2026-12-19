@@ -301,7 +301,7 @@ Nella copia pulita Java con Gradle e JDK 25 già disponibili:
   identici e l'assenza di scritture sul provider per un duplicato.
 - DeepSeek `xhigh` ha raggiunto il timeout durante la revisione del
   recupero dopo il DELETE. Codex ha verificato il caso in locale.
-- L'[issue Rust #2](https://github.com/Nanofaas/nanofaas-rust/issues/2)
+- L'[issue Rust #2](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/2)
   riporta le riproduzioni per i default di scalabilità e le operazioni
   HTTP durante il controllo one-shot delle repliche.
 
@@ -435,7 +435,7 @@ Nella copia pulita Java con Gradle e JDK 25 già disponibili:
   Il controllo risolve dipendenze normali e di build. Esclude quelle
   dev dal grafo risolto e verifica tutti i tipi di dichiarazioni degli
   archi tra crate del workspace.
-- La [issue Rust #3](https://github.com/Nanofaas/nanofaas-rust/issues/3)
+- La [issue Rust #3](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/3)
   documenta la prova su loopback dell'attribuzione del nodo offload.
   Anche con il nodo atteso dichiarato dal control plane remoto, l'header
   manca sia alla prima risposta sia al replay. Il backend riceve una
@@ -1527,7 +1527,7 @@ cargo test --locked --offline --no-default-features \
 - Il caso Java prima della prima assegnazione è fallito nel gruppo
   mirato, mentre gli altri due riferimenti sono passati. Il timer
   può fissare la griglia fra le due chiamate della fixture.
-  [Issue Java #356](https://github.com/Nanofaas/nanofaas/issues/356).
+  [Issue Java #356](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/356).
 - DeepSeek via Claude Code `--effort xhigh` ha rivisto le
   asserzioni su finestre, evento e revisioni. Passano 105 test Rust
   offload e dieci regole sorgente dichiarate. Resta ignorato il
@@ -3855,7 +3855,7 @@ ignorate nel profilo ordinario, passano nell’esecuzione esplicita.
   [Dispatch del control plane](control-plane-dispatch.md#ricevuta-della-replica-dopo-il-termine-http)
 - Il riferimento Java isolato ha restituito 504 due volte.
   L’intera classe ha passato 8 test.
-  [Issue Java #359](https://github.com/Nanofaas/nanofaas/issues/359)
+  [Issue Java #359](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/359)
 - Passano 1.566 test con `forecasting,offload-profile-api,async-queue,sync-queue`,
   16 ignorati e zero fallimenti. Passano formato, controllo del
   diff e dieci regole architetturali.
@@ -3916,7 +3916,7 @@ ignorate nel profilo ordinario, passano nell’esecuzione esplicita.
   [Dispatch del control plane](control-plane-dispatch.md#cancellazione-del-dispatch-gestito)
 - Il metodo Java isolato ha fallito due volte prima che MockWebServer
   vedesse il POST. Passano gli otto test della classe.
-  [Issue Java #360](https://github.com/Nanofaas/nanofaas/issues/360)
+  [Issue Java #360](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/360)
 - Passa `LocalDispatcherLoggingTest` in Java. L’evento LOCAL correlato
   resta da portare in Rust. [Lacuna di logging](control-plane-dispatch.md#correlazione-nel-logging-del-dispatch-local)
 - La suite Rust `k8s-deployment-provider,autoscaler,sync-queue`
@@ -4350,7 +4350,7 @@ ignorate nel profilo ordinario, passano nell’esecuzione esplicita.
 - La riconciliazione Kubernetes Java riceve 50.000 ms e lascia il
   Deployment a 30.000 ms. La riproduzione Fabric8 su loopback sulla
   revisione censita termina con una sola asserzione fallita.
-  [Issue Java #361](https://github.com/Nanofaas/nanofaas/issues/361)
+  [Issue Java #361](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/361)
 - Rust corregge la divergenza con una patch strategica per nome del
   container e delle sole variabili di timeout, protetta da
   `resourceVersion`. La correzione usa il builder esistente come fonte
@@ -4423,7 +4423,7 @@ ignorate nel profilo ordinario, passano nell’esecuzione esplicita.
   raggiunge il provider e i contatori restano a zero. La sostituzione
   con lo stesso nome può scalare a uno. La chiusura rifiuta con `Closed`
   un risveglio presentato dopo l’inizio dello shutdown.
-- Corretta localmente l’[issue Rust #4](https://github.com/Nanofaas/nanofaas-rust/issues/4).
+- Corretta localmente l’[issue Rust #4](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/4).
   La lettura delle repliche controlla sotto lock la generazione al ritorno
   da Kubernetes. Il GET della generazione ritirata restituisce un errore
   senza conteggi e il GET successivo vede la replica della sostituzione.
@@ -4788,7 +4788,7 @@ cargo test --locked --offline --no-default-features \
 - Le due prove Rust di attribuzione terminale passano su
   loopback, inclusi successo, errore e replay. Passano anche
   le tre esecuzioni Java di errore attribuito e 408. La
-  worktree rispetta l’accettazione dell’[issue #3](https://github.com/Nanofaas/nanofaas-rust/issues/3)
+  worktree rispetta l’accettazione dell’[issue #3](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/3)
   sul 200 iniziale e sul replay. Il 408 emesso prima della
   prova terminale del nodo resta un caso distinto.
   [Attesa del chiamante](control-plane-replay-waiters.md)

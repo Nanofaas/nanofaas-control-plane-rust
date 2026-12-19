@@ -3,7 +3,7 @@
 Il probe esercita l’espressione del ramo host di `DockerJavaContainerRuntimeAdapter`
 al commit `8a681ff4` con docker-java 3.7.1. La porta raggiunta dal control plane
 ha normalmente un indirizzo `127.0.0.1`. Il client Java lascia `HostIp` non
-impostato nella richiesta di pubblicazione. [Issue Java #309](https://github.com/Nanofaas/nanofaas/issues/309)
+impostato nella richiesta di pubblicazione. [Issue Java #309](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/309)
 
 Usare Java 25, Python 3 e un classpath con `docker-java-api-3.7.1.jar`,
 `jackson-annotations-2.21.jar` e `slf4j-api-2.0.20.jar`. Il digest SHA-256

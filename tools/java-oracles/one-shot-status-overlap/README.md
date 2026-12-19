@@ -1,6 +1,6 @@
 # Richieste STATUS concorrenti in one-shot V2
 
-[Issue Java #333](https://github.com/Nanofaas/nanofaas/issues/333).
+[Issue Java #333](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/333).
 Il probe compila `LogicalEpochInitiator`, `EpochTiming` e le interfacce
 peer originali del commit `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.
 Usa impostazioni e trasporto simulati e non avvia né Docker né il

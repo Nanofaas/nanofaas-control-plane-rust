@@ -5,7 +5,7 @@ It allocates an IP with one IPAM data directory, switches the same named
 conflist to another data directory and calls detach. Java returns
 successfully and leaves the original lease. The probe then restores the
 conflist and verifies that a second detach releases the original address.
-[Java issue #341](https://github.com/Nanofaas/nanofaas/issues/341)
+[Java issue #341](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/341)
 
 Use JDK 25 and set `JAVA_ORACLE_CLASSPATH` to the three pinned CNI jars
 listed in the [namespace recovery probe](../containerd-namespace-recovery/README.md),

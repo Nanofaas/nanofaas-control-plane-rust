@@ -4,7 +4,7 @@ The NanoFaaS baseline `8a681ff4a83badd28f8350f68f227737e8cb5ce8` pins
 `containerd-java:0.25.0`. The probe calls the original OCI spec builder
 with two synthetic image configs. It inspects the generated process user
 without starting a daemon or a container.
-[Java issue #337](https://github.com/Nanofaas/nanofaas/issues/337) ·
+[Java issue #337](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/337) ·
 [OCI image configuration](https://github.com/opencontainers/image-spec/blob/v1.1.1/config.md#properties)
 
 Use JDK 25 and the same `ORACLE_JARS` as the

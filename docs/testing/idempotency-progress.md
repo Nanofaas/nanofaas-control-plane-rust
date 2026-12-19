@@ -49,7 +49,7 @@ per-function identity. This is a compatibility correction, not a property Java
 already has. No payload comparison, key normalization or SDK change is
 introduced.
 
-Java follow-up: [issue #292](https://github.com/Nanofaas/nanofaas/issues/292),
+Java follow-up: [issue #292](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/292),
 filed on 2026-12-02 after executing the unchanged Java store and properties with
 Caffeine 3.3.1. The second colliding pair observed `PENDING` before publication
 and `EXISTING,execution-of-a:b` afterwards; a noncolliding pair returned `CLAIMED`.

@@ -79,4 +79,4 @@ The published Java schema accepts both lists above 128 items, while Java's
 store rejects them. The port's schema sets `maxItems` to 128 for `functions`
 and `coLocation`. A Rust test uploads lists of distinct names at sizes 128
 and 129 and verifies that the published bounds describe the actual behavior.
-[Upstream issue and Java reproduction](https://github.com/Nanofaas/nanofaas/issues/322)
+[Upstream issue and Java reproduction](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/322)

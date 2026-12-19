@@ -5,7 +5,7 @@ The NanoFaaS baseline `8a681ff4a83badd28f8350f68f227737e8cb5ce8` pins
 `ImageRootfsResolver` from that JAR against loopback gRPC. Both image
 targets have the same valid descriptor media type. Only the presence of
 the corresponding field in the manifest JSON differs.
-[Java issue #336](https://github.com/Nanofaas/nanofaas/issues/336) ·
+[Java issue #336](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/336) ·
 [OCI Image Manifest property descriptions](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md#image-manifest-property-descriptions)
 
 Set `ORACLE_JARS` to a directory containing these Maven Central artifacts.

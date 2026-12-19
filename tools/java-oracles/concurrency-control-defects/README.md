@@ -25,8 +25,8 @@ DEPLOYMENT normalization and EXTERNAL preservation are exercised separately.
 The exact scenario assertions and results are in the driver and `results.txt`.
 The source exception wording is recorded with Temurin 25.0.5.1+2.
 
-Java issues: [null mode #296](https://github.com/Nanofaas/nanofaas/issues/296),
-[incompatible bounds #297](https://github.com/Nanofaas/nanofaas/issues/297).
+Java issues: [null mode #296](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/296),
+[incompatible bounds #297](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/297).
 
 ## Explicit scope
 

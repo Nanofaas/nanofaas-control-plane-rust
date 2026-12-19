@@ -32,4 +32,4 @@ parser o nuova dipendenza Cargo.
 
 Il port rifiuta l’overflow numerico che in Java può produrre
 l’hash della stringa `"Infinity"` o `"-Infinity"`.
-[Issue Java #331](https://github.com/Nanofaas/nanofaas/issues/331)
+[Issue Java #331](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/331)

@@ -3,7 +3,7 @@
 The original Java `ManagedReplicaPool` can exceed the remaining time for a
 drain or quiesce operation. A matching receipt arriving after the deadline can
 make the operation report success. The local provider passes a remaining
-teardown budget to this pool. [Java issue #313](https://github.com/Nanofaas/nanofaas/issues/313)
+teardown budget to this pool. [Java issue #313](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/313)
 
 Run with JDK 25 from the Rust repository, with the Java checkout beside it.
 The probe builds the original Java pool and SPI without third-party jars.

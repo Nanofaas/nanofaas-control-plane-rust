@@ -228,7 +228,7 @@ correlata oppure quando il trasporto HTTP dichiara una sola volta
 il nodo atteso dal piano offload. Il replay conserva l’attribuzione e
 usa lo stesso ID di esecuzione. La prova integrata osserva un solo POST
 al seller. [Prova offload](offload-dispatch.md#errori-da-una-replica-gestita) ·
-[Riproduzione dello scostamento iniziale](https://github.com/Nanofaas/nanofaas-rust/issues/3)
+[Riproduzione dello scostamento iniziale](https://github.com/Nanofaas/nanofaas-control-plane-rust/issues/3)
 
 ## Deadline facoltative e verifica con modello
 

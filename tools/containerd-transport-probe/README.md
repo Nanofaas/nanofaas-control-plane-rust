@@ -105,7 +105,7 @@ Il registry espone un manifest diretto e un indice multiarch con una
 piattaforma estranea in prima posizione. I manifest omettono `mediaType`
 nel JSON. `load_image` usa il tipo del descrittore e verifica il digest
 della configurazione scelta, i valori di processo e il padre dello snapshot.
-[Difetto Java #336](https://github.com/Nanofaas/nanofaas/issues/336)
+[Difetto Java #336](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/336)
 
 Il lettore gRPC riceve dal chiamante il limite di byte e applica una sola
 scadenza a ogni stream. Le fixture su socket verificano offset contigui,
@@ -196,7 +196,7 @@ revisione del control plane collega il mount allo snapshot preparato per
 il task. Il lettore usa
 `openat2` per confinare la risoluzione dei link e legge solo file regolari
 entro il limite fornito dal chiamante.
-[Issue Java #337](https://github.com/Nanofaas/nanofaas/issues/337)
+[Issue Java #337](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/337)
 
 ## Verifica della disponibilità del daemon
 

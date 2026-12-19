@@ -4,7 +4,7 @@ The Java executor returns exit 124 when a successful process writes more than
 the pipe can hold. It waits for the child's exit before consuming either
 output stream. The probe compiles the original executor and runs a local
 child JVM. Docker, network and credentials are unnecessary.
-[Java issue #310](https://github.com/Nanofaas/nanofaas/issues/310)
+[Java issue #310](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/310)
 
 From the Rust repository, with `JAVA_REPO` pointing to the Java checkout, JDK 25 on PATH
 and `SLF4J_JAR` pointing to an absolute path for `slf4j-api-2.0.20.jar`:

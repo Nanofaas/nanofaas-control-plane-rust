@@ -1,6 +1,6 @@
 # Soglia di latenza P2P infinita
 
-[Issue Java #334](https://github.com/Nanofaas/nanofaas/issues/334).
+[Issue Java #334](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/334).
 Il probe compila le classi originali per impostazioni, formato
 su disco e persistenza dal commit `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.
 Riproduce il percorso con Jackson JSON e YAML 3.1.8 su file

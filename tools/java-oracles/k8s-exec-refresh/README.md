@@ -57,7 +57,7 @@ official SLF4J Simple binding, the runner asserts exactly two credential-bearing
 warnings and saves stderr separately. Authentication code remains the original
 Fabric8 binary. This is a demonstrated logging defect, distinct from exec
 selection/expiry differences. All reproduced credentials are synthetic.
-Tracked as [NanoFaaS #303](https://github.com/Nanofaas/nanofaas/issues/303) and
+Tracked as [NanoFaaS #303](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/303) and
 D29 in the Rust port's review/decision record.
 
 Rust must not log raw exec stdout/stderr or unredacted credential objects, even

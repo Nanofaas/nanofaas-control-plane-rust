@@ -41,7 +41,7 @@ eseguite.
 ### Registrazione senza provider dopo Java #387
 
 Per la registrazione di una funzione il riferimento aggiornato è
-[Java 08b2d889](https://github.com/Nanofaas/nanofaas/pull/387). Dopo la
+[Java 08b2d889](https://github.com/Nanofaas/nanofaas-control-plane-java/pull/387). Dopo la
 validazione, `DEPLOYMENT` esplicito o implicito richiede un provider.
 In sua assenza il server restituisce `503 SERVICE_UNAVAILABLE` prima
 di modificare il catalogo. Il messaggio include il nome della funzione.

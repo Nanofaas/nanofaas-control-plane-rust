@@ -18,7 +18,7 @@ provider's container identity contract. [Docker list format](https://docs.docker
 
 The port lookup retries three unsuccessful or empty observations. Exhausted
 command failures abort inventory so recovery can preserve existing replicas.
-Successful empty output can report a missing binding. [Java issue #312](https://github.com/Nanofaas/nanofaas/issues/312) ·
+Successful empty output can report a missing binding. [Java issue #312](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/312) ·
 [Reproduction](../../tools/java-oracles/container-cli-port-discovery/README.md)
 
 The checked-in helper is a static executable. Each fixture supplies its own
@@ -40,4 +40,4 @@ core normal/build graph.
 The adapter is private and compiled for Unix tests. Real Docker, Podman and
 nerdctl execution, provider wiring and the runtime behavior of host
 publication remain pending. The separate host-address decision is tracked in
-[issue #309](https://github.com/Nanofaas/nanofaas/issues/309).
+[issue #309](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/309).

@@ -98,7 +98,7 @@ trovato 19 divergenze riconducibili a un separatore di tempo minuscolo
 senza componenti. La CLI Java originale compilata da `8a681ff4`
 invia una GET con `--interval P1Dt` e rifiuta `--interval P1DT`.
 La CLI Rust rifiuta entrambe le forme prima di inviare richieste.
-[Issue Java #348](https://github.com/Nanofaas/nanofaas/issues/348).
+[Issue Java #348](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/348).
 
 DeepSeek via Claude Code con effort `xhigh` ha riesaminato il diff
 del harness. Ha verificato tutte le chiamate ad ambiente isolato e
@@ -118,7 +118,7 @@ inviavano una DELETE a `/v1/functions/` per `.` e a `/v1/` per `..`.
 Il server simulato rispondeva 404 e le due CLI terminavano con codice 0.
 Rust ora rifiuta i segmenti che la libreria URL normalizzerebbe prima
 della DELETE. La regressione ha riprodotto il falso successo e la suite
-CLI corretta passa 94 test. [Issue Java #349](https://github.com/Nanofaas/nanofaas/issues/349).
+CLI corretta passa 94 test. [Issue Java #349](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/349).
 
 DeepSeek ha identificato due inventari uguali dei moduli implementati.
 `xtask` e il build script leggono ora lo stesso inventario. Il vincolo
@@ -299,7 +299,7 @@ configura e codifica l’endpoint in entrambi i casi. Un annuncio di
 4.096 byte appare nell’elenco dei vicini, mentre a 4.097 byte viene
 scartato. Rust segnala durante l’avvio l’endpoint che supera il
 limite calcolato sul formato UTF-8 effettivo, inclusi ID, incarnazione
-e separatori. Passano la regressione e 131 test P2P. [Issue Java #350](https://github.com/Nanofaas/nanofaas/issues/350).
+e separatori. Passano la regressione e 131 test P2P. [Issue Java #350](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/350).
 
 Rivisti anche framing, wire Java, envelope applicativo e la gestione
 locale delle richieste. Il probe del codec Java conserva il timeout
@@ -359,7 +359,7 @@ con il file non eseguibile e la credenziale exec quando il candidato eseguibile
 partire. Restano gli argomenti letterali, la precedenza del `PATH`
 del processo padre, i messaggi redatti e il fallback se non si avvia
 alcun candidato. Passano 47 prove del percorso exec, 37 della
-facciata Kubernetes e 9 di Retry-After. [Issue Java #351](https://github.com/Nanofaas/nanofaas/issues/351).
+facciata Kubernetes e 9 di Retry-After. [Issue Java #351](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/351).
 
 In `http_pool.rs` i riferimenti e le connessioni condividono la
 normalizzazione D14 del destinatario. I riferimenti evitano di
@@ -616,7 +616,7 @@ l’ammissione dei metadati e la coda delle ritrasmissioni.
   di un secondo upload. Rust risponde usando la stessa istantanea
   immutabile che ha appena installato. Il probe concorrente Java esegue
   lo store originale e riproduce l’interleaving della response.
-  [Issue Java #352](https://github.com/Nanofaas/nanofaas/issues/352).
+  [Issue Java #352](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/352).
 - Un record ripristinato con minimo superiore al massimo arrestava
   l’intero worker Rust. La prova di processo usa due Deployment già
   pronti su API Kubernetes locale simulata e verifica che la funzione
@@ -628,7 +628,7 @@ l’ammissione dei metadati e la coda delle ritrasmissioni.
   `Expired` a una scadenza a 140 ms, di cui 40 ancora disponibili
   dopo il congelamento. Il budget resta misurato dall’avvio monotono.
   Il probe sul coordinatore Java originale conferma la stessa
-  scadenza anticipata. [Issue Java #353](https://github.com/Nanofaas/nanofaas/issues/353).
+  scadenza anticipata. [Issue Java #353](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/353).
 
 DeepSeek ha implementato la pubblicazione Oracle, la correzione
 dell’origine V1 e parti della pulizia del solver e del pool. La revisione

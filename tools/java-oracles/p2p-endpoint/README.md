@@ -11,7 +11,7 @@ The wire stores the original URI spelling. Rust parses decimal IPv4 octets
 before constructing the HTTP URL. The preview rejects endpoints the HTTP
 URL parser cannot represent, including scoped IPv6 literals and ports
 above 65535. The pinned Java record admits an unusable port such as 99999.
-[Java issue #347](https://github.com/Nanofaas/nanofaas/issues/347)
+[Java issue #347](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/347)
 
 ## Local verification
 

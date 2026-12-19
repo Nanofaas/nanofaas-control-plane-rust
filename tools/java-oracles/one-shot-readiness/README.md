@@ -9,7 +9,7 @@ dal codec prima di raggiungere il ricevitore.
 
 Java accetta due conferme discordanti nello stesso batch e registra
 l’ultima. Mettendo le stesse conferme in batch separati, rifiuta la seconda.
-Il risultato dipendente dall’ordine è riportato nell’[issue Java #325](https://github.com/Nanofaas/nanofaas/issues/325).
+Il risultato dipendente dall’ordine è riportato nell’[issue Java #325](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/325).
 
 Con `JAVA_REPO` impostata sul checkout Java, JDK 25 e classpath con Jackson core e
 databind 3.1.8 e annotations 2.21:

@@ -37,7 +37,7 @@
     ".local/m3-capacity-root-sdk-hashes.txt": "6270d488da310b12701e9d55c648f0df9ea2eb5c61c643e40133479191256ff8"
   },
   "upstream_issues": [
-    "https://github.com/Nanofaas/nanofaas/issues/288",
-    "https://github.com/Nanofaas/nanofaas/issues/289"
+    "https://github.com/Nanofaas/nanofaas-control-plane-java/issues/288",
+    "https://github.com/Nanofaas/nanofaas-control-plane-java/issues/289"
   ]
 }

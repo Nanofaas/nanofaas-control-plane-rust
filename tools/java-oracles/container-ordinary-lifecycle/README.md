@@ -17,7 +17,7 @@ when the last lease releases within the budget. The fixture closes the
 lease after the drain thread enters its 50 ms sleep and checks that the
 release is before the deadline. The first wait returns false and an
 immediate retry returns true. The Rust pool wakes on the last release and
-compares its timestamp with the deadline. [Java issue #343](https://github.com/Nanofaas/nanofaas/issues/343)
+compares its timestamp with the deadline. [Java issue #343](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/343)
 
 Shrinking three replicas to one removes replica 3 before replica 2. Replica 1
 can still admit work while an existing dispatch is active. When scaling from
@@ -38,17 +38,17 @@ the initial specification. The local provider writes the timeout to `TIMEOUT_MS`
 in the container environment. When the
 provider is asked to return to three replicas, it uses the replica count and
 tries to create the already occupied index 3. The missing index 2 remains.
-[Java issue #315](https://github.com/Nanofaas/nanofaas/issues/315)
+[Java issue #315](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/315)
 
 Retrying the identical timeout update also leaves replicas 1 and 3. The
 provider returns success without a new launch because it saved the desired
 specification before replacing the replicas. Replica 1 still has the old
-timeout. [Java issue #316](https://github.com/Nanofaas/nanofaas/issues/316)
+timeout. [Java issue #316](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/316)
 
 At a configured concurrency of 1,073,741,824 with two replicas, the
 Java provider admits only one dispatch because the signed product overflows.
 The Rust pool's shared limit calculation caps the product at `i32::MAX`.
-[Java issue #314](https://github.com/Nanofaas/nanofaas/issues/314)
+[Java issue #314](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/314)
 
 Use the [same cached jars as the namespace recovery probe](../container-delete-namespace/README.md).
 Run with JDK 25 from the Rust repository, with the Java checkout beside it.

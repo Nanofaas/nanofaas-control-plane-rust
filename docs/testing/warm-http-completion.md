@@ -1,7 +1,7 @@
 # Completamento HTTP warm e compatibilità callback
 
 Il riferimento per i sei SDK, il watchdog e il control plane Java è
-`713ccce428f4449cca0063ba9f0926710a7315c9` ([Java #371](https://github.com/Nanofaas/nanofaas/issues/371)).
+`713ccce428f4449cca0063ba9f0926710a7315c9` ([Java #371](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/371)).
 Il [confronto dei package](control-plane-packages.md) documenta la consegna strutturale.
 La baseline Rust per l’upgrade è `e5a067cf3615f41e209520b72a4544c2cfa6ac9a`.
 

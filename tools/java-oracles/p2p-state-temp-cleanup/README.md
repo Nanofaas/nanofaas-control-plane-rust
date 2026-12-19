@@ -1,6 +1,6 @@
 # Cleanup dei temporanei P2P
 
-[Issue Java #335](https://github.com/Nanofaas/nanofaas/issues/335).
+[Issue Java #335](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/335).
 Il probe compila `P2pStateFile`, il modello e la modalità del peer
 originali da `8a681ff4a83badd28f8350f68f227737e8cb5ce8` e invoca
 il cleanup chiamato all’avvio. Il file di un altro nodo e il

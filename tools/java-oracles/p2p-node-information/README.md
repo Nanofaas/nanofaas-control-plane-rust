@@ -52,7 +52,7 @@ limit from string values. The Rust suite counts UTF-16 units for both
 and checks the 1 MiB body, 300 KiB normalized category and 5,000-entry
 limits. It rejects oversized string values consistently across calls.
 The Java result can depend on previous decoder activity.
-[Java issue #345](https://github.com/Nanofaas/nanofaas/issues/345)
+[Java issue #345](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/345)
 
 Before enabling discovery, the preview needs a decision on legacy
 input forms and token-by-token constraints. Java accepts numeric

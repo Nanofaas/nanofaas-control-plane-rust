@@ -1,6 +1,6 @@
 # CLI Rust per ricetta
 
-Il riferimento per la CLI è [Java b5e917ef](https://github.com/Nanofaas/nanofaas/commit/b5e917ef5e1534f6261935f184c4c619e4053104).
+Il riferimento per la CLI è [Java b5e917ef](https://github.com/Nanofaas/nanofaas-control-plane-java/commit/b5e917ef5e1534f6261935f184c4c619e4053104).
 Le ricette Rust mantengono lo schema `kind: nanofaas-rust` versione 1.
 Il driver convalida la selezione del server e passa a Cargo soltanto le
 funzionalità client pertinenti. Il client non dipende dal control plane.

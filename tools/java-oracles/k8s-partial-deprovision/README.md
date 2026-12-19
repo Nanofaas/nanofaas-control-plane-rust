@@ -11,7 +11,7 @@ returns 500 without deleting it. Deployment deletion is never requested.
 The observed exception is ordinary `KubernetesClientException`, not
 `PartialDeprovisionException`.
 
-This reproduces [Java issue #298](https://github.com/Nanofaas/nanofaas/issues/298).
+This reproduces [Java issue #298](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/298).
 The consequence in `FunctionService.rollbackRemoval` is traced from source;
 FunctionService, Spring and a real cluster are not executed here.
 

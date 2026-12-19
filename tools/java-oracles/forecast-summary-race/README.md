@@ -5,7 +5,7 @@ controller usando la classe Java originale `OracleForecastStore`. La
 prima scrittura installa la revisione 1. La seconda installa la 2 prima
 che la prima legga il riepilogo. La prima lettura restituisce la 2 e
 la sua data di produzione. La prova esercita lo store e il confine fra
-le due chiamate del controller. [Issue Java #352](https://github.com/Nanofaas/nanofaas/issues/352).
+le due chiamate del controller. [Issue Java #352](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/352).
 
 Dal checkout Rust, usare il JDK 25 e un checkout Java a
 `8a681ff4a83badd28f8350f68f227737e8cb5ce8`.

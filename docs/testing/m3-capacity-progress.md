@@ -40,8 +40,8 @@ are dropped. Arbitrary strongly capturing callbacks can still create cycles.
 
 The Java source also reproduces the retained-entry problem and the registration
 race. Following the user's request, they were reported as
-[#288](https://github.com/Nanofaas/nanofaas/issues/288) and
-[#289](https://github.com/Nanofaas/nanofaas/issues/289). The latter used two threads
+[#288](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/288) and
+[#289](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/289). The latter used two threads
 and a paused map lookup as a synchronization seam. Both probes compiled unchanged
 capacity sources with explicit no-op logging stubs; neither was a full Java
 server or Gradle/JUnit run. The current upstream registry blob matched the pinned

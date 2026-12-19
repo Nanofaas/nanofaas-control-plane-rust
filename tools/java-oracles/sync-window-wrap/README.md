@@ -1,6 +1,6 @@
 # Wait estimator bucket wrap diagnostic
 
-This diagnostic reproduces [Java issue #294](https://github.com/Nanofaas/nanofaas/issues/294)
+This diagnostic reproduces [Java issue #294](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/294)
 using one unchanged pinned `WaitEstimator` source, no stand-ins or external JARs.
 The source blob `66634c51b083af9ba294f3faad216f3a09d5e59d` also matched `main`
 when checked on 2026-12-03. The driver supplies logical instants; it does not wait
