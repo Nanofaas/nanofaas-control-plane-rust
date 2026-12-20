@@ -1,16 +1,8 @@
 name: Set up Gradle recipes
-description: Use the candidate Rust selector plugin until its release is pinned.
+description: Use JDK 25 with the Gradle plugin pinned in gradle.properties.
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        repository: Nanofaas/nanofaas-gradle-plugin
-        ref: 90e7c53bae75c2cd51db9ed7c996aafbd16636dd
-        path: target/recipe-plugin
-        persist-credentials: false
-    - shell: bash
-      run: echo "ORG_GRADLE_PROJECT_nanofaasPluginDir=$GITHUB_WORKSPACE/target/recipe-plugin" >> "$GITHUB_ENV"
     - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
       with:
         distribution: temurin

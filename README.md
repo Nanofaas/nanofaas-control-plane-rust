@@ -32,14 +32,11 @@ dipendere dal runtime di esecuzione.
 
 ## CLI selezionata dalla ricetta
 
-Le ricette locali usano Gradle v3 e JDK 25. Per riprodurre la CI serve un
-checkout del [plugin candidato](https://github.com/Nanofaas/nanofaas-gradle-plugin/commit/90e7c53bae75c2cd51db9ed7c996aafbd16636dd)
-alla revisione `90e7c53bae75c2cd51db9ed7c996aafbd16636dd`. La versione
-`0.1.13` del Plugin Portal richiede ancora il vecchio parser per la CLI.
-Impostare il percorso assoluto del candidato per tutti i comandi Gradle locali.
+Le ricette locali usano lo schema v3 e JDK 25. Gradle risolve il
+[plugin 0.1.14](https://plugins.gradle.org/plugin/io.github.nanofaas.build/0.1.14)
+dal Plugin Portal usando la versione fissata in `gradle.properties`.
 
 ```sh
-export ORG_GRADLE_PROJECT_nanofaasPluginDir=/percorso/assoluto/nanofaas-gradle-plugin
 ./gradlew assembleRecipeCli -Precipe=recipes/cli-offload.yaml -PrecipeCliOutput=target/cli-offload
 ```
 
@@ -366,7 +363,7 @@ Vedere [struttura, sorgenti e test dei moduli](docs/architecture/selected-module
 e [composizione e prove degli artefatti](docs/testing/composition-progress.md).
 
 La [ricetta Rust del core](recipes/core.yaml) registra profilo e moduli in YAML.
-Usare il [plugin candidato](#cli-selezionata-dalla-ricetta) per verificare
+Usare il [plugin Gradle](#cli-selezionata-dalla-ricetta) per verificare
 la selezione e assemblare la distribuzione.
 
 ```bash

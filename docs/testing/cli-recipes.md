@@ -1,7 +1,7 @@
 # CLI Rust per ricetta
 
-Il riferimento per la CLI è [Java b5e917ef](https://github.com/Nanofaas/nanofaas-control-plane-java/commit/b5e917ef5e1534f6261935f184c4c619e4053104).
-Le ricette Rust usano Gradle v3 con il [plugin candidato](../../README.md#cli-selezionata-dalla-ricetta).
+La sonda [verify-cli-api.py](../../scripts/verify-cli-api.py) fissa la revisione Java di riferimento in `JAVA_COMMIT`.
+Le ricette Rust usano lo schema v3 con il [plugin Gradle](../../README.md#cli-selezionata-dalla-ricetta).
 Il driver convalida la selezione del server e passa a Cargo soltanto le
 funzionalità client pertinenti. Il client non dipende dal control plane.
 
@@ -72,7 +72,7 @@ Se la seconda build fallisce, il server può essere già presente.
 ## Verifica continua del contratto Java
 
 La CI di push e pull request verifica le tre ricette contro il commit
-`b5e917ef5e1534f6261935f184c4c619e4053104`. I test controllano che il comando locale
+`java-sha` del [workflow](../../.github/workflows/ci.yml). I test controllano che il comando locale
 e la CI usino lo stesso riferimento. Il workflow
 [Java CLI contract](../../.github/workflows/cli-api.yml) esegue lo stesso
 controllo ogni lunedì alle 05:21 UTC e su richiesta. Risolve `main` Java una
