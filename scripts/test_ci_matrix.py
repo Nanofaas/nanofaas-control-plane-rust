@@ -159,6 +159,9 @@ class DockerOneShotTest(unittest.TestCase):
         catalog = next(step for step in steps if step.get("with", {}).get("repository")
                        == "Nanofaas/nanofaas-functions")
         self.assertEqual(catalog["with"]["ref"], "2585c385126e2cc1c172e40ab62e7effa1989f7b")
+        import tomllib
+        workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
+        self.assertIn(catalog["with"]["path"], workspace["exclude"])
         self.assertTrue(catalog["with"]["submodules"])
         self.assertFalse(catalog["with"]["persist-credentials"])
         self.assertEqual(catalog["if"], "matrix.provider == 'Docker'")
