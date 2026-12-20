@@ -26,22 +26,25 @@ dipendere dal runtime di esecuzione.
 
 ## CLI selezionata dalla ricetta
 
-Le ricette `assemble` verificano sempre i moduli risolti e le suite degli
-host prima della pubblicazione. L'opzione facoltativa `--verify` rende
-esplicito lo stesso comportamento. `recipe cli` verifica API e CLI senza
-compilare il server. Per una compilazione rapida usare `xtask build` senza
-`--verify`. Il plugin usa `build --verify`.
+Le ricette locali usano Gradle v3 e JDK 25. Per riprodurre la CI serve un
+checkout del [plugin candidato](https://github.com/Nanofaas/nanofaas-gradle-plugin/commit/90e7c53bae75c2cd51db9ed7c996aafbd16636dd)
+alla revisione `90e7c53bae75c2cd51db9ed7c996aafbd16636dd`. La versione
+`0.1.13` del Plugin Portal richiede ancora il vecchio parser per la CLI.
+Impostare il percorso assoluto del candidato per tutti i comandi Gradle locali.
 
-Da un checkout pulito, `cargo run --locked -p xtask -- recipe cli --recipe recipes/cli-offload.yaml --output target/cli-offload`
-produce `target/cli-offload/nanofaas` e il manifest. La build autonoma non
-compila il server. Con `controlPlane.cli: true`, `recipe assemble` produce
-anche lo stesso eseguibile nella directory `cli/` accanto a `control-plane/`.
-I due manifest devono corrispondere alla stessa revisione, al lockfile del
-repository e alla selezione richiesta. Il bundle diventa visibile con una
-sola rinomina nella destinazione nuova o vuota, anche su un altro volume.
-In caso di errore si può riprovare nello stesso percorso. Un output riuscito
-in `dist/` rende il checkout sporco per la build successiva. Per build ripetute
-usare `target/` o una directory esterna al checkout.
+```sh
+export ORG_GRADLE_PROJECT_nanofaasPluginDir=/percorso/assoluto/nanofaas-gradle-plugin
+./gradlew assembleRecipeCli -Precipe=recipes/cli-offload.yaml -PrecipeCliOutput=target/cli-offload
+```
+
+Da un checkout pulito, `assembleRecipeCli` verifica API e CLI senza compilare
+il server. In `target/cli-offload/distribution.json` il campo `artifact` del
+componente `cli` indica la directory del binario e di `artifact-manifest.json`.
+Con `cli.build.mode: rust`, anche `assembleRecipe` include la CLI accanto al server.
+Senza JDK si può usare `cargo run --locked -p xtask -- build --cli --preset core --profile dev --output target/core-cli`.
+I selettori espliciti accettano anche `--modules` oppure `--module-sources-file`
+per le origini esterne. La verifica della CLI è sempre attiva.
+
 La [guida della CLI](docs/testing/cli-recipes.md) descrive i comandi e il
 confronto delle 36 operazioni pubbliche con Java.
 
@@ -357,12 +360,12 @@ Vedere [struttura, sorgenti e test dei moduli](docs/architecture/selected-module
 e [composizione e prove degli artefatti](docs/testing/composition-progress.md).
 
 La [ricetta Rust del core](recipes/core.yaml) registra profilo e moduli in YAML.
-`recipe validate` mostra la selezione. `recipe assemble` produce il binario
-del control plane e il manifest nella directory indicata.
+Usare il [plugin candidato](#cli-selezionata-dalla-ricetta) per verificare
+la selezione e assemblare la distribuzione.
 
 ```bash
-cargo run -p xtask --locked -- recipe validate --recipe recipes/core.yaml
-cargo run -p xtask --locked -- recipe assemble --recipe recipes/core.yaml --output artifacts/core-edge
+./gradlew validateRecipe -Precipe=recipes/core.yaml
+./gradlew assembleRecipe -Precipe=recipes/core.yaml -PrecipeOutput=artifacts/core-edge
 ```
 
 La [ricetta Kubernetes con autoscaler](recipes/kubernetes-autoscaler.yaml)
@@ -383,26 +386,6 @@ Con la feature Cargo `p2p-discovery`, le integrazioni Rust ottengono
 il client applicativo da `AppState::peer_messaging()` dopo l’avvio.
 [Messaggistica P2P](docs/testing/java-test-port/p2p-wire-transport.md#parità-dellapi-applicativa)
 
-`recipe convert` importa nome e selezione esatta dei moduli da una ricetta
-Gradle v3 con `controlPlane`. Scegliere il profilo Cargo esplicitamente e indicare un file
-di destinazione nuovo. Impostare `PLATFORM_REPO` sul percorso assoluto del checkout
-della piattaforma. Prima di convertire una ricetta con
-`concurrency-control`, includere `forecasting` nella lista dei moduli.
-
-```bash
-cargo run -p xtask --locked -- recipe convert --recipe "${PLATFORM_REPO:?}/recipes/local-demo.yaml" --profile release --output local-demo-rust.yaml
-cargo run -p xtask --locked -- recipe validate --recipe local-demo-rust.yaml
-```
-
-La conversione controlla i campi importati e segnala su stderr le sezioni da
-migrare, incluse configurazione Spring, funzioni, servizi e registry. La
-validazione Rust indica se tutti i moduli sono costruibili. Il [bundle locale
-`local-demo`](docs/testing/composition-progress.md#bundle-locale-local-demo)
-unisce l’immagine Rust con quelle originali Java Lite e Python.
-L’[integrazione NanoLab](docs/testing/composition-progress.md#nanolab-inputs-for-the-m6-distribution-milestone)
-resta aperta. Le ricette Java originali continuano a usare
-`io.github.nanofaas.build`.
-
 Gradle può assemblare anche una distribuzione mista con un control plane Rust.
 La [ricetta dimostrativa v3](https://github.com/Nanofaas/nanofaas/blob/main/recipes/local-demo-rust.yaml)
 seleziona il server Rust e le funzioni Java Lite e Python. Eseguire i comandi
@@ -418,13 +401,10 @@ cd "${PLATFORM_REPO:?}"
 Per collaudare un plugin locale aggiungere `-PnanofaasPluginDir=/percorso/assoluto`.
 Il rapporto di distribuzione registra la provenienza del server e le immagini.
 
-Nel checkout Rust il wrapper Gradle richiede JDK 25 e delega le ricette
-native a `xtask`. I comandi Cargo diretti restano indipendenti dal JDK.
-Per le ricette Gradle, `nanofaasPluginVersion` seleziona la versione `0.1.13`
-dal Gradle Plugin Portal.
-Con la versione di sviluppo `-SNAPSHOT`, specificare il checkout tramite
-`-PnanofaasPluginDir=/percorso/assoluto`. Questo parametro ha la precedenza
-anche quando è configurata una release.
+Nel checkout Rust il plugin passa a `xtask` solo i selettori risolti,
+il profilo e le opzioni di build. Il parametro `-PnanofaasPluginDir` ha la
+precedenza sulla versione pubblicata. I comandi Cargo diretti restano
+indipendenti dal JDK.
 
 I [confronti con le implementazioni Java](tools/java-oracles/README.md)
 richiedono `JAVA_REPO` per indicare il checkout con i commit di riferimento.

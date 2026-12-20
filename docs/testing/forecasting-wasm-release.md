@@ -19,8 +19,8 @@ Run these commands from a clean checkout with the Rust toolchain installed.
 ```sh
 export CARGO_NET_OFFLINE=true
 out=$(mktemp -d)
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/forecasting-wasm.yaml --output "$out"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules forecasting,forecasting-wasm,runtime-config --output "$out"
 python3 scripts/test-forecasting-wasm-release.py "$out"
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features forecasting,forecasting-wasm,runtime-config --lib forecasting_wasm::tests

@@ -734,9 +734,9 @@ cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
 ## Public release recipe
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe validate --recipe recipes/p2p-discovery.yaml
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/p2p-discovery.yaml --output artifacts/p2p-discovery
+./gradlew validateRecipe -Precipe=recipes/p2p-discovery.yaml
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules p2p-discovery --output artifacts/p2p-discovery
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features p2p-discovery --test m3_openapi_composition --test openapi_routes \
   --test p2p_membership_process

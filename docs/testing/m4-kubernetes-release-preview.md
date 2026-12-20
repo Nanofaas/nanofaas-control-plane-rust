@@ -95,8 +95,8 @@ le metriche specifiche dell'autoscaler restano aperti.
 
 ```sh
 artifact_dir="$PWD/artifacts/kubernetes-autoscaler"
-CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/kubernetes-autoscaler.yaml --output "$artifact_dir"
+CARGO_NET_OFFLINE=true cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules autoscaler,k8s-deployment-provider,sync-queue --output "$artifact_dir"
 NANOFAAS_MEASURE_K8S_BINARY="$artifact_dir/nanofaas-control-plane" \
 NANOFAAS_TEST_K8S_AUTOSCALER_BINARY="$artifact_dir/nanofaas-control-plane" \
   cargo test --locked --offline --no-default-features \

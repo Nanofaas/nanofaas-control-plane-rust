@@ -1129,8 +1129,8 @@ conversione delle etichette già disponibile. La prova della frazione
 operativa isola l’uguaglianza a quel limite anche con anticipo sufficiente.
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/docker-one-shot.yaml --output "$artifact_directory"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules build-metadata,container-deployment-provider,forecasting,offload,p2p-discovery,sync-queue --output "$artifact_directory"
 TMPDIR="$test_scratch" sh scripts/test-offload-preview-native.sh \
   "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" legacy-scheduled
 ```

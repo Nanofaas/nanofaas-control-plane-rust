@@ -344,8 +344,8 @@ tracked gauges to zero. This short run covers the bare release binary.
 The distribution image and the nominal workload need separate evidence.
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/core.yaml --output /tmp/nanofaas-core-artifact
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --preset core --output /tmp/nanofaas-core-artifact
 env -i PATH=/usr/bin:/bin LANG=C python3 scripts/measure_local.py \
   --binary /tmp/nanofaas-core-artifact/nanofaas-control-plane \
   --manifest /tmp/nanofaas-core-artifact/artifact-manifest.json \
@@ -741,8 +741,8 @@ su API simulata con un carico breve.
 ```sh
 cargo run --locked --offline -p xtask -- build --preset java-default \
   --profile release --output "$default_artifact"
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/core.yaml --output "$core_artifact"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --preset core --output "$core_artifact"
 NANOFAAS_MEASURE_K8S_BINARY="$default_artifact/nanofaas-control-plane" \
   cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features async-queue,autoscaler,build-metadata,concurrency-control,k8s-deployment-provider,offload,runtime-config,sync-queue \
@@ -902,8 +902,8 @@ Tutti i processi hanno restituito codice 0 e tutte le repliche gestite
 sono state rimosse.
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/docker-one-shot.yaml --output "$docker_artifact"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules build-metadata,container-deployment-provider,forecasting,offload,p2p-discovery,sync-queue --output "$docker_artifact"
 sh scripts/package-control-plane-image.sh \
   "$test_docker_socket" "$docker_artifact" "$control_plane_package"
 for mode in legacy-scheduled legacy-mesh-forward mesh-forward; do

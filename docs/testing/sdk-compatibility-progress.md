@@ -346,8 +346,8 @@ and `SDK_ROOT` points to the original Python SDK directory extracted from
 the pinned commit. The test verifies the artifact manifest before starting.
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/core.yaml --output "$ARTIFACT"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --preset core --output "$ARTIFACT"
 unshare --user --map-root-user --net sh -eu -c 'ip link set lo up
   exec python3 -B scripts/check_sdk_python_keyed_load_local.py \
     --artifact "$1" --python "$2" --sdk-root "$3" --callbacks' sh "$ARTIFACT" "$PYTHON" "$SDK_ROOT"
