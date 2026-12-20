@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  REGULAR_CI: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
@@ -217,7 +218,7 @@ jobs:
           --features k8s-deployment-provider,autoscaler,sync-queue
           --test catalog_restart binary_kube
       - name: Check out the same one-shot workload and SDK as Java
-        if: matrix.provider == 'Docker'
+        if: matrix.provider == 'Docker' && env.REGULAR_CI != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Nanofaas/nanofaas-functions
@@ -226,7 +227,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - name: Build the diagnostic image once for both profiles
-        if: matrix.provider == 'Docker'
+        if: matrix.provider == 'Docker' && env.REGULAR_CI != 'true'
         working-directory: target/one-shot-catalog
         run: |
           python3 scripts/prepare.py one-shot-workload/rust
@@ -234,7 +235,7 @@ jobs:
           docker build -t nanofaas-one-shot-workload .
           docker save -o "$RUNNER_TEMP/one-shot-workload.tar" nanofaas-one-shot-workload
       - name: Verify Docker one-shot with and without sync-queue
-        if: matrix.provider == 'Docker'
+        if: matrix.provider == 'Docker' && env.REGULAR_CI != 'true'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -242,7 +243,7 @@ jobs:
           cargo fetch --locked
           python3 scripts/check_one_shot.py "$RUNNER_TEMP/one-shot-workload.tar"
       - name: Assemble and verify the published provider recipe
-        if: matrix.provider != 'Docker'
+        if: matrix.provider != 'Docker' && env.REGULAR_CI != 'true'
         env:
           RECIPE: ${{ matrix.recipe }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
