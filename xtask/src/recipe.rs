@@ -111,9 +111,9 @@ fn project_java(source: &Path, profile: Profile) -> Result<(RecipeFile, Vec<Stri
         return Err("expected a Java recipe without a kind field".into());
     }
     let version: u32 = take_field(&mut document, "", "schemaVersion")?;
-    if !matches!(version, 1 | 2) {
+    if version != 3 {
         return Err(format!(
-            "unsupported Java recipe schemaVersion {version}; expected 1 or 2"
+            "unsupported Java recipe schemaVersion {version}; expected 3"
         ));
     }
 

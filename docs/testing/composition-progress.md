@@ -428,33 +428,12 @@ requires a separate integration for one-shot.
 
 ### Java recipe conversion
 
-`recipe convert` imports the name and exact module selection from Java
-schema versions 1 and 2. The caller supplies the Cargo profile. The
-converter validates the projected fields and reports each omitted
-section by path. The destination must be new.
-
-```sh
-cargo test --locked --offline -p xtask
-java_repo=../nanofaas
-baseline=8a681ff4a83badd28f8350f68f227737e8cb5ce8
-work=$(mktemp -d)
-git -C "$java_repo" archive "$baseline" recipes | tar -xf - -C "$work"
-for recipe in "$work"/recipes/*.yaml; do
-  converted="$work/rust-${recipe##*/}"
-  cargo run --locked --offline -p xtask -- recipe convert \
-    --recipe "$recipe" --profile release --output "$converted" || exit 1
-  cargo run --locked --offline -p xtask -- recipe validate \
-    --recipe "$converted" || exit 1
-done
-```
-
-All 47 xtask tests passed. The CLI covered both versions, duplicate
-YAML keys, multiple documents, invalid selections, and refusal to
-overwrite the source, an existing destination, or a dangling symlink.
-All four archived recipes converted and passed Rust validation.
-`local-demo` is buildable. The three one-shot recipes retain their
-selected modules and report `offload` and `p2p-discovery` as unavailable
-for assembly. This conversion covers the control-plane recipe.
+The current [conversion example](../../README.md) imports the name and
+module selection from a Gradle v3 recipe with a control plane. The converter
+requires an explicit Cargo profile and reports omitted fields. The CLI
+tests reject Gradle v1/v2 input, duplicate YAML keys, multiple documents
+and invalid selections before creating a file. They also cover existing
+destinations, the source itself and dangling symlinks.
 
 ### Combined Kubernetes, queues and forecasting release
 
@@ -1053,7 +1032,7 @@ include l’artefatto Rust e `publishRecipe` pubblica con il flusso
 registry del plugin. La distribuzione contiene il riferimento al
 manifest Rust, il commit, il profilo, il target e il digest del
 binario. Le funzioni e i servizi seguono le build già previste.
-La [ricetta di esempio](../../recipes/gradle/local-demo-rust.yaml)
+La [ricetta di esempio](https://github.com/Nanofaas/nanofaas-control-plane-rust/blob/c0ea7f4/recipes/gradle/local-demo-rust.yaml)
 seleziona Docker, coda async e funzioni Java Lite e Python.
 
 - La suite del plugin esegue 253 test senza fallimenti o esclusioni.
