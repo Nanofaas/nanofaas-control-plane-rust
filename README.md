@@ -384,13 +384,13 @@ il client applicativo da `AppState::peer_messaging()` dopo l’avvio.
 [Messaggistica P2P](docs/testing/java-test-port/p2p-wire-transport.md#parità-dellapi-applicativa)
 
 `recipe convert` importa nome e selezione esatta dei moduli da una ricetta
-Java v1 o v2. Scegliere il profilo Cargo esplicitamente e indicare un file
-di destinazione nuovo. Impostare `JAVA_REPO` sul percorso assoluto del checkout
-Java. Prima di convertire una ricetta con
+Gradle v3 con `controlPlane`. Scegliere il profilo Cargo esplicitamente e indicare un file
+di destinazione nuovo. Impostare `PLATFORM_REPO` sul percorso assoluto del checkout
+della piattaforma. Prima di convertire una ricetta con
 `concurrency-control`, includere `forecasting` nella lista dei moduli.
 
 ```bash
-cargo run -p xtask --locked -- recipe convert --recipe "${JAVA_REPO:?}/recipes/local-demo.yaml" --profile release --output local-demo-rust.yaml
+cargo run -p xtask --locked -- recipe convert --recipe "${PLATFORM_REPO:?}/recipes/local-demo.yaml" --profile release --output local-demo-rust.yaml
 cargo run -p xtask --locked -- recipe validate --recipe local-demo-rust.yaml
 ```
 
@@ -404,28 +404,19 @@ resta aperta. Le ricette Java originali continuano a usare
 `io.github.nanofaas.build`.
 
 Gradle può assemblare anche una distribuzione mista con un control plane Rust.
-La [ricetta dimostrativa](recipes/gradle/local-demo-rust.yaml) usa il formato
-del plugin Gradle e i workload Java Lite e Python originali. Dal checkout
-Java, imposta `RUST_REPO` sul percorso assoluto di un checkout Rust pulito.
-Dalla versione 0.1.13 il plugin richiede un percorso esplicito per le
-ricette miste v2. Il nome della directory è libero. Per assemblare le immagini
-serve Linux con Docker. Su macOS usa `validateRecipe` al posto di
-`assembleRecipe` per verificare la selezione.
+La [ricetta dimostrativa v3](https://github.com/Nanofaas/nanofaas/blob/main/recipes/local-demo-rust.yaml)
+seleziona il server Rust e le funzioni Java Lite e Python. Eseguire i comandi
+dalla piattaforma, che risolve i repository tramite la BOM. Per assemblare
+le immagini serve Linux con Docker.
 
 ```sh
-./gradlew assembleRecipe -PnanofaasLegacyCatalog=true \
-  "-Precipe=${RUST_REPO:?}/recipes/gradle/local-demo-rust.yaml" \
-  "-PnanofaasRustDir=$RUST_REPO"
+cd "${PLATFORM_REPO:?}"
+./gradlew validateRecipe -Precipe=recipes/local-demo-rust.yaml
+./gradlew assembleRecipe -Precipe=recipes/local-demo-rust.yaml
 ```
 
-Per collaudare una versione locale del plugin dal checkout Java, aggiungi
-`-PnanofaasGradlePluginDir=/percorso/assoluto`. `assembleRecipe` produce
-il binario, il manifest e le immagini locali. Per pubblicare, aggiungi
-`registry.repository` e `registry.tag` alla ricetta ed esegui
-`publishRecipe` con le stesse opzioni. Il report registra le identità
-di origine Rust e i digest delle immagini pubblicate. La ricetta
-dimostrativa è pronta per l’assembly locale. Il registry viene scelto
-da chi esegue la pubblicazione.
+Per collaudare un plugin locale aggiungere `-PnanofaasPluginDir=/percorso/assoluto`.
+Il rapporto di distribuzione registra la provenienza del server e le immagini.
 
 Nel checkout Rust il wrapper Gradle richiede JDK 25 e delega le ricette
 native a `xtask`. I comandi Cargo diretti restano indipendenti dal JDK.

@@ -336,59 +336,57 @@ fn convert_projects_java_recipes_and_refuses_existing_output() {
     let dir = temp_output("convert-recipes");
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("java.yaml");
-    for version in [1, 2] {
-        let rust = dir.join(format!("rust-{version}.yaml"));
-        let java = format!(
-            "schemaVersion: {version}\nname: migration-test\nregistry: {{repository: example.test}}\ncontrolPlane:\n  modules: [build-metadata]\n  build: {{mode: native}}\n  config: {{spring: {{}}}}\nfunctions: [{{name: echo, sdk: java}}]\n"
-        );
-        std::fs::write(&source, &java).unwrap();
-        let mut args = [
-            "recipe",
-            "convert",
-            "--recipe",
-            source.to_str().unwrap(),
-            "--profile",
-            "dev",
-            "--output",
-            rust.to_str().unwrap(),
-        ];
-        let converted = xtask(&args);
-        assert!(converted.status.success(), "{}", stderr(&converted));
-        let warnings: Vec<_> = stderr(&converted)
-            .lines()
-            .map(|line| line.split(": ").nth(1).unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            warnings,
-            [
-                "controlPlane.build",
-                "controlPlane.config",
-                "functions",
-                "registry"
-            ]
-        );
-        let validated = xtask(&["recipe", "validate", "--recipe", rust.to_str().unwrap()]);
-        assert!(validated.status.success(), "{}", stderr(&validated));
-        assert!(stdout(&validated).contains(
+    let rust = dir.join("rust.yaml");
+    let java = "schemaVersion: 3\nname: migration-test\nregistry: {repository: example.test}\ncontrolPlane:\n  modules: [build-metadata]\n  build: {mode: native}\n  config: {spring: {}}\nfunctions: [{name: echo, sdk: java}]\n";
+    std::fs::write(&source, java).unwrap();
+    let mut args = [
+        "recipe",
+        "convert",
+        "--recipe",
+        source.to_str().unwrap(),
+        "--profile",
+        "dev",
+        "--output",
+        rust.to_str().unwrap(),
+    ];
+    let converted = xtask(&args);
+    assert!(converted.status.success(), "{}", stderr(&converted));
+    let warnings: Vec<_> = stderr(&converted)
+        .lines()
+        .map(|line| line.split(": ").nth(1).unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "controlPlane.build",
+            "controlPlane.config",
+            "functions",
+            "registry"
+        ]
+    );
+    let validated = xtask(&["recipe", "validate", "--recipe", rust.to_str().unwrap()]);
+    assert!(validated.status.success(), "{}", stderr(&validated));
+    assert!(
+        stdout(&validated).contains(
             "recipe: migration-test\nprofile: dev\narchitecturally valid: build-metadata\n"
-        ));
-        let original_output = std::fs::read(&rust).unwrap();
-        assert!(!xtask(&args).status.success());
-        assert_eq!(std::fs::read(&rust).unwrap(), original_output);
-        args[7] = source.to_str().unwrap();
-        assert!(!xtask(&args).status.success());
-        assert_eq!(std::fs::read_to_string(&source).unwrap(), java);
+        )
+    );
+    let original_output = std::fs::read(&rust).unwrap();
+    assert!(!xtask(&args).status.success());
+    assert_eq!(std::fs::read(&rust).unwrap(), original_output);
+    args[7] = source.to_str().unwrap();
+    assert!(!xtask(&args).status.success());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), java);
 
-        #[cfg(unix)]
-        {
-            let dangling = dir.join(format!("link-{version}.yaml"));
-            let missing = dir.join("missing.yaml");
-            std::os::unix::fs::symlink(&missing, &dangling).unwrap();
-            args[7] = dangling.to_str().unwrap();
-            assert!(!xtask(&args).status.success());
-            assert_eq!(std::fs::read_link(dangling).unwrap(), missing);
-            assert!(!missing.exists());
-        }
+    #[cfg(unix)]
+    {
+        let dangling = dir.join("link.yaml");
+        let missing = dir.join("missing.yaml");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        args[7] = dangling.to_str().unwrap();
+        assert!(!xtask(&args).status.success());
+        assert_eq!(std::fs::read_link(dangling).unwrap(), missing);
+        assert!(!missing.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -400,13 +398,24 @@ fn convert_rejects_bad_projection_before_creating_output() {
     let source = dir.join("java.yaml");
     let rust = dir.join("rust.yaml");
     let base =
-        "schemaVersion: 1\nname: imported\ncontrolPlane: {modules: [], build: {mode: jvm}}\n";
+        "schemaVersion: 3\nname: imported\ncontrolPlane: {modules: [], build: {mode: jvm}}\n";
     for (yaml, profile, expected) in [
         (base.to_owned(), "wrong", "--profile"),
         (
-            base.replace("Version: 1", "Version: 3"),
+            base.replace("Version: 3", "Version: 1"),
             "dev",
-            "schemaVersion 3",
+            "schemaVersion 1",
+        ),
+        (
+            base.replace("Version: 3", "Version: 2"),
+            "dev",
+            "schemaVersion 2",
+        ),
+        (
+            "schemaVersion: 3\nname: functions-only\nfunctions: [{name: echo, sdk: java}]"
+                .to_owned(),
+            "dev",
+            "controlPlane",
         ),
         (
             base.replace("modules: []", "modules: [autoscaler]"),
