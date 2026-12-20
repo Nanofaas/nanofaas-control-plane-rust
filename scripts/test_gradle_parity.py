@@ -143,16 +143,17 @@ class GradleParity(unittest.TestCase):
 
     def test_external_cli(self):
         origin = ROOT / 'tests/external/redis-queue'
-        sources = [{
-            'id': 'redis-queue', 'path': str(origin),
+        source = {
+            'id': 'redis-queue',
             'package': 'nanofaas-redis-queue', 'version': '0.1.0',
-        }]
+        }
         sources_file = self.work / 'module-sources.json'
-        sources_file.write_text(json.dumps(sources))
+        sources_file.write_text(json.dumps([{**source, 'path': str(origin)}]))
         recipe = self.work / 'external-cli.yaml'
+        modules = [{**source, 'path': os.path.relpath(origin, recipe.parent)}]
         recipe.write_text(yaml.safe_dump({
             'schemaVersion': 3, 'name': 'external-cli',
-            'controlPlane': {'modules': sources, 'build': {'mode': 'rust', 'profile': 'dev'}},
+            'controlPlane': {'modules': modules, 'build': {'mode': 'rust', 'profile': 'dev'}},
             'cli': {'build': {'mode': 'rust'}},
         }))
         self.compare('external-cli', 'cli', [f'redis-queue@{origin.resolve()}'],
@@ -166,7 +167,8 @@ class GradleParity(unittest.TestCase):
              'controlPlane: {profile: dev, modules: []}\n', 'Only schemaVersion: 3'),
             (base.replace('[]', '[unknown-module]'), 'unknown-module'),
             (base.replace('[]', '[forecasting-wasm]'), 'requires'),
-            (base.replace('[]', '[async-queue, async-queue]'), 'duplicate'),
+            (base.replace('[]', '[async-queue, async-queue]'),
+             'controlPlane.modules: must have only unique items in the array'),
         ]:
             with self.subTest(error=error):
                 recipe.write_text(contents)
