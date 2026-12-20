@@ -103,7 +103,7 @@ pub fn validate_spec(spec: &FunctionSpec) -> Vec<String> {
     if let Some(resources) = &spec.resources {
         validate_resources(resources, &mut details);
     }
-    validate_min(spec.timeout_ms, 1, "timeoutMs", &mut details);
+    validate_timeout(spec.timeout_ms, &mut details);
     validate_min(spec.concurrency, 1, "concurrency", &mut details);
     validate_min(spec.queue_size, 1, "queueSize", &mut details);
     validate_min(spec.max_retries, 0, "maxRetries", &mut details);
@@ -122,6 +122,13 @@ pub fn validate_spec(spec: &FunctionSpec) -> Vec<String> {
         );
     }
     details
+}
+
+pub(crate) fn validate_timeout(timeout_ms: Option<i32>, details: &mut Vec<String>) {
+    validate_min(timeout_ms, 1, "timeoutMs", details);
+    if timeout_ms.is_some_and(|ms| ms > 300_000) {
+        details.push("timeoutMs: must be less than or equal to 300000".into());
+    }
 }
 
 fn validate_min(value: Option<i32>, minimum: i32, field: &str, details: &mut Vec<String>) {

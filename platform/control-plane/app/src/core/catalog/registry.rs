@@ -5,7 +5,7 @@ use crate::config::{
 };
 use crate::deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID};
 use crate::java_text::java_is_blank;
-use crate::resolve::{ResolvedFunctionSpec, resolve};
+use crate::resolve::{ResolvedFunctionSpec, resolve, validate_timeout};
 use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
 };
@@ -489,15 +489,13 @@ pub(crate) struct FunctionUpdateRequest {
 }
 
 impl FunctionUpdateRequest {
-    /// Bean Validation constraints from the Java record (`@Min`).
+    /// Bean Validation constraints from the Java record (`@Min`, `@Max`).
     pub(crate) fn validation_details(&self) -> Vec<String> {
         let mut details = Vec::new();
         if self.concurrency.is_some_and(|value| value < 1) {
             details.push("concurrency: must be greater than or equal to 1".to_string());
         }
-        if self.timeout_ms.is_some_and(|value| value < 1) {
-            details.push("timeoutMs: must be greater than or equal to 1".to_string());
-        }
+        validate_timeout(self.timeout_ms, &mut details);
         if self.max_retries.is_some_and(|value| value < 0) {
             details.push("maxRetries: must be greater than or equal to 0".to_string());
         }

@@ -191,6 +191,12 @@ serve un endpoint HTTP esplicito o un deployment gestito. Il server rifiuta
 `LOCAL` ed `ECHO` con HTTP 400 e interrompe il ripristino di un catalogo che
 li contiene senza modificarlo.
 
+Il valore esplicito di `timeoutMs` deve essere compreso fra 1 e 300000 ms,
+estremi inclusi. Il limite vale per registrazione, PATCH, caricamento e
+salvataggio del catalogo. Prima di aggiornare, correggere con la versione
+precedente i valori fuori intervallo. Una PATCH che omette il campo o usa
+`null` mantiene il timeout corrente.
+
 Il recupero Docker accetta solo prefissi con hash del nome della funzione.
 Per containerd serve il record di proprietà con versione 2. Prima di
 aggiornare, rimuovere con il server precedente le registrazioni con prefissi

@@ -672,6 +672,41 @@ mod tests {
     }
 
     #[test]
+    fn rejects_catalog_timeout_above_limit_on_load() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        write(&path, &JAVA_SNAPSHOT.replace("5000", "300001"));
+        assert!(matches!(
+            Catalog::new(&path).load(limits(8, 4096)),
+            Err(CatalogLoadError::InvalidFunction { details, .. })
+                if details == ["timeoutMs: must be less than or equal to 300000"]
+        ));
+    }
+
+    #[test]
+    fn catalog_timeout_limit_is_inclusive_on_load_and_save() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        let catalog = Catalog::new(&path);
+        let limits = limits(8, 4096);
+        write(&path, &JAVA_SNAPSHOT.replace("5000", "300000"));
+        let mut entries = catalog.load(limits).unwrap();
+        assert_eq!(entries[0].spec.timeout_ms, Some(300_000));
+        catalog.save(&entries, limits).unwrap();
+        entries[0].spec.timeout_ms = Some(300_001);
+        let expected = ["timeoutMs: must be less than or equal to 300000"];
+        assert!(matches!(
+            catalog.save(&entries, limits),
+            Err(CatalogSaveError::Rejected(CatalogRejection::InvalidFunction { details, .. }))
+                if details == expected
+        ));
+        assert_eq!(
+            catalog.load(limits).unwrap()[0].spec.timeout_ms,
+            Some(300_000)
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_names_on_load_and_save() {
         let dir = TestDir::new();
         let path = dir.join("functions.json");

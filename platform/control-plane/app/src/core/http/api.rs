@@ -260,13 +260,6 @@ fn normalize_matrix_parameters(request: Request) -> Request {
     Request::from_parts(parts, body)
 }
 
-// Enforce the public write limit without invalidating older persisted catalogs.
-fn validate_timeout(timeout_ms: Option<i32>, details: &mut Vec<String>) {
-    if timeout_ms.is_some_and(|ms| ms > 300_000) {
-        details.push("timeoutMs: must be less than or equal to 300000".into());
-    }
-}
-
 async fn register(
     State(state): State<AppState>,
     payload: Result<Json<FunctionSpec>, JsonRejection>,
@@ -279,8 +272,7 @@ async fn register(
         Err(rejection) => return rejection_response(rejection),
     };
 
-    let mut details = validate_spec(&spec);
-    validate_timeout(spec.timeout_ms, &mut details);
+    let details = validate_spec(&spec);
     if !details.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -446,8 +438,7 @@ async fn update_function(
         Ok(payload) => payload,
         Err(rejection) => return rejection_response(rejection),
     };
-    let mut details = request.validation_details();
-    validate_timeout(request.timeout_ms, &mut details);
+    let details = request.validation_details();
     if !details.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
