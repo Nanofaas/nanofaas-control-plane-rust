@@ -1,6 +1,8 @@
 """Run the same Docker checks with and without the invocation queue."""
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,7 +10,7 @@ import tempfile
 import yaml
 
 
-def check_profile(recipe, root):
+def check_profile(recipe, root, workload):
     modules = recipe["controlPlane"]["modules"]
     features = ",".join(modules)
     print(f"Docker epoch test features: {features}", flush=True)
@@ -40,17 +42,32 @@ def check_profile(recipe, root):
             raise RuntimeError(f"Manifest digest mismatch for {binary}")
     subprocess.run(["sh", "scripts/test-docker-native.sh", "/var/run/docker.sock", binary], check=True)
 
+    package = root / (recipe["name"] + "-image")
+    subprocess.run(["sh", "scripts/package-control-plane-image.sh", "/var/run/docker.sock",
+                    server, package], check=True)
+    for mode in ("manual", "scheduled", "mesh-forward"):
+        print(f"Docker {recipe['name']} probe: {mode}", flush=True)
+        subprocess.run(["sh", "scripts/test-offload-preview-native.sh", "/var/run/docker.sock",
+                        package, workload, mode], check=True,
+                       env=dict(os.environ, NANOFAAS_ONE_SHOT_JAVA_INPUT="1"))
 
-def main():
-    recipe = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
-    recipe["controlPlane"]["modules"].remove("sync-queue")
-    recipe["name"] += "-minimal"
+
+def main(workload):
+    failures = []
     with tempfile.TemporaryDirectory() as work:
-        check_profile(recipe, Path(work))
-        recipe["name"] = "docker-one-shot-sync-queue"
-        recipe["controlPlane"]["modules"].append("sync-queue")
-        check_profile(recipe, Path(work))
+        for variant in ("minimal", "sync-queue"):
+            profile = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
+            profile["name"] += "-" + variant
+            if variant == "minimal":
+                profile["controlPlane"]["modules"].remove("sync-queue")
+            try:
+                check_profile(profile, Path(work), workload)
+            except subprocess.CalledProcessError as error:
+                print(f"{variant} failed: {error}", flush=True)
+                failures.append(error)
+    if failures:
+        raise ExceptionGroup("Docker one-shot checks failed", failures)
 
 
 if __name__ == "__main__":
-    main()
+    main(Path(sys.argv[1]))

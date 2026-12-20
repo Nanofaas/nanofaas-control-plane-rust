@@ -216,6 +216,23 @@ jobs:
           cargo test --locked -p nanofaas-control-plane --no-default-features
           --features k8s-deployment-provider,autoscaler,sync-queue
           --test catalog_restart binary_kube
+      - name: Check out the same one-shot workload and SDK as Java
+        if: matrix.provider == 'Docker'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Nanofaas/nanofaas-functions
+          ref: '2585c385126e2cc1c172e40ab62e7effa1989f7b'
+          path: target/one-shot-catalog
+          submodules: true
+          persist-credentials: false
+      - name: Build the diagnostic image once for both profiles
+        if: matrix.provider == 'Docker'
+        working-directory: target/one-shot-catalog
+        run: |
+          python3 scripts/prepare.py one-shot-workload/rust
+          cd functions/one-shot-workload/rust
+          docker build -t nanofaas-one-shot-workload .
+          docker save -o "$RUNNER_TEMP/one-shot-workload.tar" nanofaas-one-shot-workload
       - name: Verify Docker one-shot with and without sync-queue
         if: matrix.provider == 'Docker'
         env:
@@ -223,7 +240,7 @@ jobs:
         run: |
           python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
           cargo fetch --locked
-          python3 scripts/check_one_shot.py
+          python3 scripts/check_one_shot.py "$RUNNER_TEMP/one-shot-workload.tar"
       - name: Assemble and verify the published provider recipe
         if: matrix.provider != 'Docker'
         env:

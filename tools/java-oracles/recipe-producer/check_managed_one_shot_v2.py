@@ -8,13 +8,20 @@ from pathlib import Path
 from time import monotonic, sleep
 import hashlib
 import json
+import os
 import sys
 
 from check_managed_word_stats import wait_for_health
 
 BASE = "/v1/admin/offload/one-shot"
 FUNCTION = "one-shot-workload"
-PAYLOAD = {"iterations": 0, "working_set_bytes": 0, "seed": 42}
+if os.environ.get("NANOFAAS_ONE_SHOT_JAVA_INPUT") == "1":
+    # OneShotLocalClusterE2eTest.INPUT and compute() from nanofaas-functions 2585c385.
+    PAYLOAD = {"iterations": 500000, "working_set_bytes": 4096, "seed": 7}
+    EXPECTED_OUTPUT = 3141142004419441389
+else:
+    PAYLOAD = {"iterations": 0, "working_set_bytes": 0, "seed": 42}
+    EXPECTED_OUTPUT = 42
 SESSION = "native-local"
 LEGACY_MODES = ("legacy", "legacy-mesh-forward", "legacy-scheduled")
 LEGACY_PERIOD = timedelta(seconds=4)
@@ -185,10 +192,10 @@ def legacy_scheduled(host, settings):
     rejected = prepare_legacy_request(host, 20, start, start + LEGACY_PERIOD, 409)
     wait(lambda: prepared_epoch(host, 20), 8)
     response = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke", obj={"input": PAYLOAD})
-    assert response["output"] == 42, response
+    assert response["output"] == EXPECTED_OUTPUT, response
     events = request(host, "GET", BASE + "/epochs/20/events")["entries"]
     assert [row["event"]["status"] for row in events] == ["PREPARED"], (events, rejected)
-    print("legacy-scheduled rejectedAt19=true acceptedAt20=true epoch=20 output=42 events=PREPARED", flush=True)
+    print(f"legacy-scheduled rejectedAt19=true acceptedAt20=true epoch=20 output={EXPECTED_OUTPUT} events=PREPARED", flush=True)
 
 
 def prepared_epoch(host, epoch):
@@ -224,14 +231,14 @@ def confirm_forwarding(nodes, mode, diagnostics):
                for inbound in seller_plan["inbound"]), seller_plan
     response = request(buyer, "POST", f"/v1/functions/{FUNCTION}:invoke",
                        obj={"input": PAYLOAD})
-    assert response["output"] == 42, response
+    assert response["output"] == EXPECTED_OUTPUT, response
     terminal = response["headers"]["x-nanofaas-terminal-execution-id"]
     assert terminal != response["executionId"], response
     stored = request(seller, "GET", f"/v1/executions/{terminal}")
     assert stored["executionId"] == terminal and stored["status"] == "success", stored
     print(f"{mode} buyer=edge-a seller=edge-b readyAssignment=true "
           f"buyerState={buyer_status['state']} sellerState={seller_status['state']} "
-          "buyerLocalRate=0 buyerCloudRate=0 terminalOutput=42", flush=True)
+          f"buyerLocalRate=0 buyerCloudRate=0 terminalOutput={EXPECTED_OUTPUT}", flush=True)
 
 
 def main():
@@ -281,12 +288,12 @@ def main():
                         obj={"input": PAYLOAD}, headers=keyed)
         replay = request(host, "POST", f"/v1/functions/{FUNCTION}:invoke",
                          obj=different_input, headers=keyed)
-        assert first["output"] == replay["output"] == 42, (first, replay)
+        assert first["output"] == replay["output"] == EXPECTED_OUTPUT, (first, replay)
         assert first["executionId"] == replay["executionId"], (first, replay)
         events = request(host, "GET", BASE + "/epochs/0/events")["entries"]
         expected = ["PREPARED"] if mode == "legacy" else ["NEGOTIATED", "PREPARED"]
         assert [row["event"]["status"] for row in events] == expected, events
-        print(f"{name} mode={mode} epoch=0 output=42 events={','.join(expected)}", flush=True)
+        print(f"{name} mode={mode} epoch=0 output={EXPECTED_OUTPUT} events={','.join(expected)}", flush=True)
 
 
 if __name__ == "__main__":

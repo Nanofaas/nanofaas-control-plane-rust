@@ -127,6 +127,24 @@ class JobScopeTest(unittest.TestCase):
 
 
 class DockerOneShotTest(unittest.TestCase):
+    def test_java_diagnostic_input_and_historical_default(self):
+        import json
+        import os
+        import sys
+
+        for enabled, payload, expected in [
+            ("1", {"iterations": 500000, "working_set_bytes": 4096, "seed": 7}, 3141142004419441389),
+            ("0", {"iterations": 0, "working_set_bytes": 0, "seed": 42}, 42),
+        ]:
+            result = subprocess.check_output([
+                sys.executable, "-B", "-c",
+                "import json, check_managed_one_shot_v2 as probe; "
+                "print(json.dumps([probe.PAYLOAD, probe.EXPECTED_OUTPUT]))",
+            ], cwd="tools/java-oracles/recipe-producer",
+                env=dict(os.environ, NANOFAAS_ONE_SHOT_JAVA_INPUT=enabled))
+            self.assertEqual(json.loads(result), [payload, expected])
+
+
     def test_both_profiles_run_the_epochs_and_the_assembled_server(self):
         import hashlib
         import json
@@ -138,6 +156,14 @@ class DockerOneShotTest(unittest.TestCase):
         self.assertTrue(any(step.get("if") == "matrix.provider == 'Docker'"
                             and "python3 scripts/check_one_shot.py" in step.get("run", "")
                             for step in steps))
+        catalog = next(step for step in steps if step.get("with", {}).get("repository")
+                       == "Nanofaas/nanofaas-functions")
+        self.assertEqual(catalog["with"]["ref"], "2585c385126e2cc1c172e40ab62e7effa1989f7b")
+        self.assertTrue(catalog["with"]["submodules"])
+        self.assertFalse(catalog["with"]["persist-credentials"])
+        self.assertEqual(catalog["if"], "matrix.provider == 'Docker'")
+        self.assertIn("python3 scripts/prepare.py one-shot-workload/rust", str(steps))
+        self.assertIn("docker build -t nanofaas-one-shot-workload .", str(steps))
         import check_one_shot
 
         minimal = yaml.safe_load(Path("recipes/cli-offload.yaml").read_text())["controlPlane"]["modules"]
@@ -146,6 +172,8 @@ class DockerOneShotTest(unittest.TestCase):
         default = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
         self.assertEqual(default["controlPlane"]["modules"], expected[1])
         tested, built, invoked = [], {}, []
+        packaged, probes = {}, []
+        workload = Path("diagnostic.tar")
 
         def run(args, **kwargs):
             if args[0] == "cargo":
@@ -166,27 +194,38 @@ class DockerOneShotTest(unittest.TestCase):
                 (output / "artifact-manifest.json").write_text(json.dumps({
                     "binarySha256": hashlib.sha256(b"binary").hexdigest(),
                     "effectiveModules": built[recipe["name"]] + extra}))
+            elif args[1] == "scripts/package-control-plane-image.sh":
+                self.assertEqual(args[2], "/var/run/docker.sock")
+                packaged[args[4]] = args[3]
+            elif args[1] == "scripts/test-offload-preview-native.sh":
+                self.assertEqual(args[2], "/var/run/docker.sock")
+                self.assertEqual(args[4], workload)
+                self.assertEqual(kwargs["env"]["NANOFAAS_ONE_SHOT_JAVA_INPUT"], "1")
+                self.assertTrue(kwargs["check"])
+                probes.append((packaged[args[3]], args[5]))
             else:
                 self.assertEqual(args[:3], ["sh", "scripts/test-docker-native.sh", "/var/run/docker.sock"])
                 invoked.append(args[3])
 
         extra = []
         with patch("check_one_shot.subprocess.run", side_effect=run):
-            check_one_shot.main()
+            check_one_shot.main(workload)
         self.assertEqual(tested, expected)
         self.assertEqual(list(built.values()), expected)
         self.assertEqual(len(set(invoked)), 2)
+        self.assertEqual(probes, [(binary.parent, mode) for binary in invoked
+                                  for mode in ("manual", "scheduled", "mesh-forward")])
 
         extra = ["sync-queue"]
         with patch("check_one_shot.subprocess.run", side_effect=run):
             with self.assertRaisesRegex(RuntimeError, "Expected"):
-                check_one_shot.main()
+                check_one_shot.main(workload)
         self.assertEqual(len(invoked), 2)
 
         incomplete = subprocess.CompletedProcess([], 0, "test result: ok. 1 passed; 0 failed")
         with patch("check_one_shot.subprocess.run", return_value=incomplete):
             with self.assertRaisesRegex(RuntimeError, "Both manual and scheduled"):
-                check_one_shot.main()
+                check_one_shot.main(workload)
 
 
 if __name__ == "__main__":
