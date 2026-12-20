@@ -21,9 +21,8 @@
 //! Java constructor/default semantics are preserved on load: a missing or null
 //! `deploymentMetadata` becomes `nonManaged(spec.executionMode, spec.endpointUrl)`;
 //! null `deploymentObjects` becomes `{}`; and an effective DEPLOYMENT record with
-//! no `desiredReplicas` defaults to `max(0, scaling.minReplicas)` or `1`. The
-//! legacy Java `resources.requestWithinLimit` validation property is accepted
-//! and discarded by the shared `ResourceSpec` binding, never written back.
+//! no `desiredReplicas` defaults to `max(0, scaling.minReplicas)` or `1`.
+//! Resource settings contain only requests and limits.
 //!
 //! # Limits
 //!
@@ -1144,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn arbitrary_precision_resources_and_legacy_validation_flag_survive_load() {
+    fn arbitrary_precision_resources_survive_load() {
         let dir = TestDir::new();
         let path = dir.join("functions.json");
         // Java's @Digits(integer = 9, fraction = 3) accepts 0.050 and keeps the
@@ -1154,7 +1153,7 @@ mod tests {
             &path,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"legacy","image":"x",
               "resources":{"requests":{"cpu":0.050,"memoryMiB":128},
-              "limits":{"cpu":1,"memoryMiB":256},"requestWithinLimit":false}}}]}"#,
+              "limits":{"cpu":1,"memoryMiB":256}}}}]}"#,
         );
         let catalog = Catalog::new(&path);
         let loaded = catalog.load(limits(8, 4096)).unwrap();
@@ -1177,14 +1176,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_true_flag_does_not_bypass_catalog_resource_validation() {
+    fn rejects_requests_exceeding_limits_on_load() {
         let dir = TestDir::new();
         let path = dir.join("functions.json");
         write(
             &path,
             r#"{"schemaVersion":1,"functions":[{"spec":{"name":"invalid","image":"x",
               "resources":{"requests":{"cpu":2,"memoryMiB":512},
-              "limits":{"cpu":1,"memoryMiB":256},"requestWithinLimit":true}}}]}"#,
+              "limits":{"cpu":1,"memoryMiB":256}}}}]}"#,
         );
         let catalog = Catalog::new(&path);
         assert!(matches!(

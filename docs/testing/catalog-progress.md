@@ -73,16 +73,11 @@ catalog does not call `resolve`, so it does not invent resolver defaults
 (notably it does not turn a null mode into DEPLOYMENT). Storage accepts LOCAL,
 EXTERNAL and DEPLOYMENT schema modes.
 
-### Legacy `resources.requestWithinLimit`
+### Resource settings
 
-Java's `ResourceSpec` exposes a derived `@JsonIgnore` validation property.
-`ResourceSpec` now binds through a strict helper that accepts and discards
-exactly `requestWithinLimit` (either boolean value, or any value) while still
-rejecting genuine unknown fields, and never serializes it back. Actual
-quantities remain the validation source, so `requestWithinLimit: true` cannot
-bypass request>limit or `@Digits` rejection. `FunctionSpec` gained `Serialize`
-for catalog publication; its wire deserialization and all existing wire tests
-are unchanged.
+Only `requests` and `limits` are valid. Remove `requestWithinLimit` from
+existing catalogs before startup. The control plane validates the quantities
+and rejects unknown fields during request and catalog decoding.
 
 ## Limits
 
