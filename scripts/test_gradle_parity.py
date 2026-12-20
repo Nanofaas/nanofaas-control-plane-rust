@@ -89,7 +89,10 @@ class GradleParity(unittest.TestCase):
                 args.extend(['--cli', '--profile', 'dev'])
         # A fresh CLI compilation directory makes accidental server builds observable.
         cache = self.work / f'cargo-{command}'
-        env = dict(os.environ, CARGO_TARGET_DIR=str(cache))
+        # Debug symbols can embed transient source paths and object names on macOS.
+        # Apply the same profile to both entry points, scoped to this comparison.
+        env = dict(os.environ, CARGO_TARGET_DIR=str(cache), CARGO_INCREMENTAL='0',
+                   CARGO_PROFILE_DEV_DEBUG='0', CARGO_PROFILE_TEST_DEBUG='0')
         run = subprocess.run(args, cwd=ROOT, env=env, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if success:
