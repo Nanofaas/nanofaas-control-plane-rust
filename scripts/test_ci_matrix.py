@@ -109,7 +109,7 @@ class JobScopeTest(unittest.TestCase):
         gate = jobs["required"]
         self.assertEqual(set(gate["needs"]), set(jobs) - {"required"})
         self.assertIn("test-core-image-local.sh", str(jobs["selected-modules"]))
-        self.assertIn("test-docker-native.sh", str(jobs["providers"]))
+        self.assertIn("check_one_shot.py", str(jobs["providers"]))
         for mode, active in {"docs": [], "reused": [], "app": ["core"],
                              "modules": ["core", "architecture", "selected-modules", "cli-api", "providers"],
                              "full": list(gate["needs"])}.items():
@@ -124,3 +124,68 @@ class JobScopeTest(unittest.TestCase):
                 for result in ("cancelled", "skipped", "failure"):
                     self.assertFalse(check({**planned, name: {"result": result}}))
             self.assertFalse(check({k: v for k, v in planned.items() if k != "core"}))
+
+
+class DockerOneShotTest(unittest.TestCase):
+    def test_both_profiles_run_the_epochs_and_the_assembled_server(self):
+        import hashlib
+        import json
+        from unittest.mock import patch
+        import yaml
+
+        jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+        steps = jobs["providers"]["steps"]
+        self.assertTrue(any(step.get("if") == "matrix.provider == 'Docker'"
+                            and "python3 scripts/check_one_shot.py" in step.get("run", "")
+                            for step in steps))
+        import check_one_shot
+
+        minimal = yaml.safe_load(Path("recipes/cli-offload.yaml").read_text())["controlPlane"]["modules"]
+        self.assertNotIn("sync-queue", minimal)
+        expected = [minimal, [*minimal, "sync-queue"]]
+        tested, built, invoked = [], {}, []
+
+        def run(args, **kwargs):
+            if args[0] == "cargo":
+                tested.append(args[args.index("--features") + 1].split(","))
+                self.assertIn("--no-default-features", args)
+                self.assertIn("docker_one_shot_prepares_and_activates_from_http", args)
+                self.assertIn("docker_one_shot_arms_activates_and_disarms_scheduled_v2", args)
+                return subprocess.CompletedProcess(args, 0, "test result: ok. 2 passed; 0 failed")
+            if args[0] == "./gradlew":
+                recipe = yaml.safe_load(Path(args[2].split("=", 1)[1]).read_text())
+                root = Path(args[3].split("=", 1)[1])
+                output = root / "server"
+                output.mkdir(parents=True)
+                built[recipe["name"]] = recipe["controlPlane"]["modules"]
+                (root / "distribution.json").write_text(json.dumps({
+                    "components": [{"kind": "control-plane", "artifact": "server"}]}))
+                (output / "nanofaas-control-plane").write_bytes(b"binary")
+                (output / "artifact-manifest.json").write_text(json.dumps({
+                    "binarySha256": hashlib.sha256(b"binary").hexdigest(),
+                    "effectiveModules": built[recipe["name"]] + extra}))
+            else:
+                self.assertEqual(args[:3], ["sh", "scripts/test-docker-native.sh", "/var/run/docker.sock"])
+                invoked.append(args[3])
+
+        extra = []
+        with patch("check_one_shot.subprocess.run", side_effect=run):
+            check_one_shot.main()
+        self.assertEqual(tested, expected)
+        self.assertEqual(list(built.values()), expected)
+        self.assertEqual(len(set(invoked)), 2)
+
+        extra = ["sync-queue"]
+        with patch("check_one_shot.subprocess.run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "Expected"):
+                check_one_shot.main()
+        self.assertEqual(len(invoked), 2)
+
+        incomplete = subprocess.CompletedProcess([], 0, "test result: ok. 1 passed; 0 failed")
+        with patch("check_one_shot.subprocess.run", return_value=incomplete):
+            with self.assertRaisesRegex(RuntimeError, "Both manual and scheduled"):
+                check_one_shot.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

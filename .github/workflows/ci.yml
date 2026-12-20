@@ -216,7 +216,16 @@ jobs:
           cargo test --locked -p nanofaas-control-plane --no-default-features
           --features k8s-deployment-provider,autoscaler,sync-queue
           --test catalog_restart binary_kube
+      - name: Verify Docker one-shot with and without sync-queue
+        if: matrix.provider == 'Docker'
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          cargo fetch --locked
+          python3 scripts/check_one_shot.py
       - name: Assemble and verify the published provider recipe
+        if: matrix.provider != 'Docker'
         env:
           RECIPE: ${{ matrix.recipe }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -225,12 +234,8 @@ jobs:
           root="target/verified-$RECIPE"
           ./gradlew assembleRecipe "-Precipe=recipes/$RECIPE.yaml" "-PrecipeOutput=$root"
           output="$root/$(jq -er '.components[] | select(.kind=="control-plane") | .artifact' "$root/distribution.json")"
-          echo "PROVIDER_BINARY=$output/nanofaas-control-plane" >> "$GITHUB_ENV"
           digest=$(jq -er '.binarySha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$output/artifact-manifest.json")
           printf '%s  %s\n' "$digest" "$output/nanofaas-control-plane" | sha256sum -c -
-      - name: Invoke the assembled Docker provider
-        if: matrix.provider == 'Docker'
-        run: sh scripts/test-docker-native.sh /var/run/docker.sock "$PROVIDER_BINARY"
 
   required:
     name: Required Rust checks

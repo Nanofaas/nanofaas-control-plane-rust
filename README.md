@@ -4,8 +4,11 @@ Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per
 
 **Stato attuale.** Su Linux tutti e 13 i moduli sono selezionabili con
 Cargo e `xtask`. Docker, Kubernetes e containerd sono provider alternativi.
-La [ricetta Docker one-shot](recipes/docker-one-shot.yaml) è verificata
-in locale con lo SDK Rust originale. Le prove coprono V1 manuale e
+La [ricetta Docker one-shot](recipes/docker-one-shot.yaml) usa gli stessi
+cinque moduli di `cli-offload`. La CI verifica gli epoch manuali e schedulati
+nei test di libreria e invoca il server assemblato sia con questa selezione
+sia aggiungendo `sync-queue`. Le prove storiche con lo SDK Rust originale
+e la coda coprono V1 manuale e
 schedulato e l’inoltro tra due nodi in V1 e V2. La composizione, i limiti
 e il lavoro ancora aperto sono nella [roadmap](docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo).
 
