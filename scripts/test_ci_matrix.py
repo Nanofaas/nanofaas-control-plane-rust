@@ -158,7 +158,7 @@ class DockerOneShotTest(unittest.TestCase):
                             for step in steps))
         catalog = next(step for step in steps if step.get("with", {}).get("repository")
                        == "Nanofaas/nanofaas-functions")
-        self.assertEqual(catalog["with"]["ref"], "2585c385126e2cc1c172e40ab62e7effa1989f7b")
+        self.assertEqual(catalog["with"]["ref"], "8ac73b9dc2c68ab13058b047af2579ff79944d48")
         import tomllib
         workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
         self.assertIn(catalog["with"]["path"], workspace["exclude"])
