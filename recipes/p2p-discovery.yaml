@@ -1,6 +1,5 @@
-kind: nanofaas-rust
-schemaVersion: 1
+schemaVersion: 3
 name: p2p-discovery
 controlPlane:
   modules: [p2p-discovery]
-  profile: release
+  build: {mode: rust, profile: release}

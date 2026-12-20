@@ -4,8 +4,6 @@ use xtask::verify::Scope;
 use xtask::{Profile, describe_selection, resolve_selection, run_selected_build, run_selected_cli};
 use xtask::{modules::repository_root, selection::Selection};
 
-mod recipe;
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -29,128 +27,8 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "modules" => modules_command(&args[1..]),
         "build" => build_command(&args[1..]),
-        "recipe" => recipe_command(&args[1..]),
         other => Err(format!("unknown command {other}")),
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RecipeCommand {
-    Validate,
-    Assemble,
-    Convert,
-    Cli,
-}
-
-fn recipe_command(args: &[String]) -> Result<(), String> {
-    let (command, options) = match args.split_first() {
-        Some((command, options)) if command == "validate" => (RecipeCommand::Validate, options),
-        Some((command, options)) if command == "assemble" => (RecipeCommand::Assemble, options),
-        Some((command, options)) if command == "convert" => (RecipeCommand::Convert, options),
-        Some((command, options)) if command == "cli" => (RecipeCommand::Cli, options),
-        _ => {
-            return Err(
-                "expected recipe validate, recipe assemble, recipe cli or recipe convert".into(),
-            );
-        }
-    };
-    let mut explicit_verify = false;
-    let mut recipe_path = None;
-    let mut output = None;
-    let mut profile = None;
-    let mut index = 0;
-    while let Some(argument) = options.get(index) {
-        if let Some(value) = take_option_value(options, &mut index, "--recipe")? {
-            if recipe_path.replace(PathBuf::from(value)).is_some() {
-                return Err("--recipe specified more than once".into());
-            }
-        } else if command != RecipeCommand::Validate
-            && let Some(value) = take_option_value(options, &mut index, "--output")?
-        {
-            if output.replace(PathBuf::from(value)).is_some() {
-                return Err("--output specified more than once".into());
-            }
-        } else if argument == "--verify"
-            && !explicit_verify
-            && matches!(command, RecipeCommand::Assemble | RecipeCommand::Cli)
-        {
-            explicit_verify = true;
-        } else if command == RecipeCommand::Convert
-            && let Some(value) = take_option_value(options, &mut index, "--profile")?
-        {
-            if profile.replace(value).is_some() {
-                return Err("--profile specified more than once".into());
-            }
-        } else {
-            return Err(format!("unexpected recipe argument {argument}"));
-        }
-        index += 1;
-    }
-
-    match command {
-        RecipeCommand::Validate => {
-            let path = recipe_path.ok_or("--recipe <file> is required")?;
-            let recipe = recipe::Recipe::load(&path)?;
-            println!(
-                "recipe: {}\nprofile: {}\n{}",
-                recipe.name,
-                recipe.profile.as_str(),
-                describe_selection(&recipe.modules.ids)
-            );
-        }
-        RecipeCommand::Assemble => {
-            let path = recipe_path.ok_or("--recipe <file> is required")?;
-            let recipe = recipe::Recipe::load(&path)?;
-            let output = output.ok_or("--output <directory> is required")?;
-            let repo = repository_root()?;
-            let state = verify_inputs(&repo, &output, &recipe.modules, Scope::Distribution)?;
-            if recipe.cli {
-                let (server, cli) = xtask::bundle::assemble_at(
-                    &recipe.modules,
-                    recipe.profile,
-                    &output,
-                    &repo,
-                    &state,
-                )?;
-                report(&server)?;
-                report(&cli)?;
-                println!("artifact manifest: {}", server.display());
-                println!("CLI artifact manifest: {}", cli.display());
-            } else {
-                let server = run_selected_build(
-                    &recipe.modules,
-                    recipe.profile,
-                    &output,
-                    &repo,
-                    Some(&state),
-                )?;
-                report(&server.manifest_path)?;
-                println!("artifact manifest: {}", server.manifest_path.display());
-            }
-        }
-        RecipeCommand::Cli => {
-            let recipe = recipe::Recipe::load(&recipe_path.ok_or("--recipe <file> is required")?)?;
-            let output = output.ok_or("--output <directory> is required")?;
-            let repo = repository_root()?;
-            let state = verify_inputs(&repo, &output, &recipe.modules, Scope::Cli)?;
-            let manifest = run_selected_cli(
-                &recipe.modules,
-                recipe.profile,
-                &output,
-                &repo,
-                Some(&state),
-            )?;
-            report(&manifest)?;
-            println!("CLI artifact manifest: {}", manifest.display());
-        }
-        RecipeCommand::Convert => {
-            let path = recipe_path.ok_or("--recipe <file> is required")?;
-            let profile = profile.ok_or("--profile <release|dev> is required")?;
-            let output = output.ok_or("--output <file> is required")?;
-            recipe::convert(&path, &profile, &output)?;
-        }
-    }
-    Ok(())
 }
 
 fn modules_command(args: &[String]) -> Result<(), String> {
@@ -386,13 +264,6 @@ fn print_usage() {
         "  xtask build --cli (--preset core|--modules <comma,list>|--module-sources-file <json>)"
     );
     println!("    [--profile release|dev] --output <directory>");
-    println!("  xtask recipe validate --recipe <file>");
-    println!("  xtask recipe assemble [--verify] --recipe <file> --output <directory>");
-    println!("  xtask recipe cli [--verify] --recipe <file> --output <directory>");
-    println!(
-        "  xtask recipe convert --recipe <java-file> --profile release|dev --output <new-file>"
-    );
-    println!();
     println!("--preset and --modules are mutually exclusive. --profile defaults to release.");
     println!("Builds are locked, with no default features and the exact module set.");
     println!("The --cli option builds and verifies only the CLI.");

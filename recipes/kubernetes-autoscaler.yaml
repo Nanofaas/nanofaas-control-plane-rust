@@ -1,6 +1,5 @@
-kind: nanofaas-rust
-schemaVersion: 1
+schemaVersion: 3
 name: kubernetes-autoscaler
 controlPlane:
   modules: [autoscaler, k8s-deployment-provider, sync-queue]
-  profile: release
+  build: {mode: rust, profile: release}

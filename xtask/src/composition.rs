@@ -429,11 +429,11 @@ mod tests {
     #[test]
     fn external_queue_uses_one_shared_engine() {
         let repo = crate::modules::repository_root().unwrap();
-        let file = repo.join("recipes/external-queue.yaml");
-        let recipe: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&file).unwrap()).unwrap();
-        let entries: Vec<crate::selection::Entry> =
-            serde_yaml::from_value(recipe["controlPlane"]["modules"].clone()).unwrap();
-        let selection = Selection::resolve(&entries, &file).unwrap();
+        let entries: Vec<crate::selection::Entry> = serde_json::from_value(serde_json::json!([
+            {"id":"redis-queue", "path":"tests/external/redis-queue", "package":"nanofaas-redis-queue", "version":"0.1.0"},
+            {"id":"autoscaler", "path":"tests/external/autoscaler", "package":"nanofaas-external-autoscaler", "version":"0.1.0"}
+        ])).unwrap();
+        let selection = Selection::resolve(&entries, &repo.join("modules.json")).unwrap();
         let workspace = Composition::selected(&repo, &selection).unwrap();
         let output = Command::new("cargo")
             .current_dir(workspace.path())
@@ -476,10 +476,7 @@ mod tests {
     #[test]
     fn cli_admin_excludes_execution_runtime() {
         let repo = crate::modules::repository_root().unwrap();
-        let recipe: serde_yaml::Value =
-            serde_yaml::from_str(include_str!("../../recipes/cli-admin.yaml")).unwrap();
-        let modules: Vec<String> =
-            serde_yaml::from_value(recipe["controlPlane"]["modules"].clone()).unwrap();
+        let modules = ["async-queue", "runtime-config", "sync-queue"].map(String::from);
         let workspace = Composition::prepare(&repo, &modules).unwrap();
         let features = crate::modules::cli_features(&modules).unwrap().join(",");
         let result = Command::new("cargo")

@@ -91,11 +91,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: gradle
+      - uses: ./.github/actions/setup-recipes
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
       - run: ./gradlew --console=plain help --task validateRecipe
       - run: cargo fetch --locked
       - run: python3 scripts/test_gradle_parity.py
@@ -136,6 +133,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-recipes
       - name: Install Protobuf compiler
         if: matrix.name == 'containerd'
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -182,6 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-recipes
       - name: Install Protobuf compiler
         if: matrix.provider == 'containerd'
         run: |
@@ -223,13 +222,15 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo fetch --locked
-          output="target/verified-$RECIPE"
-          cargo run --locked -p xtask -- recipe assemble --recipe "recipes/$RECIPE.yaml" --output "$output"
+          root="target/verified-$RECIPE"
+          ./gradlew assembleRecipe "-Precipe=recipes/$RECIPE.yaml" "-PrecipeOutput=$root"
+          output="$root/$(jq -er '.components[] | select(.kind=="control-plane") | .artifact' "$root/distribution.json")"
+          echo "PROVIDER_BINARY=$output/nanofaas-control-plane" >> "$GITHUB_ENV"
           digest=$(jq -er '.binarySha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$output/artifact-manifest.json")
           printf '%s  %s\n' "$digest" "$output/nanofaas-control-plane" | sha256sum -c -
       - name: Invoke the assembled Docker provider
         if: matrix.provider == 'Docker'
-        run: sh scripts/test-docker-native.sh /var/run/docker.sock target/verified-docker-one-shot/nanofaas-control-plane
+        run: sh scripts/test-docker-native.sh /var/run/docker.sock "$PROVIDER_BINARY"
 
   required:
     name: Required Rust checks

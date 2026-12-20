@@ -1,6 +1,5 @@
-kind: nanofaas-rust
-schemaVersion: 1
+schemaVersion: 3
 name: forecasting-wasm
 controlPlane:
   modules: [forecasting, forecasting-wasm, runtime-config]
-  profile: release
+  build: {mode: rust, profile: release}

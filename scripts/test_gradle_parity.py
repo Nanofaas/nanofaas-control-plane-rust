@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 XTASK = ['cargo', 'run', '--locked', '-p', 'xtask', '--']
@@ -35,15 +37,56 @@ class GradleParity(unittest.TestCase):
         compiler = subprocess.check_output(['rustc', '-vV'], cwd=ROOT, text=True)
         cls.target = next(line.split()[1] for line in compiler.splitlines() if line.startswith('host: '))
 
+    def test_local_recipes(self):
+        offload = ['build-metadata', 'container-deployment-provider', 'forecasting',
+                   'offload', 'p2p-discovery']
+        expected = {
+            'cli-core': [],
+            'cli-admin': ['async-queue', 'runtime-config', 'sync-queue'],
+            'cli-offload': offload,
+            'core': [],
+            'containerd': ['containerd-deployment-provider'],
+            'docker-one-shot': [*offload, 'sync-queue'],
+            'external-queue': ['redis-queue', 'autoscaler'],
+            'forecasting-wasm': ['forecasting', 'forecasting-wasm', 'runtime-config'],
+            'kubernetes-autoscaler': ['autoscaler', 'k8s-deployment-provider', 'sync-queue'],
+            'p2p-discovery': ['p2p-discovery'],
+        }
+        names = {'core': 'core-edge', 'external-queue': 'external-queue-demo'}
+        for key, modules in expected.items():
+            with self.subTest(recipe=key):
+                path = ROOT / 'recipes' / f'{key}.yaml'
+                recipe = yaml.safe_load(path.read_text())
+                self.assertEqual(recipe['schemaVersion'], 3)
+                self.assertNotIn('kind', recipe)
+                self.assertEqual(recipe['name'], names.get(key, key))
+                cli = key.startswith('cli-')
+                profile = 'dev' if cli or key == 'external-queue' else 'release'
+                plane = recipe['controlPlane']
+                self.assertEqual(plane['build'], {'mode': 'rust', 'profile': profile})
+                self.assertEqual(recipe.get('cli'), {'build': {'mode': 'rust'}} if cli else None)
+                entries = plane['modules']
+                if key == 'external-queue':
+                    self.assertEqual(entries, [
+                        {'id': name, 'path': f'../tests/external/{name}',
+                         'package': package, 'version': '0.1.0'}
+                        for name, package in zip(modules, ['nanofaas-redis-queue',
+                                                           'nanofaas-external-autoscaler'])
+                    ])
+                    entries = [entry['id'] for entry in entries]
+                self.assertCountEqual(entries, modules)
+                subprocess.run(['./gradlew', '--console=plain', 'validateRecipe',
+                                f'-Precipe={path}'], cwd=ROOT, check=True)
+
     def invoke(self, entry, command, recipe, output, *, selector=None, success=True):
         if entry == 'gradle':
             task = {'assemble': 'assembleRecipe', 'cli': 'assembleRecipeCli'}[command]
-            args = ['./gradlew', '--console=plain', task, f'-Precipe={recipe}',
-                    f'-PnanofaasRecipeOutput={output}']
-        elif entry == 'selector':
-            args = [*XTASK, 'build', '--cli', selector, '--profile', 'dev', '--output', output]
+            prop = 'recipeCliOutput' if command == 'cli' else 'recipeOutput'
+            args = ['./gradlew', '--console=plain', task, f'-Precipe={recipe}', f'-P{prop}={output}']
         else:
-            args = [*XTASK, 'recipe', command, '--recipe', recipe, '--output', output]
+            args = [*XTASK, 'build', '--verify', selector, '--output', output]
+            if command == 'cli':
+                args.extend(['--cli', '--profile', 'dev'])
         # A fresh CLI compilation directory makes accidental server builds observable.
         cache = self.work / f'cargo-{command}'
         env = dict(os.environ, CARGO_TARGET_DIR=str(cache))
@@ -59,14 +102,17 @@ class GradleParity(unittest.TestCase):
         cli = command == 'cli'
         binary = 'nanofaas' if cli else 'nanofaas-control-plane'
         manifests = []
-        entries = ['gradle', 'xtask'] if recipe is None else ['xtask']
-        if selector is not None:
-            entries.append('selector')
-        for entry in entries:
+        for entry in ['gradle', 'selector']:
             output = self.work / f'{name}-{entry}'
             log = self.invoke(entry, command, recipe or f'recipes/{name}.yaml', output,
                               selector=selector)
             self.assertIn(f'Verification: {"nanofaas-cli" if cli else binary} [', log)
+            if entry == 'gradle':
+                report = json.loads((output / 'distribution.json').read_text())
+                self.assertEqual(report['schemaVersion'], 2)
+                component, = report['components']
+                self.assertEqual(component['kind'], 'cli' if cli else 'control-plane')
+                output /= component['artifact']
             self.assertEqual({file.name for file in output.iterdir()},
                              {binary, 'artifact-manifest.json'})
             manifest = json.loads((output / 'artifact-manifest.json').read_text())
@@ -104,22 +150,34 @@ class GradleParity(unittest.TestCase):
         sources_file = self.work / 'module-sources.json'
         sources_file.write_text(json.dumps(sources))
         recipe = self.work / 'external-cli.yaml'
-        recipe.write_text('kind: nanofaas-rust\nschemaVersion: 1\nname: external-cli\n'
-                          'controlPlane:\n  profile: dev\n  modules: ' + json.dumps(sources))
+        recipe.write_text(yaml.safe_dump({
+            'schemaVersion': 3, 'name': 'external-cli',
+            'controlPlane': {'modules': sources, 'build': {'mode': 'rust', 'profile': 'dev'}},
+            'cli': {'build': {'mode': 'rust'}},
+        }))
         self.compare('external-cli', 'cli', [f'redis-queue@{origin.resolve()}'],
                      selector=f'--module-sources-file={sources_file}', recipe=recipe)
 
     def test_invalid(self):
         recipe = self.work / 'invalid.yaml'
-        recipe.write_text((ROOT / 'recipes/cli-core.yaml').read_text().replace('[]', '[unknown-module]'))
-        for entry in ['gradle', 'xtask']:
-            output = self.work / f'invalid-{entry}'
-            log = self.invoke(entry, 'cli', recipe, output, success=False)
-            self.assertIn('unknown-module', log)
-            self.assertFalse(output.exists())
+        base = (ROOT / 'recipes/cli-core.yaml').read_text()
+        for contents, error in [
+            ('kind: nanofaas-rust\nschemaVersion: 1\nname: native\n'
+             'controlPlane: {profile: dev, modules: []}\n', 'Only schemaVersion: 3'),
+            (base.replace('[]', '[unknown-module]'), 'unknown-module'),
+            (base.replace('[]', '[forecasting-wasm]'), 'requires'),
+            (base.replace('[]', '[async-queue, async-queue]'), 'duplicate'),
+        ]:
+            with self.subTest(error=error):
+                recipe.write_text(contents)
+                output = self.work / 'invalid'
+                log = self.invoke('gradle', 'cli', recipe, output, success=False)
+                self.assertIn(error, log)
+                self.assertFalse(any(output.rglob('artifact-manifest.json')))
+                self.assertFalse((output / 'distribution.json').exists())
 
     def test_server(self):
-        self.compare('core', 'assemble', [])
+        self.compare('core', 'assemble', [], selector='--preset=core')
 
 
 if __name__ == '__main__':

@@ -1,6 +1,5 @@
-kind: nanofaas-rust
-schemaVersion: 1
+schemaVersion: 3
 name: containerd
 controlPlane:
   modules: [containerd-deployment-provider]
-  profile: release
+  build: {mode: rust, profile: release}
