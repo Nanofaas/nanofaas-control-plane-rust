@@ -43,9 +43,11 @@ def check_profile(recipe, root):
 
 def main():
     recipe = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
+    recipe["controlPlane"]["modules"].remove("sync-queue")
+    recipe["name"] += "-minimal"
     with tempfile.TemporaryDirectory() as work:
         check_profile(recipe, Path(work))
-        recipe["name"] += "-sync-queue"
+        recipe["name"] = "docker-one-shot-sync-queue"
         recipe["controlPlane"]["modules"].append("sync-queue")
         check_profile(recipe, Path(work))
 

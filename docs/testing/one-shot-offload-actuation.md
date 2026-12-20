@@ -1105,7 +1105,8 @@ dalla sua risoluzione.
 
 ### Scheduler V1 nella composizione pubblica
 
-La release `56a8196` usava i cinque moduli della [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) attuale più `sync-queue`. Docker rootless
+La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) fissa i
+sei moduli pubblici impiegati nella release `56a8196`. Docker rootless
 locale ha verificato che dopo 19 preparazioni complete il passaggio a
 schedulato restituisca HTTP 400. Dopo il ventesimo campione viene
 accettata la configurazione, il percorso manuale restituisce HTTP 409 e
