@@ -819,20 +819,9 @@ pub(crate) async fn verify_published_startup(
         .unwrap();
     assert_eq!(before.status, TaskStatus::Running);
 
-    // Reopen a catalog written in the original single-attempt format.
+    // Restart from the actual published ownership envelope.
     drop(router);
     drop(state);
-    let mut legacy = entry;
-    legacy.deployment_metadata.deployment_objects.insert(
-        CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(),
-        json!({
-            "version": 1,
-            "phase": published.phase,
-            "location": published.location,
-            "identity": &identity,
-        })
-        .to_string(),
-    );
     // Put both a pending attempt and an untracked lookalike on the same
     // daemon. They use the same image and have passed the same readiness probe.
     let pending = prepare(&config, image).await.unwrap();
@@ -842,7 +831,7 @@ pub(crate) async fn verify_published_startup(
         .store_attempt(&mut pending_objects, LIMITS.max_bytes)
         .unwrap();
     let pending_entry = deployment_entry("startup-mixed-pending", pending_objects);
-    catalog.save(&[legacy, pending_entry], LIMITS).unwrap();
+    catalog.save(&[entry, pending_entry], LIMITS).unwrap();
     let launch_spec = spec(json!({
         "name": name,
         "image": image,

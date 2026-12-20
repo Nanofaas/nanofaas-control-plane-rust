@@ -188,6 +188,13 @@ serve un endpoint HTTP esplicito o un deployment gestito. Il server rifiuta
 `LOCAL` ed `ECHO` con HTTP 400 e interrompe il ripristino di un catalogo che
 li contiene senza modificarlo.
 
+Il recupero Docker accetta solo prefissi con hash del nome della funzione.
+Per containerd serve il record di proprietà con versione 2. Prima di
+aggiornare, rimuovere con il server precedente le registrazioni con prefissi
+senza hash o record v1 e verificare la rimozione delle relative risorse.
+Registrarle di nuovo dopo l’aggiornamento. Il server non adotta né elimina
+risorse sulla base delle vecchie identità.
+
 Il trasporto `ECHO` appartiene al grafo di test di Cargo. Le suite di
 integrazione usano un processo dedicato. Per le misure end-to-end usare
 una normale build da ricetta e un worker HTTP reale. Per isolare il costo

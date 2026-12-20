@@ -3,9 +3,14 @@ use nanofaas_containerd_deployment_provider::containerd_recovery::{RecordError, 
 use nanofaas_core_api::CONTAINERD_ATTEMPT_RECORD_KEY;
 use std::collections::BTreeMap;
 #[test]
-fn missing_is_legacy_but_corrupt_is_rejected() {
+fn recovery_distinguishes_absence_from_unsupported_or_corrupt_records() {
     let mut objects = BTreeMap::new();
     assert_eq!(read(&objects, 100), Ok(None));
+    objects.insert(
+        CONTAINERD_ATTEMPT_RECORD_KEY.into(),
+        r#"{"version":1}"#.into(),
+    );
+    assert_eq!(read(&objects, 100), Err(RecordError::UnsupportedVersion(1)));
     objects.insert(CONTAINERD_ATTEMPT_RECORD_KEY.into(), "{".into());
     assert_eq!(read(&objects, 100), Err(RecordError::InvalidJson));
 }

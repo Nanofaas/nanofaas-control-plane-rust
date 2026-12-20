@@ -961,7 +961,7 @@ async fn recovery_uses_the_persisted_name_prefix_and_rejects_identity_drift() {
 
     let before = fake.requests().len();
     let other_prefix = container_prefix("echo-a", None);
-    for wrong_prefix in ["", " ", other_prefix.as_str()] {
+    for wrong_prefix in ["", " ", "nanofaas-echo-b", other_prefix.as_str()] {
         assert!(matches!(
             recovered.reconcile(&one_shot, 1, wrong_prefix).await,
             Err(DockerProviderError::Identity(_))
@@ -1116,21 +1116,21 @@ async fn recovered_one_shot_slot_is_released_by_the_observer_after_dispatch() {
 }
 
 #[tokio::test]
-async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
-    let legacy_prefix = "nanofaas-echo";
+async fn scale_up_preserves_the_hashed_identity_after_restart() {
+    let prefix = "nanofaas-echo-092c79e8f80e559e";
     let fake = FakeDocker::start(vec![
         version_response(),
-        running_replica("legacy-id-1", legacy_prefix),
+        running_replica("owned-id-1", prefix),
         ResponseSpec::inspected_timeout(1000),
         pull_response(),
-        create_response("legacy-id-2"),
+        create_response("owned-id-2"),
         ResponseSpec::empty(204),
         version_response(),
         ResponseSpec::json(
             200,
             json!([
-                {"Id":"legacy-id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"legacy-id-2","Names":["/nanofaas-echo-r2"],"State":"running"}
+                {"Id":"owned-id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"owned-id-2","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"running"}
             ])
             .to_string(),
         ),
@@ -1143,12 +1143,9 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
     let lifecycle = manager(&fake, &runtime).await;
     let function = spec("echo", false);
 
-    let original = lifecycle
-        .reconcile(&function, 1, legacy_prefix)
-        .await
-        .unwrap();
+    let original = lifecycle.reconcile(&function, 1, prefix).await.unwrap();
     let saved_prefix = &original.deployment_objects["containerNamePrefix"];
-    assert_eq!(saved_prefix, legacy_prefix);
+    assert_eq!(saved_prefix, prefix);
     lifecycle.set_replicas(&function, 2).await.unwrap();
     assert_eq!(
         lifecycle
@@ -1167,8 +1164,11 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
     assert_eq!(
         mutations,
         [
-            ("POST", "/v1.44/containers/create?name=nanofaas-echo-r2"),
-            ("POST", "/v1.44/containers/legacy-id-2/start"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2"
+            ),
+            ("POST", "/v1.44/containers/owned-id-2/start"),
         ]
     );
 
@@ -1178,10 +1178,7 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
         .reconcile(&function, 2, saved_prefix)
         .await
         .unwrap();
-    assert_eq!(
-        recovered.deployment_objects["containerNamePrefix"],
-        legacy_prefix
-    );
+    assert_eq!(recovered.deployment_objects["containerNamePrefix"], prefix);
     assert_ne!(
         recovered.deployment_objects["invocationTargetInstance"],
         original.deployment_objects["invocationTargetInstance"]
@@ -1210,13 +1207,13 @@ async fn scale_up_keeps_the_legacy_prefix_across_recovery() {
 }
 
 #[tokio::test]
-async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
-    let legacy_prefix = "nanofaas-echo";
+async fn restart_adopts_and_deletes_the_hashed_identity() {
+    let prefix = "nanofaas-echo-092c79e8f80e559e";
     let fake = FakeDocker::start(vec![
         version_response(),
-        running_replica("legacy-id", legacy_prefix),
+        running_replica("owned-id", prefix),
         ResponseSpec::inspected_timeout(1000),
-        running_replica("legacy-id", legacy_prefix),
+        running_replica("owned-id", prefix),
         ResponseSpec::empty(204),
     ])
     .await;
@@ -1226,28 +1223,19 @@ async fn restart_adopts_and_deletes_a_legacy_catalog_identity() {
     let mut function = spec("echo", false);
     function.execution_mode = None;
 
-    let result = lifecycle
-        .reconcile(&function, 1, legacy_prefix)
-        .await
-        .unwrap();
+    let result = lifecycle.reconcile(&function, 1, prefix).await.unwrap();
     assert_eq!(
         result.effective_execution_mode,
         nanofaas_protocol::ExecutionMode::Deployment
     );
-    assert_eq!(
-        result.deployment_objects["containerNamePrefix"],
-        legacy_prefix
-    );
-    lifecycle
-        .deprovision(&function, legacy_prefix)
-        .await
-        .unwrap();
+    assert_eq!(result.deployment_objects["containerNamePrefix"], prefix);
+    lifecycle.deprovision(&function, prefix).await.unwrap();
     assert_eq!(lifecycle.tracked_count(), 0);
 
     let requests = fake.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(requests[4].method, "DELETE");
-    assert_eq!(requests[4].path, "/v1.44/containers/legacy-id?force=1");
+    assert_eq!(requests[4].path, "/v1.44/containers/owned-id?force=1");
     runtime.shutdown().await;
 }
 

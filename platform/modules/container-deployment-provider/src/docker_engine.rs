@@ -4,7 +4,7 @@
 //! Unix-socket transport and the Docker Engine HTTP API directly; it does not
 //! depend on a Docker crate, a CLI, containerd, or catalog state. The caller
 //! supplies the complete container name, addressing mode and ownership labels;
-//! hashed/legacy prefix policy stays in the lifecycle provider. The adapter owns
+//! hashed prefix policy stays in the lifecycle provider. The adapter owns
 //! request construction, bounded response parsing and the Java-compatible
 //! resource conversion only.
 //!
@@ -175,7 +175,7 @@ impl std::error::Error for DockerEngineError {
 }
 
 /// Complete caller-owned container identity and runtime arguments. Names and
-/// labels are not derived here: hashed/legacy prefix policy belongs to the
+/// labels are not derived here: hashed prefix policy belongs to the
 /// lifecycle provider.
 #[derive(Debug, Clone)]
 pub struct RunContainerSpec {

@@ -231,9 +231,7 @@ pub(super) fn classify_startup<'a>(
                 owned.extend(record.attempts.into_values());
                 state
             }
-            Ok(None) => {
-                RecoveryAction::Unavailable("legacy containerd record has no owned attempt")
-            }
+            Ok(None) => RecoveryAction::Unavailable("containerd record has no owned attempt"),
             Err(error @ (RecordError::DuplicateIndex | RecordError::InvalidIndex)) => {
                 return Err(LifecycleError::Record(error));
             }

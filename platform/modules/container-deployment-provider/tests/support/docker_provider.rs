@@ -61,7 +61,7 @@ async fn provider_for(fake: &FakeDocker, runtime: &Fixture, one_shot: bool) -> D
         engine,
         "echo",
         None,
-        "nanofaas-echo",
+        "nanofaas-echo-092c79e8f80e559e",
         DockerPlacement::Network("nanofaas".to_owned()),
         probe,
         one_shot,
@@ -118,10 +118,10 @@ async fn ordinary_admission_rotates_and_uses_the_capped_global_limit() {
         assert_eq!(
             endpoints,
             [
-                "http://nanofaas-echo-r1:8080/invoke",
-                "http://nanofaas-echo-r2:8080/invoke",
-                "http://nanofaas-echo-r1:8080/invoke",
-                "http://nanofaas-echo-r2:8080/invoke",
+                "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke",
+                "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke",
+                "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke",
+                "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke",
             ]
         );
         assert_eq!(provider.acquire_ordinary().is_some(), fifth_admitted);
@@ -210,12 +210,12 @@ async fn ordinary_recovery_fences_the_previous_lease_before_http_send() {
         ResponseSpec::empty(204),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"original","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"original","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"replacement","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"replacement","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
     ])
@@ -344,7 +344,10 @@ async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
     let provider = provider_for(&fake, &runtime, true).await;
     provider.provision(&provider_spec(), 2).await.unwrap();
     let mut lease = provider.acquire_one_shot("exec", 1).unwrap();
-    assert_eq!(lease.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+    assert_eq!(
+        lease.endpoint_url(),
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
+    );
     assert!(provider.acquire_one_shot("exec", 2).is_none());
 
     let pool = HttpPool::new(PoolConfig {
@@ -386,7 +389,10 @@ async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
 
     assert!(provider.acquire_one_shot("exec", 2).is_none());
     let other = provider.acquire_one_shot("other", 1).unwrap();
-    assert_eq!(other.endpoint_url(), "http://nanofaas-echo-r2:8080/invoke");
+    assert_eq!(
+        other.endpoint_url(),
+        "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke"
+    );
     let deadline = Instant::now() + Duration::from_secs(1);
     assert!(!provider.observe_release("exec", 2, deadline).await);
     for _ in 0..2 {
@@ -396,7 +402,7 @@ async fn two_replicas_refuse_only_the_execution_already_holding_a_slot() {
     assert!(provider.observe_release("exec", 1, deadline).await);
     assert_eq!(
         provider.acquire_one_shot("exec", 2).unwrap().endpoint_url(),
-        "http://nanofaas-echo-r1:8080/invoke"
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
     );
     drop(other);
     runtime.shutdown().await;
@@ -606,7 +612,10 @@ async fn immediate_release_proof_does_not_strand_the_next_acquisition() {
             .acquire_releasing_one_shot(&next, 1, Instant::now() + Duration::from_secs(2))
             .await
             .unwrap_or_else(|| panic!("release notification lost in iteration {iteration}"));
-        assert_eq!(next.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+        assert_eq!(
+            next.endpoint_url(),
+            "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
+        );
         assert!(
             runtime
                 .requests()
@@ -955,7 +964,7 @@ async fn reconcile_reuses_the_slot_for_the_same_engine_id_and_incarnation() {
         ResponseSpec::empty(204),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
     ])
@@ -1013,7 +1022,7 @@ async fn reconciled_replacement_ignores_a_late_receipt_from_the_old_slot() {
     let discovery = || {
         ResponseSpec::json(
             200,
-            r#"[{"Id":"replacement-id","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"replacement-id","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         )
     };
     let fake = FakeDocker::start(vec![
@@ -1193,7 +1202,10 @@ async fn status_during_admission_pause_preserves_the_retained_replica() {
         .await
         .expect("resumed status probe reached the runtime");
         let mut lease = provider.acquire_one_shot("resumed", 1).unwrap();
-        assert_eq!(lease.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+        assert_eq!(
+            lease.endpoint_url(),
+            "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
+        );
         assert!(lease.mark_dispatched());
         gate.arrive_and_wait().await;
         lease
@@ -1371,7 +1383,7 @@ async fn named_network_provision_publishes_after_the_whole_batch() {
             .deployment_objects
             .get("containerNamePrefix")
             .map(String::as_str),
-        Some("nanofaas-echo")
+        Some("nanofaas-echo-092c79e8f80e559e")
     );
     let target = result
         .deployment_objects
@@ -1666,9 +1678,9 @@ async fn failed_middle_removal_keeps_only_the_surviving_id_for_retry() {
         ResponseSpec::json(
             200,
             r#"[
-                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"id-2","Names":["/nanofaas-echo-r2"],"State":"running"},
-                {"Id":"id-3","Names":["/nanofaas-echo-r3"],"State":"running"}
+                {"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"id-2","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"running"},
+                {"Id":"id-3","Names":["/nanofaas-echo-092c79e8f80e559e-r3"],"State":"running"}
             ]"#,
         ),
         ResponseSpec::empty(204),
@@ -1689,7 +1701,7 @@ async fn failed_middle_removal_keeps_only_the_surviving_id_for_retry() {
         panic!("one replica must remain pending");
     };
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].resource, "nanofaas-echo-r2");
+    assert_eq!(failures[0].resource, "nanofaas-echo-092c79e8f80e559e-r2");
     assert!(failures[0].cause.contains("cannot remove middle replica"));
     assert_eq!(provider.replica_status(3).ready_replicas, 0);
     assert!(provider.acquire_ordinary().is_none());
@@ -1737,7 +1749,7 @@ async fn retry_delete_preserves_distinct_ids_for_the_same_replica_index() {
         ResponseSpec::empty(204),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"replacement","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"replacement","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::json(500, r#"{"message":"remove original failed"}"#),
         ResponseSpec::json(500, r#"{"message":"remove replacement failed"}"#),
@@ -1869,7 +1881,7 @@ async fn reconcile_adopts_with_idle_proof_and_creates_missing_replica() {
         version_response(),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
         pull_response(),
@@ -1902,11 +1914,11 @@ async fn reconcile_adopts_with_idle_proof_and_creates_missing_replica() {
             .count(),
         1
     );
-    assert!(
-        fake.requests()
-            .iter()
-            .any(|request| request.path.contains("name=nanofaas-echo-r2"))
-    );
+    assert!(fake.requests().iter().any(|request| {
+        request
+            .path
+            .contains("name=nanofaas-echo-092c79e8f80e559e-r2")
+    }));
     runtime.shutdown().await;
 }
 
@@ -1917,8 +1929,8 @@ async fn reconciliation_fills_a_gap_without_replacing_the_higher_replica() {
         ResponseSpec::json(
             200,
             json!([
-                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"id-3","Names":["/nanofaas-echo-r3"],"State":"running"}
+                {"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"id-3","Names":["/nanofaas-echo-092c79e8f80e559e-r3"],"State":"running"}
             ])
             .to_string(),
         ),
@@ -1944,7 +1956,11 @@ async fn reconciliation_fills_a_gap_without_replacing_the_higher_replica() {
         .filter(|request| request.path.contains("/containers/create"))
         .collect();
     assert_eq!(created.len(), 1);
-    assert!(created[0].path.ends_with("name=nanofaas-echo-r2"));
+    assert!(
+        created[0]
+            .path
+            .ends_with("name=nanofaas-echo-092c79e8f80e559e-r2")
+    );
     assert_eq!(
         requests.last().unwrap().path,
         "/v1.44/containers/id-2/start"
@@ -1959,8 +1975,8 @@ async fn reconciliation_replaces_stopped_and_missing_replicas_only() {
         ResponseSpec::json(
             200,
             r#"[
-                {"Id":"healthy-id","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"stopped-id","Names":["/nanofaas-echo-r2"],"State":"exited"}
+                {"Id":"healthy-id","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"stopped-id","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"exited"}
             ]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
@@ -1991,9 +2007,15 @@ async fn reconciliation_replaces_stopped_and_missing_replicas_only() {
         mutations,
         [
             ("DELETE", "/v1.44/containers/stopped-id?force=1"),
-            ("POST", "/v1.44/containers/create?name=nanofaas-echo-r2"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2"
+            ),
             ("POST", "/v1.44/containers/replacement-id/start"),
-            ("POST", "/v1.44/containers/create?name=nanofaas-echo-r3"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r3"
+            ),
             ("POST", "/v1.44/containers/added-id/start"),
         ]
     );
@@ -2005,9 +2027,9 @@ async fn reconciliation_replaces_stopped_and_missing_replicas_only() {
     assert_eq!(
         endpoints,
         [
-            "http://nanofaas-echo-r1:8080/invoke",
-            "http://nanofaas-echo-r2:8080/invoke",
-            "http://nanofaas-echo-r3:8080/invoke",
+            "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke",
+            "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke",
+            "http://nanofaas-echo-092c79e8f80e559e-r3:8080/invoke",
         ]
     );
     runtime.shutdown().await;
@@ -2019,7 +2041,7 @@ async fn reconciliation_rolls_back_only_new_replicas_after_readiness_failure() {
         version_response(),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"adopted-id","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"adopted-id","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
         pull_response(),
@@ -2042,7 +2064,7 @@ async fn reconciliation_rolls_back_only_new_replicas_after_readiness_failure() {
     let error = provider.reconcile(&provider_spec(), 3).await.unwrap_err();
     assert!(matches!(
         error,
-        DockerProviderError::ReadinessFailed(name) if name == "nanofaas-echo-r3"
+        DockerProviderError::ReadinessFailed(name) if name == "nanofaas-echo-092c79e8f80e559e-r3"
     ));
     let requests = fake.requests();
     let mutations: Vec<_> = requests
@@ -2053,9 +2075,15 @@ async fn reconciliation_rolls_back_only_new_replicas_after_readiness_failure() {
     assert_eq!(
         mutations,
         [
-            ("POST", "/v1.44/containers/create?name=nanofaas-echo-r2"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2"
+            ),
             ("POST", "/v1.44/containers/new-id-2/start"),
-            ("POST", "/v1.44/containers/create?name=nanofaas-echo-r3"),
+            (
+                "POST",
+                "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r3"
+            ),
             ("POST", "/v1.44/containers/new-id-3/start"),
             ("DELETE", "/v1.44/containers/new-id-3?force=1"),
             ("DELETE", "/v1.44/containers/new-id-2?force=1"),
@@ -2073,8 +2101,8 @@ async fn reconciliation_rejects_duplicate_replica_indexes_before_mutation() {
         ResponseSpec::json(
             200,
             r#"[
-                {"Id":"id-a","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"id-b","Names":["/nanofaas-echo-r1"],"State":"running"}
+                {"Id":"id-a","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"id-b","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}
             ]"#,
         ),
     ])
@@ -2137,8 +2165,8 @@ async fn successful_empty_discovery_replaces_stale_state() {
     assert_eq!(
         creates,
         vec![
-            "/v1.44/containers/create?name=nanofaas-echo-r1",
-            "/v1.44/containers/create?name=nanofaas-echo-r1"
+            "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r1",
+            "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r1"
         ]
     );
     runtime.shutdown().await;
@@ -2174,7 +2202,7 @@ async fn reconcile_one_shot_proof_missing_does_not_mutate() {
         version_response(),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}]"#,
         ),
     ])
     .await;
@@ -2202,8 +2230,8 @@ async fn incomplete_multi_replica_reconciliation_keeps_admission_paused() {
         ResponseSpec::json(
             200,
             r#"[
-            {"Id":"new-a","Names":["/nanofaas-echo-r1"],"State":"running"},
-            {"Id":"new-b","Names":["/nanofaas-echo-r2"],"State":"running"}
+            {"Id":"new-a","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+            {"Id":"new-b","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"running"}
         ]"#,
         )
     };
@@ -2247,7 +2275,7 @@ async fn incomplete_multi_replica_reconciliation_keeps_admission_paused() {
         let error = provider.reconcile(&spec, 2).await.unwrap_err();
         assert!(matches!(
             error,
-            DockerProviderError::AdoptionProofMissing(name) if name == format!("nanofaas-echo-r{failed_replica}")
+            DockerProviderError::AdoptionProofMissing(name) if name == format!("nanofaas-echo-092c79e8f80e559e-r{failed_replica}")
         ));
         assert_eq!(
             provider
@@ -2296,7 +2324,7 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
     let discovery = || {
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         )
     };
     let fake = FakeDocker::start(vec![
@@ -2324,7 +2352,7 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
     runtime.set_method_reply("GET", "/runtime/status", Reply::Status(503));
     assert!(matches!(
         provider.reconcile(&spec, 1).await,
-        Err(DockerProviderError::AdoptionProofMissing(name)) if name == "nanofaas-echo-r1"
+        Err(DockerProviderError::AdoptionProofMissing(name)) if name == "nanofaas-echo-092c79e8f80e559e-r1"
     ));
     assert_eq!(
         provider
@@ -2377,7 +2405,7 @@ async fn paused_runtime_recovers_after_a_fresh_proof_of_the_same_incarnation() {
     let mut reopened = provider.acquire_one_shot("after-replacement", 1).unwrap();
     assert_eq!(
         reopened.endpoint_url(),
-        "http://nanofaas-echo-r1:8080/invoke"
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
     );
     assert!(reopened.mark_dispatched());
 
@@ -2398,7 +2426,7 @@ async fn old_pause_cannot_reopen_the_same_replica_after_empty_membership() {
         ResponseSpec::json(200, "[]"),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
     ])
@@ -2441,8 +2469,8 @@ async fn stopped_one_shot_discovery_is_rejected_before_mutation() {
         ResponseSpec::json(
             200,
             r#"[
-                {"Id":"id-2","Names":["/nanofaas-echo-r2"],"State":"exited","Ports":[]},
-                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}
+                {"Id":"id-2","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"exited","Ports":[]},
+                {"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}
             ]"#,
         ),
     ])
@@ -2470,7 +2498,7 @@ async fn ordinary_reconcile_uses_health_not_idle_proof() {
         version_response(),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]}]"#,
+            r#"[{"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
     ])
@@ -2500,8 +2528,8 @@ async fn reconcile_removes_excess_running_replicas_highest_first() {
         ResponseSpec::json(
             200,
             r#"[
-                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running","Ports":[]},
-                {"Id":"id-2","Names":["/nanofaas-echo-r2"],"State":"running","Ports":[]}
+                {"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]},
+                {"Id":"id-2","Names":["/nanofaas-echo-092c79e8f80e559e-r2"],"State":"running","Ports":[]}
             ]"#,
         ),
         ResponseSpec::inspected_timeout(1000),
@@ -2541,7 +2569,7 @@ async fn namespace_mismatch_is_rejected_without_mutation() {
         engine,
         "echo",
         Some("other"),
-        "nanofaas-echo",
+        "nanofaas-echo-092c79e8f80e559e",
         DockerPlacement::Network("nanofaas".to_owned()),
         probe,
         true,
@@ -2583,7 +2611,10 @@ async fn ordinary_scale_down_removes_highest_first_and_keeps_the_target() {
         .expect("target");
 
     let mut busy = provider.acquire_ordinary().expect("retained admission");
-    assert_eq!(busy.endpoint_url(), "http://nanofaas-echo-r1:8080/invoke");
+    assert_eq!(
+        busy.endpoint_url(),
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
+    );
     assert!(busy.mark_dispatched());
 
     provider
@@ -2615,7 +2646,7 @@ async fn ordinary_scale_down_removes_highest_first_and_keeps_the_target() {
         .expect("retained replica serves");
     assert_eq!(
         retained.endpoint_url(),
-        "http://nanofaas-echo-r1:8080/invoke"
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
     );
     assert!(retained.mark_dispatched());
     drop(retained);
@@ -2718,7 +2749,7 @@ async fn ordinary_scale_down_keeps_capacity_while_a_departing_lease_drains() {
     let mut departing = provider.acquire_ordinary().unwrap();
     assert_eq!(
         departing.endpoint_url(),
-        "http://nanofaas-echo-r3:8080/invoke"
+        "http://nanofaas-echo-092c79e8f80e559e-r3:8080/invoke"
     );
     assert!(departing.mark_dispatched());
 
@@ -2736,7 +2767,7 @@ async fn ordinary_scale_down_keeps_capacity_while_a_departing_lease_drains() {
             .expect("retained replica still admits");
         assert_eq!(
             retained.endpoint_url(),
-            "http://nanofaas-echo-r1:8080/invoke"
+            "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
         );
         assert!(retained.mark_dispatched());
         drop(departing);
@@ -2790,8 +2821,8 @@ async fn ordinary_scale_down_retry_keeps_confirmed_removals_and_fences_only_the_
     assert_eq!(
         endpoints,
         [
-            "http://nanofaas-echo-r1:8080/invoke",
-            "http://nanofaas-echo-r2:8080/invoke"
+            "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke",
+            "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke"
         ]
     );
     drop(leases);
@@ -2849,7 +2880,7 @@ async fn one_shot_scale_down_keeps_the_busy_replica_until_physical_release() {
     let error = provider.scale_down(&spec, 0).await.unwrap_err();
     assert!(matches!(
         error,
-        DockerProviderError::DrainPending(name) if name == "nanofaas-echo-r1"
+        DockerProviderError::DrainPending(name) if name == "nanofaas-echo-092c79e8f80e559e-r1"
     ));
     assert_eq!(
         provider.observe_replica_status(0).await,
@@ -2966,12 +2997,12 @@ async fn sparse_scale_up_starts_only_the_missing_middle_index() {
             (
                 1,
                 "id-1".to_owned(),
-                "http://nanofaas-echo-r1:8080".to_owned(),
+                "http://nanofaas-echo-092c79e8f80e559e-r1:8080".to_owned(),
             ),
             (
                 3,
                 "id-3".to_owned(),
-                "http://nanofaas-echo-r3:8080".to_owned(),
+                "http://nanofaas-echo-092c79e8f80e559e-r3:8080".to_owned(),
             ),
         ],
     );
@@ -2988,7 +3019,7 @@ async fn sparse_scale_up_starts_only_the_missing_middle_index() {
         .collect();
     assert_eq!(
         creates,
-        vec!["/v1.44/containers/create?name=nanofaas-echo-r2"]
+        vec!["/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2"]
     );
     assert_eq!(provider.replica_status(3).ready_replicas, 3);
     let after = provider.provision(&spec, 3).await.expect("idempotent");
@@ -3069,9 +3100,9 @@ async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     assert_eq!(
         creates,
         [
-            "/v1.44/containers/create?name=nanofaas-echo-r1",
-            "/v1.44/containers/create?name=nanofaas-echo-r2",
-            "/v1.44/containers/create?name=nanofaas-echo-r3",
+            "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r1",
+            "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r2",
+            "/v1.44/containers/create?name=nanofaas-echo-092c79e8f80e559e-r3",
         ]
     );
     let deletes: Vec<_> = requests
@@ -3245,7 +3276,7 @@ async fn new_incarnation_probe_does_not_block_dispatch_to_existing_replica() {
     let mut existing = provider.acquire_one_shot("accepted", 1).unwrap();
     assert_eq!(
         existing.endpoint_url(),
-        "http://nanofaas-echo-r1:8080/invoke"
+        "http://nanofaas-echo-092c79e8f80e559e-r1:8080/invoke"
     );
 
     let new_proof = Arc::new(Gate::new(2));
@@ -3288,7 +3319,10 @@ async fn new_incarnation_probe_does_not_block_dispatch_to_existing_replica() {
     timeout(bound, growth).await.unwrap().unwrap().unwrap();
     assert_eq!(provider.replica_status(2).ready_replicas, 2);
     let mut second = provider.acquire_one_shot("after-proof", 1).unwrap();
-    assert_eq!(second.endpoint_url(), "http://nanofaas-echo-r2:8080/invoke");
+    assert_eq!(
+        second.endpoint_url(),
+        "http://nanofaas-echo-092c79e8f80e559e-r2:8080/invoke"
+    );
     assert!(second.mark_dispatched());
     assert!(provider.acquire_one_shot("both-occupied", 1).is_none());
     runtime.shutdown().await;
