@@ -7,5 +7,4 @@ controlPlane:
     - forecasting
     - offload
     - p2p-discovery
-    - sync-queue
   build: {mode: rust, profile: release}

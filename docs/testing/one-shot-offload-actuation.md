@@ -1105,8 +1105,13 @@ dalla sua risoluzione.
 
 ### Scheduler V1 nella composizione pubblica
 
-La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) fissa i
-sei moduli pubblici impiegati nella release `56a8196`. Docker rootless
+La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) usa i cinque
+moduli di `cli-offload`. La [prova Linux](https://github.com/Nanofaas/nanofaas-control-plane-rust/actions/runs/50598778877/job/156128784133)
+ha restituito `3141142004419441389` con e senza `sync-queue` per gli epoch
+manuali e schedulati e per l’inoltro tra due nodi. La CI aggiunge la coda
+solo nella seconda variante.
+
+La release `56a8196` usava sei moduli, compresa `sync-queue`. Docker rootless
 locale ha verificato che dopo 19 preparazioni complete il passaggio a
 schedulato restituisca HTTP 400. Dopo il ventesimo campione viene
 accettata la configurazione, il percorso manuale restituisce HTTP 409 e

@@ -4,9 +4,9 @@ Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per
 
 **Stato attuale.** Su Linux tutti e 13 i moduli sono selezionabili con
 Cargo e `xtask`. Docker, Kubernetes e containerd sono provider alternativi.
-La [ricetta Docker one-shot](recipes/docker-one-shot.yaml) mantiene
-`sync-queue` oltre ai cinque moduli di `cli-offload`. La CI deriva due
-varianti temporanee con e senza coda. I test di libreria usano Docker
+La [ricetta Docker one-shot](recipes/docker-one-shot.yaml) usa gli stessi
+cinque moduli di `cli-offload`. La CI verifica la selezione predefinita e
+una variante temporanea con `sync-queue`. I test di libreria usano Docker
 simulato per gli epoch manuali e schedulati. Lo smoke test verifica
 l’invocazione sul singolo server assemblato. Su Linux la CI usa anche
 il workload diagnostico della suite Java per verificare l’epoch manuale,

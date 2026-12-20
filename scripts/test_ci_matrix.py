@@ -173,7 +173,7 @@ class DockerOneShotTest(unittest.TestCase):
         self.assertNotIn("sync-queue", minimal)
         expected = [minimal, [*minimal, "sync-queue"]]
         default = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
-        self.assertEqual(default["controlPlane"]["modules"], expected[1])
+        self.assertEqual(default["controlPlane"]["modules"], minimal)
         tested, built, invoked = [], {}, []
         packaged, probes = {}, []
         workload = Path("diagnostic.tar")

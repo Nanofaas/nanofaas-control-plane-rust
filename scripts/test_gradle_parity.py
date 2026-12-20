@@ -46,7 +46,7 @@ class GradleParity(unittest.TestCase):
             'cli-offload': offload,
             'core': [],
             'containerd': ['containerd-deployment-provider'],
-            'docker-one-shot': [*offload, 'sync-queue'],
+            'docker-one-shot': offload,
             'external-queue': ['redis-queue', 'autoscaler'],
             'forecasting-wasm': ['forecasting', 'forecasting-wasm', 'runtime-config'],
             'kubernetes-autoscaler': ['autoscaler', 'k8s-deployment-provider', 'sync-queue'],

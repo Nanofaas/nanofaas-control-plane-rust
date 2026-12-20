@@ -58,8 +58,8 @@ def main(workload):
         for variant in ("minimal", "sync-queue"):
             profile = yaml.safe_load(Path("recipes/docker-one-shot.yaml").read_text())
             profile["name"] += "-" + variant
-            if variant == "minimal":
-                profile["controlPlane"]["modules"].remove("sync-queue")
+            if variant == "sync-queue":
+                profile["controlPlane"]["modules"].append("sync-queue")
             try:
                 check_profile(profile, Path(work), workload)
             except subprocess.CalledProcessError as error:
