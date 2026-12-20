@@ -48,6 +48,13 @@ Senza JDK si può usare `cargo run --locked -p xtask -- build --cli --preset cor
 I selettori espliciti accettano anche `--modules` oppure `--module-sources-file`
 per le origini esterne. La verifica della CLI è sempre attiva.
 
+Per confrontare Gradle e xtask da un checkout pulito eseguire
+`python3 scripts/test_gradle_parity.py` con PyYAML installato. Solo per i processi
+di confronto il test imposta `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`
+e `CARGO_PROFILE_TEST_DEBUG=0`. In questo modo i simboli di debug non includono
+percorsi temporanei diversi su macOS. Il test confronta i manifest completi e
+ricalcola separatamente il digest di ogni binario.
+
 La [guida della CLI](docs/testing/cli-recipes.md) descrive i comandi e il
 confronto delle 36 operazioni pubbliche con Java.
 
