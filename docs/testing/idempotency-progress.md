@@ -102,7 +102,7 @@ The checked default-branch store blob matched the pinned source.
   supplies pending/published/abandoned retention.
 - Java `ExecutionStoreProperties` normalization is applied: a sync TTL longer
   than `ttl` is reduced to `ttl`.
-- CLI flags `--ttl-ms` and `--max-keys` are validated and included in
+- CLI flags `--nanofaas.execution-store.ttl` and `--nanofaas.execution-store.max-keys` are validated and included in
   `--dump-config`. Full Spring environment binding remains Task 5.
 - Management metrics: `idempotency_keys_held` (gauge) and
   `idempotency_key_budget_rejections_total` (unlabeled counter, Micrometer's

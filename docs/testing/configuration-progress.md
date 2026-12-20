@@ -64,17 +64,11 @@ their previous strict semantics.
   `NANOFAAS_EXECUTIONSTORE_MAXKEYS=invalid` or
   `NANOFAAS_EXECUTIONSTORE_TTL=invalid` are ignored when the matching CLI
   inputs are present.
-- Within the command line, the last occurrence wins across aliases:
-  `--nanofaas.execution-store.max-keys=9 --max-keys 7` yields `7`, while
-  `--max-keys 7 --nanofaas.execution-store.max-keys=0` yields `100000`.
-  Likewise `--nanofaas.execution-store.ttl=2s --ttl-ms=1234` yields
-  `1234 ms`, and the reverse order yields `2 s`.
-- Existing Rust flags stay strict and are never Java-normalized:
-  `--max-keys 0` is rejected, whereas the canonical `max-keys=0` becomes
-  `100000`. `--ttl-ms`, `--retry-initial-backoff-ms` and
-  `--retry-max-backoff-ms` remain strict positive millisecond aliases; they
-  mark the matching canonical property explicit so a malformed environment
-  value is not parsed.
+- For repeated command-line properties the last occurrence wins.
+  `--nanofaas.execution-store.max-keys=9 --nanofaas.execution-store.max-keys=7`
+  yields `7`. A nonpositive key budget uses the Java default of `100000`.
+  Duration arguments accept explicit units, for example
+  `--nanofaas.execution-store.ttl=1234ms`.
 - `SERVER_PORT` changes only the port of the existing loopback default address.
   It never widens the bind address. A full `--listen ADDR` overrides it.
   `--server.port` preserves the current address when only the port is set, and
@@ -405,7 +399,7 @@ server:
 
 - canonical environment durations preserve nanoseconds and clamp `sync-ttl`
   exactly;
-- legacy millisecond aliases override an invalid canonical environment and
+- canonical duration arguments override an invalid canonical environment and
   follow last-CLI-wins ordering;
 - store defaults and strict retry rejection are distinguished;
 - `max-lifetime = PT0.001000001S` still rejects a `1 ms` function attempt

@@ -227,9 +227,10 @@ aggiunge i cinque input di durata canonici: `ttl`, `sync-ttl` e `max-lifetime`
 dell'execution store, più `initial-backoff` e `max-backoff` del retry. Il
 convertitore Spring Boot/JDK preserva i nanosecondi; `sync-ttl` viene limitato
 a `ttl` alla precisione piena, i valori dello store devono rientrare nel range
-`long` di nanosecondi usato da Java, e i flag Rust `--ttl-ms`,
-`--retry-initial-backoff-ms` e `--retry-max-backoff-ms` restano alias stretti
-in millisecondi. Sono accettate sia le forme `--nanofaas.<property>=value` sia
+`long` di nanosecondi usato da Java. Per questi parametri usare
+`--nanofaas.execution-store.ttl`, `--nanofaas.execution-store.max-keys`,
+`--nanofaas.retry.initial-backoff` e `--nanofaas.retry.max-backoff`.
+Sono accettate sia le forme `--nanofaas.<property>=value` sia
 `--nanofaas.<property> value`, oltre a `--server.port` e
 `--management.server.port`; precedenza CLI (ultima occorrenza, alias inclusi) >
 ambiente > default. I valori canonici applicano la normalizzazione Java,

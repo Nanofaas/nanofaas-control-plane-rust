@@ -72,13 +72,13 @@ fn canonical_duration_inputs_preserve_precision_and_clamp_sync_ttl_exactly() {
 }
 
 #[test]
-fn legacy_millisecond_flags_override_invalid_canonical_environment() {
+fn repeated_canonical_duration_flags_override_invalid_environment() {
     let config = value(dump(
         &[
             "--nanofaas.execution-store.ttl=2s",
-            "--ttl-ms=1234",
-            "--retry-initial-backoff-ms",
-            "5",
+            "--nanofaas.execution-store.ttl=1234ms",
+            "--nanofaas.retry.initial-backoff",
+            "5ms",
         ],
         &[
             ("NANOFAAS_EXECUTIONSTORE_TTL", "invalid"),
@@ -92,7 +92,10 @@ fn legacy_millisecond_flags_override_invalid_canonical_environment() {
         json!({"secs":0,"nanos":5_000_000})
     );
     let config = value(dump(
-        &["--ttl-ms=1234", "--nanofaas.execution-store.ttl=2s"],
+        &[
+            "--nanofaas.execution-store.ttl=1234ms",
+            "--nanofaas.execution-store.ttl=2s",
+        ],
         &[],
     ));
     assert_eq!(config["ttl"], json!({"secs":2,"nanos":0}));
@@ -184,4 +187,22 @@ fn store_duration_range_follows_java_initialization_after_normalization() {
         config["retry_max_backoff"],
         json!({"secs":9_223_372_036_854_775_807_u64,"nanos":0})
     );
+}
+
+#[test]
+fn rejects_retired_duration_and_key_limit_flags() {
+    for name in [
+        "ttl-ms",
+        "retry-initial-backoff-ms",
+        "retry-max-backoff-ms",
+        "max-keys",
+    ] {
+        let output = dump(&[&format!("--{name}=5")], &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name} was accepted");
+        assert!(
+            stderr.contains(&format!("unsupported option --{name}")),
+            "{stderr}"
+        );
+    }
 }

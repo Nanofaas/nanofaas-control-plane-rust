@@ -91,16 +91,8 @@ fn print_usage() {
     println!(
         "  --nanofaas.log.service NAME   log service name (NANOFAAS_LOG_SERVICE, default control-plane)."
     );
-    println!("  --retry-initial-backoff-ms MS  Initial retry delay (default 100).");
-    println!("  --retry-max-backoff-ms MS      Maximum retry delay (default 2000).");
     println!(
         "  --retry-max-outstanding N      Bound on retries waiting/dispatching (default 264)."
-    );
-    println!(
-        "  --ttl-ms MS                    Keyed outcome/key terminal retention (default 300000)."
-    );
-    println!(
-        "  --max-keys N                   Bound on idempotency-key bindings (default 100000)."
     );
     println!();
     println!("Canonical Java property flags (the environment spelling is shown):");

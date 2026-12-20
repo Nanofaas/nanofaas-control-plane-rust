@@ -103,7 +103,7 @@ fn cli_overrides_invalid_lower_priority_environment_without_catalog_io() {
             "--listen",
             "127.0.0.1:0",
             "--nanofaas.execution-store.max-keys=9",
-            "--max-keys",
+            "--nanofaas.execution-store.max-keys",
             "7",
             "--catalog-path",
             catalog.to_str().unwrap(),

@@ -69,9 +69,9 @@ fn dump_config_reports_effective_values_without_binding_ports() {
 fn dump_config_reports_idempotency_limits() {
     let result = configuration_command(&[
         "--experimental-in-memory",
-        "--ttl-ms",
+        "--nanofaas.execution-store.ttl",
         "1234",
-        "--max-keys",
+        "--nanofaas.execution-store.max-keys",
         "7",
         "--dump-config",
     ]);
