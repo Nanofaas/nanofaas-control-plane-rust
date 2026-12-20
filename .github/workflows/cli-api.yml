@@ -65,6 +65,7 @@ jobs:
           ref: ${{ steps.java.outputs.sha }}
           path: target/java-reference
           persist-credentials: false
+      - uses: ./.github/actions/setup-recipes
       - name: Install probe dependency
         run: |
           sudo apt-get update
@@ -79,9 +80,12 @@ jobs:
           cargo test --locked --offline -p xtask --lib cli_admin_excludes_execution_runtime
       - name: Build Rust CLI recipes
         run: |
+          mkdir -p target/cli-bin
           for recipe in cli-core cli-admin cli-offload; do
-            cargo run --locked --offline -p xtask -- recipe cli \
-              --recipe "recipes/$recipe.yaml" --output "target/cli-bin/$recipe"
+            root="$PWD/target/cli-reports/$recipe"
+            ./gradlew assembleRecipeCli "-Precipe=recipes/$recipe.yaml" "-PrecipeCliOutput=$root"
+            artifact=$(jq -er '.components[] | select(.kind=="cli") | .artifact' "$root/distribution.json")
+            ln -s "$root/$artifact" "target/cli-bin/$recipe"
             test -x "target/cli-bin/$recipe/nanofaas"
           done
       - name: Probe the shared OpenAPI CLI contract

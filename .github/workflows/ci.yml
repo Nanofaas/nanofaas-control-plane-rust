@@ -91,11 +91,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: gradle
+      - uses: ./.github/actions/setup-recipes
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
       - run: ./gradlew --console=plain help --task validateRecipe
       - run: cargo fetch --locked
       - run: python3 scripts/test_gradle_parity.py
@@ -136,6 +133,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-recipes
       - name: Install Protobuf compiler
         if: matrix.name == 'containerd'
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -165,7 +163,7 @@ jobs:
     name: Rust CLI API parity
     uses: ./.github/workflows/cli-api.yml
     with:
-      java-sha: b5e917ef5e1534f6261935f184c4c619e4053104
+      java-sha: 6fb3d15935efa40c34a29b4792ccb052280d67a7
 
   providers:
     needs: plan
@@ -182,6 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-recipes
       - name: Install Protobuf compiler
         if: matrix.provider == 'containerd'
         run: |
@@ -217,19 +216,43 @@ jobs:
           cargo test --locked -p nanofaas-control-plane --no-default-features
           --features k8s-deployment-provider,autoscaler,sync-queue
           --test catalog_restart binary_kube
+      - name: Check out the same one-shot workload and SDK as Java
+        if: matrix.provider == 'Docker'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Nanofaas/nanofaas-functions
+          ref: '8ac73b9dc2c68ab13058b047af2579ff79944d48'
+          path: target/one-shot-catalog
+          submodules: true
+          persist-credentials: false
+      - name: Build the diagnostic image once for both profiles
+        if: matrix.provider == 'Docker'
+        working-directory: target/one-shot-catalog
+        run: |
+          python3 scripts/prepare.py one-shot-workload/rust
+          cd functions/one-shot-workload/rust
+          docker build -t nanofaas-one-shot-workload .
+          docker save -o "$RUNNER_TEMP/one-shot-workload.tar" nanofaas-one-shot-workload
+      - name: Verify Docker one-shot with and without sync-queue
+        if: matrix.provider == 'Docker'
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          cargo fetch --locked
+          python3 scripts/check_one_shot.py "$RUNNER_TEMP/one-shot-workload.tar"
       - name: Assemble and verify the published provider recipe
+        if: matrix.provider != 'Docker'
         env:
           RECIPE: ${{ matrix.recipe }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo fetch --locked
-          output="target/verified-$RECIPE"
-          cargo run --locked -p xtask -- recipe assemble --recipe "recipes/$RECIPE.yaml" --output "$output"
+          root="target/verified-$RECIPE"
+          ./gradlew assembleRecipe "-Precipe=recipes/$RECIPE.yaml" "-PrecipeOutput=$root"
+          output="$root/$(jq -er '.components[] | select(.kind=="control-plane") | .artifact' "$root/distribution.json")"
           digest=$(jq -er '.binarySha256 | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$output/artifact-manifest.json")
           printf '%s  %s\n' "$digest" "$output/nanofaas-control-plane" | sha256sum -c -
-      - name: Invoke the assembled Docker provider
-        if: matrix.provider == 'Docker'
-        run: sh scripts/test-docker-native.sh /var/run/docker.sock target/verified-docker-one-shot/nanofaas-control-plane
 
   required:
     name: Required Rust checks

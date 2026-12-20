@@ -1,7 +1,7 @@
 # CLI Rust per ricetta
 
-Il riferimento per la CLI è [Java b5e917ef](https://github.com/Nanofaas/nanofaas-control-plane-java/commit/b5e917ef5e1534f6261935f184c4c619e4053104).
-Le ricette Rust mantengono lo schema `kind: nanofaas-rust` versione 1.
+La sonda [verify-cli-api.py](../../scripts/verify-cli-api.py) fissa la revisione Java di riferimento in `JAVA_COMMIT`.
+Le ricette Rust usano lo schema v3 con il [plugin Gradle](../../README.md#cli-selezionata-dalla-ricetta).
 Il driver convalida la selezione del server e passa a Cargo soltanto le
 funzionalità client pertinenti. Il client non dipende dal control plane.
 
@@ -43,25 +43,28 @@ metodo e percorso, senza dimostrare la parità di ogni comportamento a runtime.
 ## Riproduzione
 
 Usare un checkout pulito e directory di destinazione nuove o vuote.
-Per il confronto occorrono Python 3 con PyYAML e un checkout Java del commit
+Per il confronto occorrono jq, Python 3 con PyYAML e un checkout Java del commit
 indicato. Impostare `JAVA_ROOT` sulla radice di quel checkout.
 
 ```sh
 cargo fetch --locked
 cargo test --locked -p nanofaas-cli -p xtask
 cargo test --locked -p nanofaas-cli --all-features
+mkdir -p target/check
 for name in cli-core cli-admin cli-offload; do
-  cargo run --locked -p xtask -- recipe cli --recipe "recipes/$name.yaml" --output "target/check/$name"
+  root="$PWD/target/reports/$name"
+  ./gradlew assembleRecipeCli "-Precipe=recipes/$name.yaml" "-PrecipeCliOutput=$root"
+  artifact=$(jq -er '.components[] | select(.kind=="cli") | .artifact' "$root/distribution.json")
+  ln -s "$root/$artifact" "target/check/$name"
 done
 python3 scripts/verify-cli-api.py --java-root "$JAVA_ROOT" --bin-root target/check
-cargo run --locked -p xtask -- recipe assemble --recipe recipes/cli-offload.yaml --output target/full
-cmp target/full/cli/nanofaas target/check/cli-offload/nanofaas
+./gradlew assembleRecipe -Precipe=recipes/cli-offload.yaml -PrecipeOutput=target/full
+artifact=$(jq -er '.components[] | select(.kind=="cli") | .artifact' target/full/distribution.json)
+cmp "target/full/$artifact/nanofaas" target/check/cli-offload/nanofaas
 ```
 
-La build autonoma funziona anche sulle ricette esistenti senza il campo
-`controlPlane.cli`. Con il campo assente o falso, l’assembly produce solo il
-server nella destinazione storica. Con il campo vero, ogni sottodirectory
-contiene il proprio eseguibile e `artifact-manifest.json`. Il manifest della
+La sezione `cli.build.mode: rust` include la CLI nella distribuzione completa.
+Ogni componente ha un eseguibile e `artifact-manifest.json`. Il manifest della
 CLI riporta la selezione completa, le feature Cargo, la revisione, il target,
 il profilo, le dimensioni e SHA-256. La pubblicazione è separata per artefatto.
 Se la seconda build fallisce, il server può essere già presente.
@@ -69,7 +72,7 @@ Se la seconda build fallisce, il server può essere già presente.
 ## Verifica continua del contratto Java
 
 La CI di push e pull request verifica le tre ricette contro il commit
-`b5e917ef5e1534f6261935f184c4c619e4053104`. I test controllano che il comando locale
+`java-sha` del [workflow](../../.github/workflows/ci.yml). I test controllano che il comando locale
 e la CI usino lo stesso riferimento. Il workflow
 [Java CLI contract](../../.github/workflows/cli-api.yml) esegue lo stesso
 controllo ogni lunedì alle 05:21 UTC e su richiesta. Risolve `main` Java una

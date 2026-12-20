@@ -1,0 +1,10 @@
+name: Set up Gradle recipes
+description: Use JDK 25 with the Gradle plugin pinned in gradle.properties.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+      with:
+        distribution: temurin
+        java-version: '25'
+        cache: gradle

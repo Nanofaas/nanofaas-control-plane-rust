@@ -1,5 +1,4 @@
-kind: nanofaas-rust
-schemaVersion: 1
+schemaVersion: 3
 name: external-queue-demo
 controlPlane:
   modules:
@@ -11,4 +10,4 @@ controlPlane:
       path: ../tests/external/autoscaler
       package: nanofaas-external-autoscaler
       version: "0.1.0"
-  profile: dev
+  build: {mode: rust, profile: dev}

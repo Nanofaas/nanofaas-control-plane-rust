@@ -5,24 +5,3 @@
         commandLine 'cargo', action, '--locked', '--workspace'
     }
 }
-
-// The settings plugin supplies these tasks for Gradle-format recipes.
-// xtask owns native recipe validation, selection, verification and output.
-if (!tasks.names.contains('assembleRecipe')) {
-    [assembleRecipe: 'assemble', assembleRecipeCli: 'cli'].each { name, action ->
-        tasks.register(name, Exec) {
-            group = 'build'
-            description = "Run xtask recipe ${action} for -Precipe=<file>."
-            doFirst {
-                def recipe = providers.gradleProperty('recipe').orNull
-                if (!recipe) {
-                    throw new GradleException('Specify -Precipe=<file>.')
-                }
-                def baseName = file(recipe).name.replaceFirst(/\.[^.]+$/, '')
-                def output = providers.gradleProperty('nanofaasRecipeOutput').getOrElse("target/${baseName}")
-                commandLine 'cargo', 'run', '--locked', '-p', 'xtask', '--',
-                        'recipe', action, '--recipe', recipe, '--output', output
-            }
-        }
-    }
-}

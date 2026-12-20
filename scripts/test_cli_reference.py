@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from textwrap import dedent
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,45 @@ class CliReferenceTest(unittest.TestCase):
                 probe.main()
                 self.assertEqual(run.call_args.args[0].expected_java_sha, expected)
 
+    def test_provider_replicas_route_placement(self):
+        replicas = "/v1/functions/{name}/replicas"
+        provider = "container-deployment-provider"
+        routes = {"get": {}, "put": {}}
+        expected = {"core": {"paths": {}}, "deployment-provider": {"paths": {replicas: routes}}}
+        oracle = SimpleNamespace(
+            MODULES={"cli-core": set(), "cli-admin": {"async-queue", "sync-queue", "runtime-config"},
+                     "cli-offload": {provider}},
+            load_documents=lambda: expected,
+            route_keys=lambda documents: {
+                (method.upper(), path) for doc in documents.values()
+                for path, methods in doc["paths"].items() for method in methods
+            },
+            selected_documents=lambda recipe, documents: {
+                key: value for key, value in documents.items()
+                if key == "core" or recipe == "cli-offload"
+            },
+            verify_route_matrix=lambda documents: None,
+        )
+        for misplaced in (True, False):
+            with self.subTest(misplaced=misplaced), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                source = root / "platform/control-plane/app/src"
+                core = source / "openapi/core.json"
+                core.parent.mkdir(parents=True)
+                core.write_text(json.dumps({"paths": {replicas: routes} if misplaced else {}}))
+                if misplaced:
+                    fragment = source / "adapters/deployment_provider/openapi/managed-deployment-provider.json"
+                    fragment.parent.mkdir(parents=True)
+                    fragment.write_text(json.dumps({"paths": {}}))
+                script = root / "scripts" / SCRIPT.name
+                args = argparse.Namespace(java_root=root, bin_root=root / "bin",
+                                          expected_java_sha=probe.JAVA_COMMIT)
+                recipe = "cli-core" if misplaced else "cli-offload"
+                with (patch.object(probe, "load_oracle", return_value=oracle),
+                      patch.object(probe, "__file__", str(script))):
+                    with self.assertRaisesRegex(AssertionError, f"{recipe}.*GET {replicas}.*PUT {replicas}"):
+                        probe.run(args)
+
     def test_removed_java_route_fails_real_probe(self):
         rust_core = SCRIPT.resolve().parents[1] / "platform/control-plane/app/src/openapi/core.json"
         java_document = json.loads(rust_core.read_text())
@@ -107,6 +147,9 @@ class CliReferenceTest(unittest.TestCase):
                 def load_documents():
                     return {"core": json.loads(Path(__file__).with_name("core.json").read_text())}
 
+                def selected_documents(recipe, documents):
+                    return documents
+
                 def route_keys(documents):
                     return {(method.upper(), path) for doc in documents.values()
                             for path, methods in doc["paths"].items() for method in methods}
@@ -119,7 +162,8 @@ class CliReferenceTest(unittest.TestCase):
                                       expected_java_sha="b" * 40)
             revision = subprocess.CompletedProcess(args=[], returncode=0, stdout="b" * 40 + "\n")
 
-            with patch.object(probe.subprocess, "run", return_value=revision):
+            clean = subprocess.CompletedProcess(args=[], returncode=0, stdout="")
+            with patch.object(probe.subprocess, "run", side_effect=[revision, clean]):
                 with self.assertRaisesRegex(AssertionError, r"OpenAPI drift.*Java is missing.*GET /v1/functions"):
                     probe.run(args)
 

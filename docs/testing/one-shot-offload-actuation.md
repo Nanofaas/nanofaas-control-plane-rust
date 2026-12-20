@@ -1105,8 +1105,13 @@ dalla sua risoluzione.
 
 ### Scheduler V1 nella composizione pubblica
 
-La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) fissa i
-sei moduli pubblici impiegati nella release `56a8196`. Docker rootless
+La [ricetta Docker one-shot](../../recipes/docker-one-shot.yaml) usa i cinque
+moduli di `cli-offload`. La [prova Linux](https://github.com/Nanofaas/nanofaas-control-plane-rust/actions/runs/50598778877/job/156128784133)
+ha restituito `3141142004419441389` con e senza `sync-queue` per gli epoch
+manuali e schedulati e per l’inoltro tra due nodi. La CI aggiunge la coda
+solo nella seconda variante.
+
+La release `56a8196` usava sei moduli, compresa `sync-queue`. Docker rootless
 locale ha verificato che dopo 19 preparazioni complete il passaggio a
 schedulato restituisca HTTP 400. Dopo il ventesimo campione viene
 accettata la configurazione, il percorso manuale restituisce HTTP 409 e
@@ -1129,8 +1134,8 @@ conversione delle etichette già disponibile. La prova della frazione
 operativa isola l’uguaglianza a quel limite anche con anticipo sufficiente.
 
 ```sh
-cargo run --locked --offline -p xtask -- recipe assemble \
-  --recipe recipes/docker-one-shot.yaml --output "$artifact_directory"
+cargo run --locked --offline -p xtask -- build --verify --profile release \
+  --modules build-metadata,container-deployment-provider,forecasting,offload,p2p-discovery,sync-queue --output "$artifact_directory"
 TMPDIR="$test_scratch" sh scripts/test-offload-preview-native.sh \
   "$test_docker_socket" "$control_plane_package" "$one_shot_workload_archive" legacy-scheduled
 ```

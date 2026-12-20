@@ -13,7 +13,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-JAVA_COMMIT = "b5e917ef5e1534f6261935f184c4c619e4053104"
+JAVA_COMMIT = "6fb3d15935efa40c34a29b4792ccb052280d67a7"
 
 
 def verify_reference(actual: str, expected: str) -> None:
@@ -25,6 +25,10 @@ def load_oracle(java_root: Path, expected_java_sha: str):
     revision = subprocess.run(["git", "-C", str(java_root), "rev-parse", "HEAD"],
                               check=True, capture_output=True, text=True).stdout.strip()
     verify_reference(revision, expected_java_sha)
+    status = subprocess.run(["git", "-C", str(java_root), "status", "--porcelain"],
+                            check=True, capture_output=True, text=True).stdout
+    if status:
+        raise RuntimeError(f"Java CLI reference checkout is dirty: {java_root}")
     print(f"Java CLI reference: {revision}", flush=True)
 
     script = java_root / "scripts" / "verify-cli-api.py"
@@ -98,33 +102,56 @@ def rust_response(response):
     return complete(response)
 
 
+def route_documents(root: Path, modules: set[str]) -> dict[str, dict]:
+    source = root / "platform/control-plane/app/src"
+    paths = [source / "openapi/core.json"]
+    provider = source / "adapters/deployment_provider/openapi/managed-deployment-provider.json"
+    if any(module.split("--", 1)[0].endswith("-deployment-provider") for module in modules):
+        if provider.is_file():
+            paths.append(provider)
+    for module in sorted(modules):
+        paths.extend(sorted((root / "platform/modules" / module / "openapi").glob("*.json")))
+    fragments = {}
+    for path in paths:
+        if path.stem in fragments:
+            raise AssertionError(f"Duplicate OpenAPI fragment: {path}")
+        fragments[path.stem] = json.loads(path.read_text())
+    return fragments
+
+
+def routes_for_recipe(root: Path, modules: set[str]) -> set[tuple[str, str]]:
+    methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+    return {(method.upper(), path) for document in route_documents(root, modules).values()
+            for path, path_item in document.get("paths", {}).items()
+            for method in path_item if method.lower() in methods}
+
+
+def verify_routes(recipe: str, java_routes: set[tuple[str, str]], rust_routes: set[tuple[str, str]]) -> None:
+    if java_routes != rust_routes:
+        missing_in_java = ", ".join(f"{method} {path}" for method, path in sorted(rust_routes - java_routes))
+        missing_in_rust = ", ".join(f"{method} {path}" for method, path in sorted(java_routes - rust_routes))
+        raise AssertionError(
+            f"{recipe}: OpenAPI drift: Java is missing [{missing_in_java}]; Rust is missing [{missing_in_rust}]"
+        )
+
+
 def run(args: argparse.Namespace) -> None:
     oracle = load_oracle(args.java_root.resolve(), args.expected_java_sha)
     try:
         documents = oracle.load_documents()
         java_routes = oracle.route_keys(documents)
+        java_profile_routes = {
+            recipe: oracle.route_keys(oracle.selected_documents(recipe, documents))
+            for recipe in oracle.MODULES
+        }
         selected = set().union(*oracle.MODULES.values())
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
         raise RuntimeError(f"Incompatible Java CLI reference: cannot read the OpenAPI contract: {error}") from error
     root = Path(__file__).resolve().parents[1]
-    source = root / "platform/control-plane/app/src"
-    fragments = {}
-    paths = [source / "openapi/core.json"]
-    if any(name.endswith("-deployment-provider") for name in selected):
-        paths.append(source / "adapters/deployment_provider/openapi/managed-deployment-provider.json")
-    for module in sorted(selected):
-        paths.extend(sorted((root / "platform/modules" / module / "openapi").glob("*.json")))
-    for path in paths:
-        if path.stem in fragments:
-            raise AssertionError(f"Duplicate OpenAPI fragment: {path}")
-        fragments[path.stem] = json.loads(path.read_text())
-    rust_routes = oracle.route_keys(fragments)
-    if java_routes != rust_routes:
-        missing_in_java = ", ".join(f"{method} {path}" for method, path in sorted(rust_routes - java_routes))
-        missing_in_rust = ", ".join(f"{method} {path}" for method, path in sorted(java_routes - rust_routes))
-        raise AssertionError(
-            f"OpenAPI drift: Java is missing [{missing_in_java}]; Rust is missing [{missing_in_rust}]"
-        )
+    for recipe, modules in oracle.MODULES.items():
+        verify_routes(recipe, java_profile_routes[recipe], routes_for_recipe(root, modules))
+    fragments = route_documents(root, selected)
+    verify_routes("all profiles", java_routes, oracle.route_keys(fragments))
     try:
         oracle.verify_route_matrix(documents)
     except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:

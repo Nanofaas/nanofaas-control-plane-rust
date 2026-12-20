@@ -87,143 +87,37 @@ fn docker_preview_is_selectable_for_a_unix_build() {
 }
 
 #[test]
-fn rust_recipe_previews_the_same_feature_selection_as_a_build() {
-    let output = xtask(&[
-        "recipe",
-        "validate",
-        "--recipe",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/core.yaml"),
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        "recipe: core-edge\nprofile: release\narchitecturally valid: (none)\nbuildable now: yes\n"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn containerd_recipe_selects_only_the_containerd_provider() {
-    let output = xtask(&[
-        "recipe",
-        "validate",
-        "--recipe",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/containerd.yaml"),
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        "recipe: containerd\nprofile: release\narchitecturally valid: containerd-deployment-provider\nbuildable now: yes\n"
-    );
+fn retired_recipe_commands_are_rejected() {
+    for command in ["validate", "assemble", "cli", "convert"] {
+        let output = xtask(&["recipe", command]);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains("unknown command recipe"));
+    }
 }
 
 #[test]
-fn kubernetes_autoscaler_recipe_is_buildable() {
-    let output = xtask(&[
-        "recipe",
-        "validate",
-        "--recipe",
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../recipes/kubernetes-autoscaler.yaml"
-        ),
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    let text = stdout(&output);
-    assert!(
-        text.contains("autoscaler,k8s-deployment-provider,sync-queue"),
-        "{text}"
-    );
-    assert!(text.contains("buildable now: yes"), "{text}");
-}
-
-#[test]
-fn forecasting_wasm_recipe_selects_the_guest_and_runtime_config() {
-    let output = xtask(&[
-        "recipe",
-        "validate",
-        "--recipe",
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../recipes/forecasting-wasm.yaml"
-        ),
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        "recipe: forecasting-wasm\nprofile: release\narchitecturally valid: forecasting,forecasting-wasm,runtime-config\nbuildable now: yes\n"
-    );
-}
-
-#[test]
-fn p2p_discovery_recipe_selects_only_the_public_module() {
-    let output = xtask(&[
-        "recipe",
-        "validate",
-        "--recipe",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/p2p-discovery.yaml"),
-    ]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        "recipe: p2p-discovery\nprofile: release\narchitecturally valid: p2p-discovery\nbuildable now: yes\n"
-    );
-}
-
-#[test]
-fn invalid_recipe_never_creates_artifact_output() {
-    let dir = temp_output("invalid-recipes");
-    std::fs::create_dir(&dir).unwrap();
-    let recipe = dir.join("recipe.yaml");
-    let artifact = dir.join("artifact");
-    let base = include_str!("../../recipes/core.yaml");
-    for (contents, expected) in [
-        (
-            base.replace("kind: nanofaas-rust\n", ""),
-            "missing field `kind`",
-        ),
-        (
-            base.replace("schemaVersion: 1", "schemaVersion: 2"),
-            "schemaversion 2",
-        ),
-        (base.replace("core-edge", "../outside"), "name must contain"),
-        (
-            base.replace("modules: []", "modules: [async-queue, async-queue]"),
-            "duplicate",
-        ),
-        (
-            base.replace("modules: []", "modules: [offline-queue]"),
-            "unknown",
-        ),
-        (
-            base.replace("modules: []", "modules: [forecasting-wasm]"),
-            "requires",
-        ),
-        (
-            format!("{base}functions: []\n"),
-            "unknown field `functions`",
-        ),
-        (format!("{base}name: duplicate\n"), "duplicate field `name`"),
-        (format!("{base}---\n{base}"), "more than one document"),
+fn invalid_selection_never_creates_artifact_output() {
+    let output_dir = temp_output("invalid-selection");
+    for (modules, error) in [
+        ("async-queue,async-queue", "duplicate"),
+        ("offline-queue", "unknown"),
+        ("forecasting-wasm", "requires"),
     ] {
-        std::fs::write(&recipe, contents).unwrap();
         let output = xtask(&[
-            "recipe",
-            "assemble",
-            "--recipe",
-            recipe.to_str().unwrap(),
+            "build",
+            "--modules",
+            modules,
             "--output",
-            artifact.to_str().unwrap(),
+            output_dir.to_str().unwrap(),
         ]);
-        assert!(!output.status.success(), "{}", stdout(&output));
+        assert!(!output.status.success());
         assert!(
-            stderr(&output).to_lowercase().contains(expected),
+            stderr(&output).to_lowercase().contains(error),
             "{}",
             stderr(&output)
         );
-        assert!(!artifact.exists());
+        assert!(!output_dir.exists());
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -332,154 +226,18 @@ fn help_exits_zero() {
 }
 
 #[test]
-fn convert_projects_java_recipes_and_refuses_existing_output() {
-    let dir = temp_output("convert-recipes");
-    std::fs::create_dir(&dir).unwrap();
-    let source = dir.join("java.yaml");
-    let rust = dir.join("rust.yaml");
-    let java = "schemaVersion: 3\nname: migration-test\nregistry: {repository: example.test}\ncontrolPlane:\n  modules: [build-metadata]\n  build: {mode: native}\n  config: {spring: {}}\nfunctions: [{name: echo, sdk: java}]\n";
-    std::fs::write(&source, java).unwrap();
-    let mut args = [
-        "recipe",
-        "convert",
-        "--recipe",
-        source.to_str().unwrap(),
-        "--profile",
-        "dev",
-        "--output",
-        rust.to_str().unwrap(),
-    ];
-    let converted = xtask(&args);
-    assert!(converted.status.success(), "{}", stderr(&converted));
-    let warnings: Vec<_> = stderr(&converted)
-        .lines()
-        .map(|line| line.split(": ").nth(1).unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        warnings,
-        [
-            "controlPlane.build",
-            "controlPlane.config",
-            "functions",
-            "registry"
-        ]
-    );
-    let validated = xtask(&["recipe", "validate", "--recipe", rust.to_str().unwrap()]);
-    assert!(validated.status.success(), "{}", stderr(&validated));
-    assert!(
-        stdout(&validated).contains(
-            "recipe: migration-test\nprofile: dev\narchitecturally valid: build-metadata\n"
-        )
-    );
-    let original_output = std::fs::read(&rust).unwrap();
-    assert!(!xtask(&args).status.success());
-    assert_eq!(std::fs::read(&rust).unwrap(), original_output);
-    args[7] = source.to_str().unwrap();
-    assert!(!xtask(&args).status.success());
-    assert_eq!(std::fs::read_to_string(&source).unwrap(), java);
-
-    #[cfg(unix)]
-    {
-        let dangling = dir.join("link.yaml");
-        let missing = dir.join("missing.yaml");
-        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
-        args[7] = dangling.to_str().unwrap();
-        assert!(!xtask(&args).status.success());
-        assert_eq!(std::fs::read_link(dangling).unwrap(), missing);
-        assert!(!missing.exists());
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn convert_rejects_bad_projection_before_creating_output() {
-    let dir = temp_output("convert-invalid");
-    std::fs::create_dir(&dir).unwrap();
-    let source = dir.join("java.yaml");
-    let rust = dir.join("rust.yaml");
-    let base =
-        "schemaVersion: 3\nname: imported\ncontrolPlane: {modules: [], build: {mode: jvm}}\n";
-    for (yaml, profile, expected) in [
-        (base.to_owned(), "wrong", "--profile"),
-        (
-            base.replace("Version: 3", "Version: 1"),
-            "dev",
-            "schemaVersion 1",
-        ),
-        (
-            base.replace("Version: 3", "Version: 2"),
-            "dev",
-            "schemaVersion 2",
-        ),
-        (
-            "schemaVersion: 3\nname: functions-only\nfunctions: [{name: echo, sdk: java}]"
-                .to_owned(),
-            "dev",
-            "controlPlane",
-        ),
-        (
-            base.replace("modules: []", "modules: [autoscaler]"),
-            "dev",
-            "requires",
-        ),
-        (
-            base.replace("modules: []", "modules: [], modules: []"),
-            "dev",
-            "duplicate",
-        ),
-        (
-            format!("{base}---\n{base}"),
-            "dev",
-            "more than one document",
-        ),
-    ] {
-        std::fs::write(&source, yaml).unwrap();
-        let output = xtask(&[
-            "recipe",
-            "convert",
-            "--recipe",
-            source.to_str().unwrap(),
-            "--profile",
-            profile,
-            "--output",
-            rust.to_str().unwrap(),
-        ]);
-        assert!(!output.status.success());
-        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
-        assert!(!rust.exists());
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn verify_flag_is_unique_and_only_for_products() {
-    for command in ["assemble", "cli"] {
-        let missing = xtask(&["recipe", command, "--verify"]);
-        assert!(
-            stderr(&missing).contains("--recipe <file> is required"),
-            "{}",
-            stderr(&missing)
-        );
-        let duplicate = xtask(&["recipe", command, "--verify", "--verify"]);
-        assert!(stderr(&duplicate).contains("unexpected recipe argument --verify"));
-        let occupied = xtask(&[
-            "recipe",
-            command,
-            "--verify",
-            "--recipe",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../recipes/cli-core.yaml"),
-            "--output",
-            ".",
-        ]);
+fn verify_flag_is_unique_and_requires_empty_output() {
+    for command in [&["build"][..], &["build", "--cli"]] {
+        let mut args = command.to_vec();
+        args.extend(["--preset=core", "--verify", "--output", "."]);
+        let occupied = xtask(&args);
         assert!(
             stderr(&occupied).contains("new or empty"),
             "{}",
             stderr(&occupied)
         );
-    }
-    for command in ["convert", "validate"] {
-        let invalid = xtask(&["recipe", command, "--verify"]);
-        assert!(stderr(&invalid).contains("unexpected recipe argument --verify"));
+        args.push("--verify");
+        assert!(stderr(&xtask(&args)).contains("unknown option --verify"));
     }
 }
 

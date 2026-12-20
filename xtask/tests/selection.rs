@@ -1,4 +1,4 @@
-//! The selection seen by a native recipe and the Gradle transport must agree.
+//! Verify selection through the Gradle module source transport.
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -27,33 +27,27 @@ impl Fixture {
 
     fn check(&self, entries: serde_json::Value, expected: Result<&str, &str>) {
         let list = self.0.join("modules.json");
-        let recipe = self.0.join("recipe.yaml");
         fs::write(&list, entries.to_string()).unwrap();
-        fs::write(&recipe,format!("kind: nanofaas-rust\nschemaVersion: 1\nname: test\ncontrolPlane:\n  modules: {entries}\n  profile: dev\n")).unwrap();
-        for args in [
-            [
-                "modules",
-                "validate",
-                "--module-sources-file",
-                list.to_str().unwrap(),
-            ],
-            ["recipe", "validate", "--recipe", recipe.to_str().unwrap()],
-        ] {
-            let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
-                .args(args)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            assert_eq!(
-                result.status.success(),
-                expected.is_ok(),
-                "{args:?} {stdout} {stderr}"
-            );
-            match expected {
-                Ok(value) => assert!(stdout.contains(value), "{stdout}"),
-                Err(error) => assert!(stderr.contains(error), "{stderr}"),
-            }
+        let args = [
+            "modules",
+            "validate",
+            "--module-sources-file",
+            list.to_str().unwrap(),
+        ];
+        let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.success(),
+            expected.is_ok(),
+            "{args:?} {stdout} {stderr}"
+        );
+        match expected {
+            Ok(value) => assert!(stdout.contains(value), "{stdout}"),
+            Err(error) => assert!(stderr.contains(error), "{stderr}"),
         }
     }
 }

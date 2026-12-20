@@ -17,29 +17,30 @@ def verify_failures(checkout, env):
 
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
     (checkout / ".gitignore").write_text("target/\n__pycache__/\n")
-    (checkout / "selected.yaml").write_text(
-        "schemaVersion: 1\nkind: nanofaas-rust\nname: selected\n"
-        "controlPlane: {modules: [async-queue], profile: dev, cli: true}\n")
+    (checkout / "modules.json").write_text('["async-queue"]')
     # Exercise a valid composed artifact with a malformed omitted module.
     omitted = checkout / "platform/modules/sync-queue"
     omitted.mkdir()
     (omitted / "Cargo.toml").write_text("deliberately invalid")
     (omitted / "module.properties").write_text("deliberately invalid")
     commit()
-    subprocess.run(
-        ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
-         "recipe", "assemble", "--recipe", "selected.yaml", "--output", "target/accepted"],
-        cwd=checkout, env=env, check=True)
-    assert (checkout / "target/accepted/control-plane/nanofaas-control-plane").is_file()
-    assert (checkout / "target/accepted/cli/nanofaas").is_file()
+    selectors = (["--modules", "async-queue"], ["--module-sources-file", "modules.json"])
+    build = ["build", "--verify", "--profile", "dev"]
+    for product, options, binary in (("control-plane", [], "nanofaas-control-plane"),
+                                     ("cli", ["--cli"], "nanofaas")):
+        output = Path("target/accepted") / product
+        subprocess.run(
+            ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
+             *build, *options, *selectors[1], "--output", output],
+            cwd=checkout, env=env, check=True)
+        assert (checkout / output / binary).is_file()
 
     def reject(expected):
         commit()
-        for args in (["build", "--verify", "--modules", "async-queue", "--profile", "dev"],
-                     ["recipe", "assemble", "--recipe", "selected.yaml"]):
+        for selector in selectors:
             result = subprocess.run(
                 ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
-                 *args, "--output", "target/rejected"],
+                 *build, *selector, "--output", "target/rejected"],
                 env=env, cwd=checkout, text=True, capture_output=True)
             assert result.returncode and expected in result.stderr, result.stderr[-2000:]
             assert not (checkout / "target/rejected").exists()
@@ -78,7 +79,7 @@ def verify(selected):
 
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
             shutil.copyfile(ROOT / name, checkout / name)
-        for name in ("crates", "xtask", "platform", "tools", "scripts", "tests", "recipes"):
+        for name in ("crates", "xtask", "platform", "tools", "scripts", "tests"):
             if (ROOT / name).is_dir():
                 shutil.copytree(ROOT / name, checkout / name, ignore=ignore)
         ids = sorted(p.parent.name.replace("_", "-")
