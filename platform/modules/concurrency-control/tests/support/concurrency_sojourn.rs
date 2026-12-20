@@ -187,3 +187,73 @@ async fn sojourn_governor_distinguishes_end_to_end_time_from_service_at_equal_ba
         );
     }
 }
+
+#[cfg(feature = "sync-queue")]
+#[tokio::test]
+async fn sojourn_sees_sync_and_async_reservations() {
+    use crate::concurrency_control::governor::Reservations;
+    use crate::config::SyncQueueConfig;
+
+    let state = AppState::new(Config {
+        experimental_in_memory: true,
+        admission_profile: AdmissionProfile::SyncQueue,
+        async_enabled: true,
+        sync_queue: SyncQueueConfig {
+            admission_enabled: false,
+            max_queue_wait_nanos: 8_000_000_000,
+            ..SyncQueueConfig::default()
+        },
+        ..Config::default()
+    })
+    .await
+    .unwrap();
+    let api = router(state.clone());
+    assert_eq!(
+        post(
+            &api,
+            "/v1/functions",
+            json!({
+                "name":"work", "image":"example/echo:1", "executionMode":"EXTERNAL",
+                "endpointUrl":"http://127.0.0.1:9/invoke", "concurrency":1,
+                "queueSize":8, "timeoutMs":10000,
+                "scalingConfig":{"strategy":"NONE","concurrencyControl":{"mode":"SOJOURN"}}
+            }),
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let lease = state
+        .invocation()
+        .capacity()
+        .try_acquire_direct("work", 1)
+        .unwrap();
+    let sync_api = api.clone();
+    let sync = tokio::spawn(async move {
+        post(
+            &sync_api,
+            "/v1/functions/work:invoke",
+            json!({"input":"sync"}),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while state.queue_snapshot().pending != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("sync invocation waits for capacity");
+    // Read through the governor's input, independently of queue snapshots.
+    assert_eq!(state.queue().counts()["work"], 1);
+    assert_eq!(
+        post(&api, "/v1/functions/work:enqueue", json!({"input":"async"})).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(state.queue_snapshot().pending, 2);
+    assert_eq!(state.queue().counts()["work"], 2);
+    state.begin_shutdown();
+    drop(lease);
+    state.join_shutdown().await.unwrap();
+    sync.await.unwrap();
+    assert!(state.queue().counts().is_empty());
+}

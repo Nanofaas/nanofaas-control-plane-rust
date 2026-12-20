@@ -928,22 +928,12 @@ pub struct StartupInputs {
     pub removed_callback_properties: BTreeSet<&'static str>,
 }
 
-enum KeyBudget {
-    Default,
-    /// A canonical property or environment value; Java normalizes nonpositive
-    /// counts to the default.
-    Canonical(i64),
-    /// The pre-existing Rust `--max-keys` flag; it stays strictly positive and
-    /// is never normalized.
-    RustStrict(usize),
-}
-
 struct ParseState {
     config: Config,
     dump_config: bool,
     explicit_catalog_path: bool,
     explicit: BTreeSet<&'static str>,
-    max_keys: KeyBudget,
+    max_keys: i64,
     max_outcomes: i64,
     max_outcome_bytes: i64,
     http_max_in_memory_mb: i32,
@@ -981,7 +971,7 @@ impl ParseState {
             dump_config: false,
             explicit_catalog_path: false,
             explicit: BTreeSet::new(),
-            max_keys: KeyBudget::Default,
+            max_keys: 0,
             max_outcomes: DEFAULT_MAX_OUTCOMES,
             max_outcome_bytes: 0,
             http_max_in_memory_mb: DEFAULT_HTTP_MAX_IN_MEMORY_MB,
@@ -1073,36 +1063,10 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
                     state.config.max_connections =
                         parse_positive_usize("--max-api-connections", value)?;
                 }
-                "retry-initial-backoff-ms" => {
-                    let value = required_value(args, &mut index, inline, name)?;
-                    state.config.retry_initial_backoff = Duration::from_millis(parse_positive_u64(
-                        "--retry-initial-backoff-ms",
-                        value,
-                    )?);
-                    state.explicit.insert("nanofaas.retry.initial-backoff");
-                }
-                "retry-max-backoff-ms" => {
-                    let value = required_value(args, &mut index, inline, name)?;
-                    state.config.retry_max_backoff =
-                        Duration::from_millis(parse_positive_u64("--retry-max-backoff-ms", value)?);
-                    state.explicit.insert("nanofaas.retry.max-backoff");
-                }
                 "retry-max-outstanding" => {
                     let value = required_value(args, &mut index, inline, name)?;
                     state.config.retry_max_outstanding =
                         parse_positive_usize("--retry-max-outstanding", value)?;
-                }
-                "ttl-ms" => {
-                    let value = required_value(args, &mut index, inline, name)?;
-                    state.config.ttl =
-                        Duration::from_millis(parse_positive_u64("--ttl-ms", value)?);
-                    state.explicit.insert("nanofaas.execution-store.ttl");
-                }
-                "max-keys" => {
-                    let value = required_value(args, &mut index, inline, name)?;
-                    state.max_keys =
-                        KeyBudget::RustStrict(parse_positive_usize("--max-keys", value)?);
-                    state.explicit.insert("nanofaas.execution-store.max-keys");
                 }
                 "catalog-path" => {
                     let value = required_value(args, &mut index, inline, name)?;
@@ -1392,7 +1356,7 @@ fn apply_canonical_value(
             state.config.function_defaults.max_retries = parse_int(source, value)?;
         }
         "nanofaas.execution-store.max-keys" => {
-            state.max_keys = KeyBudget::Canonical(parse_long(source, value)?);
+            state.max_keys = parse_long(source, value)?;
         }
         "nanofaas.execution-store.max-outcomes" => {
             state.max_outcomes = parse_long(source, value)?;
@@ -2007,11 +1971,7 @@ fn finalize(state: &mut ParseState) -> Result<(), String> {
             .take()
             .unwrap_or_else(default_initial_strategy);
     }
-    state.config.max_keys = match state.max_keys {
-        KeyBudget::Default => DEFAULT_MAX_KEYS,
-        KeyBudget::Canonical(raw) => normalize_max_keys(raw)?,
-        KeyBudget::RustStrict(value) => value,
-    };
+    state.config.max_keys = normalize_max_keys(state.max_keys)?;
     state.config.outcome_bytes = derive_outcome_bytes(state.max_outcomes, state.max_outcome_bytes)?;
     state.config.max_response_body_bytes = http_in_memory_bytes(state.http_max_in_memory_mb)?;
     state.config.http_pool_idle_timeout_ms = http_max_idle_ms(state.http_max_idle_ms);
@@ -2293,13 +2253,6 @@ fn parse_usize_from_int(source: &str, value: &str) -> Result<usize, String> {
 fn parse_usize_from_long(source: &str, value: &str) -> Result<usize, String> {
     let parsed = parse_long(source, value)?;
     usize::try_from(parsed).map_err(|_| format!("{source} must not be negative, got {value}"))
-}
-
-fn parse_positive_u64(option: &str, value: &str) -> Result<u64, String> {
-    match value.parse::<u64>() {
-        Ok(parsed) if parsed > 0 => Ok(parsed),
-        _ => Err(format!("{option} requires a positive integer, got {value}")),
-    }
 }
 
 fn parse_positive_usize(option: &str, value: &str) -> Result<usize, String> {
@@ -3096,7 +3049,7 @@ mod tests {
         let config = parse_ok(
             &[
                 "--nanofaas.execution-store.max-keys=9",
-                "--max-keys",
+                "--nanofaas.execution-store.max-keys",
                 "7",
                 "--listen",
                 "127.0.0.1:0",
@@ -3114,7 +3067,11 @@ mod tests {
         assert_eq!(config.metrics_profile, MetricsProfile::Basic);
 
         let canonical_last = parse_ok(
-            &["--max-keys", "7", "--nanofaas.execution-store.max-keys=0"],
+            &[
+                "--nanofaas.execution-store.max-keys",
+                "7",
+                "--nanofaas.execution-store.max-keys=0",
+            ],
             &[],
         );
         assert_eq!(canonical_last.max_keys, 100_000);
@@ -3260,12 +3217,6 @@ mod tests {
             &[("NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES", "9223372036854775807")],
         );
         assert!(overflow.contains("overflow"), "{overflow}");
-
-        let strict_rust_flag = parse_err(&["--max-keys", "0"], &[]);
-        assert!(
-            strict_rust_flag.contains("--max-keys"),
-            "{strict_rust_flag}"
-        );
 
         let negative_port = parse_err(&[], &[("SERVER_PORT", "-1")]);
         assert!(negative_port.contains("SERVER_PORT"), "{negative_port}");
@@ -3754,12 +3705,12 @@ mod tests {
                 "--experimental-in-memory",
                 "--catalog-max-bytes",
                 "100",
-                "--retry-initial-backoff-ms",
+                "--nanofaas.retry.initial-backoff",
                 "5",
-                "--retry-max-backoff-ms=10",
+                "--nanofaas.retry.max-backoff=10ms",
                 "--retry-max-outstanding",
                 "3",
-                "--ttl-ms",
+                "--nanofaas.execution-store.ttl",
                 "1234",
             ],
             &[],
@@ -3771,8 +3722,6 @@ mod tests {
         assert_eq!(config.retry_max_outstanding, 3);
         assert_eq!(config.ttl, Duration::from_millis(1234));
 
-        assert!(parse_err(&["--max-keys=0"], &[]).contains("--max-keys"));
-        assert!(parse_err(&["--ttl-ms", "0"], &[]).contains("--ttl-ms"));
         assert!(
             parse_err(&["--retry-max-outstanding", "0"], &[]).contains("--retry-max-outstanding")
         );
@@ -3893,37 +3842,6 @@ mod tests {
             clamped.retry_max_backoff,
             Duration::from_secs(9_223_372_036_854_775_807)
         );
-    }
-
-    #[test]
-    fn canonical_and_legacy_duration_aliases_follow_last_cli_wins() {
-        let canonical_last = parse_ok(&["--ttl-ms=1234", "--nanofaas.execution-store.ttl=2s"], &[]);
-        assert_eq!(canonical_last.ttl, Duration::from_secs(2));
-
-        let legacy_last = parse_ok(&["--nanofaas.execution-store.ttl=2s", "--ttl-ms=1234"], &[]);
-        assert_eq!(legacy_last.ttl, Duration::from_millis(1234));
-
-        let retry = parse_ok(
-            &[
-                "--nanofaas.retry.initial-backoff=1s",
-                "--retry-initial-backoff-ms=5",
-            ],
-            &[],
-        );
-        assert_eq!(retry.retry_initial_backoff, Duration::from_millis(5));
-
-        // A malformed lower-priority environment is never parsed when an alias
-        // set the property.
-        let overridden = parse_ok(
-            &["--ttl-ms=1234", "--retry-initial-backoff-ms=5"],
-            &[
-                ("NANOFAAS_EXECUTIONSTORE_TTL", "invalid"),
-                ("NANOFAAS_RETRY_INITIALBACKOFF", "invalid"),
-            ],
-        );
-        assert_eq!(overridden.ttl, Duration::from_millis(1234));
-        assert_eq!(overridden.retry_initial_backoff, Duration::from_millis(5));
-        assert_eq!(overridden.sync_outcome_ttl, Duration::from_millis(1234));
     }
 
     #[test]

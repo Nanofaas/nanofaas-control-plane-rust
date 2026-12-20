@@ -949,9 +949,9 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
         ResponseSpec::json(
             200,
             json!([
-                {"Id":"id-1","Names":["/lab-nanofaas-echo-r1"],"State":"running"},
-                {"Id":"id-3","Names":["/lab-nanofaas-echo-r3"],"State":"exited"},
-                {"Id":"id-2","Names":["/lab-nanofaas-echo-r2"],"State":"running"}
+                {"Id":"id-1","Names":["/lab-nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"id-3","Names":["/lab-nanofaas-echo-092c79e8f80e559e-r3"],"State":"exited"},
+                {"Id":"id-2","Names":["/lab-nanofaas-echo-092c79e8f80e559e-r2"],"State":"running"}
             ])
             .to_string(),
         ),
@@ -961,14 +961,15 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
         version_response(),
         ResponseSpec::json(
             200,
-            r#"[{"Id":"id-2","Names":["/lab-nanofaas-echo-r2"],"State":"exited"}]"#,
+            r#"[{"Id":"id-2","Names":["/lab-nanofaas-echo-092c79e8f80e559e-r2"],"State":"exited"}]"#,
         ),
         ResponseSpec::empty(204),
     ])
     .await;
     let client = connect(&server).await;
-    let identity = ContainerIdentity::for_saved("echo", Some("lab"), "lab-nanofaas-echo")
-        .expect("legacy identity in the current namespace");
+    let identity =
+        ContainerIdentity::for_saved("echo", Some("lab"), "lab-nanofaas-echo-092c79e8f80e559e")
+            .expect("hashed identity in the current namespace");
     let mut tracked = Vec::new();
     let failures = cleanup_owned(
         &client.clone().into(),
@@ -978,7 +979,10 @@ async fn lifecycle_cleanup_restarts_by_identity_and_removes_all_other_replicas()
     )
     .await;
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].resource, "lab-nanofaas-echo-r2");
+    assert_eq!(
+        failures[0].resource,
+        "lab-nanofaas-echo-092c79e8f80e559e-r2"
+    );
     assert_eq!(tracked.len(), 1);
     assert_eq!(tracked[0].id, "id-2");
 
@@ -1047,8 +1051,8 @@ async fn runtime_environment_defaults_and_reserved_values_reach_the_engine() {
                 .insert("NANOFAAS_HANDLER_TIMEOUT".into(), timeout.into());
         }
         let spec = RunContainerSpec {
-            saved_prefix: "nanofaas-echo".into(),
-            name: "nanofaas-echo-r1".into(),
+            saved_prefix: "nanofaas-echo-092c79e8f80e559e".into(),
+            name: "nanofaas-echo-092c79e8f80e559e-r1".into(),
             image: "example/echo:latest".into(),
             command: Vec::new(),
             env: runtime_environment(&function).into_iter().collect(),
@@ -1090,10 +1094,11 @@ async fn lifecycle_cleanup_keeps_discovery_failure_even_after_tracked_removal() 
     ])
     .await;
     let client = connect(&server).await;
-    let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
+    let identity =
+        ContainerIdentity::for_saved("echo", None, "nanofaas-echo-092c79e8f80e559e").unwrap();
     let mut tracked = vec![OwnedReplica {
         id: "id-1".into(),
-        name: "nanofaas-echo-r1".into(),
+        name: "nanofaas-echo-092c79e8f80e559e-r1".into(),
         replica_index: 1,
         running: true,
         base_url: None,
@@ -1122,16 +1127,20 @@ async fn lifecycle_cleanup_refuses_ambiguous_inventory_before_mutation() {
         ResponseSpec::json(
             200,
             json!([
-                {"Id":"id-1","Names":["/nanofaas-echo-r1"],"State":"running"},
-                {"Id":"id-2","Names":["/nanofaas-echo-r1"],"State":"running"}
+                {"Id":"id-1","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"},
+                {"Id":"id-2","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running"}
             ])
             .to_string(),
         ),
     ])
     .await;
     let client = connect(&server).await;
-    assert!(ContainerIdentity::for_saved("echo", Some("lab"), "nanofaas-echo").is_err());
-    let identity = ContainerIdentity::for_saved("echo", None, "nanofaas-echo").unwrap();
+    assert!(
+        ContainerIdentity::for_saved("echo", Some("lab"), "nanofaas-echo-092c79e8f80e559e")
+            .is_err()
+    );
+    let identity =
+        ContainerIdentity::for_saved("echo", None, "nanofaas-echo-092c79e8f80e559e").unwrap();
     let mut tracked = Vec::new();
     let failures = cleanup_owned(
         &client.clone().into(),

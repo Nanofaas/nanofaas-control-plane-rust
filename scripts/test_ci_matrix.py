@@ -8,6 +8,17 @@ import ci_matrix as ci
 
 
 class MatrixTest(unittest.TestCase):
+    def test_regular_shared_matrix_covers_every_module_without_isolated_duplicates(self):
+        full = ci.plan(None)
+        regular = ci.plan(["Cargo.lock"], regular=True)
+        self.assertEqual(regular["providers"], full["providers"])
+        self.assertEqual({row["name"] for row in regular["recipes"]},
+                         {"core", "combined", "peers", "external", "docker", "kubernetes", "containerd"})
+        covered = {name for row in regular["recipes"] for name in row["modules"].split(",")}
+        self.assertTrue(ci.MODULES <= covered)
+        paths = ["platform/modules/async-queue/tests/server.rs"]
+        self.assertEqual(ci.plan(paths, regular=True), ci.plan(paths))
+
     def test_unknown_paths_and_shared_changes_run_everything(self):
         for path in ["platform/modules/unknown/src/x", "platform/control-plane/core/x",
                      "platform/libs/scheduler/x", ".github/workflows/ci.yml",
@@ -153,7 +164,11 @@ class DockerOneShotTest(unittest.TestCase):
 
         jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
         steps = jobs["providers"]["steps"]
-        self.assertTrue(any(step.get("if") == "matrix.provider == 'Docker'"
+        workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
+        self.assertIn("github.event_name == 'pull_request'", workflow["env"]["REGULAR_CI"])
+        self.assertIn("github.ref == 'refs/heads/main'", workflow["env"]["REGULAR_CI"])
+        self.assertIn("github.event_name == 'push'", workflow["env"]["REGULAR_CI"])
+        self.assertTrue(any(step.get("if") == "matrix.provider == 'Docker' && env.REGULAR_CI != 'true'"
                             and "python3 scripts/check_one_shot.py" in step.get("run", "")
                             for step in steps))
         catalog = next(step for step in steps if step.get("with", {}).get("repository")
@@ -164,7 +179,9 @@ class DockerOneShotTest(unittest.TestCase):
         self.assertIn(catalog["with"]["path"], workspace["exclude"])
         self.assertTrue(catalog["with"]["submodules"])
         self.assertFalse(catalog["with"]["persist-credentials"])
-        self.assertEqual(catalog["if"], "matrix.provider == 'Docker'")
+        self.assertEqual(catalog["if"], "matrix.provider == 'Docker' && env.REGULAR_CI != 'true'")
+        for step in steps[steps.index(catalog):]:
+            self.assertIn("env.REGULAR_CI != 'true'", step["if"])
         self.assertIn("python3 scripts/prepare.py one-shot-workload/rust", str(steps))
         self.assertIn("docker build -t nanofaas-one-shot-workload .", str(steps))
         import check_one_shot

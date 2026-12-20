@@ -22,6 +22,11 @@ async fn http_timeout_limit_is_inclusive_and_rejected_updates_do_not_mutate() {
     let path = "/v1/functions/patch-review";
     let at_limit = send(&server, "PATCH", path, json!({"timeoutMs":300000})).await;
     assert_eq!(at_limit.status, 200);
+    for patch in [json!({"concurrency":2}), json!({"timeoutMs":null})] {
+        let unchanged = send(&server, "PATCH", path, patch).await;
+        assert_eq!(unchanged.status, 200);
+        assert_eq!(unchanged.json()["timeoutMs"], 300000);
+    }
     for response in [
         send(&server, "PATCH", path, json!({"timeoutMs":300001})).await,
         send(
@@ -37,6 +42,10 @@ async fn http_timeout_limit_is_inclusive_and_rejected_updates_do_not_mutate() {
     ] {
         assert_eq!(response.status, 400, "{}", response.text());
         assert_eq!(response.json()["error"], "VALIDATION_ERROR");
+        assert_eq!(
+            response.json()["details"],
+            json!(["timeoutMs: must be less than or equal to 300000"])
+        );
     }
     let stored = request(server.api_addr, "GET", path, &[], &[]).await;
     assert_eq!(stored.json()["timeoutMs"], 300000);

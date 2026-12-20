@@ -2,8 +2,7 @@
 //! persistence and the lifecycle owns runtime validation and side effects.
 //!
 //! Version 2 stores a function-level intent and attempts keyed by replica
-//! index. Version 1, the original single-attempt draft, is read at the same
-//! catalog key and migrated in memory to index 1. Writes are always version 2.
+//! index. Only the version-2 envelope establishes ownership.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +17,6 @@ use serde::{
 
 use nanofaas_core_api::CONTAINERD_ATTEMPT_RECORD_KEY;
 
-const VERSION_V1: u64 = 1;
 const VERSION_V2: u64 = 2;
 
 const DUPLICATE_INDEX: &str = "duplicate containerd replica index";
@@ -182,32 +180,9 @@ impl AttemptsRecord {
     }
 }
 
-/// Original version-1 shape, accepted only when read from the catalog.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyAttemptRecord {
-    #[serde(rename = "version")]
-    _version: u64,
-    phase: AttemptPhase,
-    location: RecoveryLocation,
-    identity: AttemptIdentity,
-}
-
-impl LegacyAttemptRecord {
-    fn into_current(self) -> AttemptRecord {
-        AttemptRecord {
-            phase: self.phase,
-            location: self.location,
-            identity: self.identity,
-        }
-    }
-}
-
 pub use super::api::RecordError;
 
-/// Absence can denote a legacy catalog. A present malformed record always fails.
-/// Version 1 is migrated to a version-2 envelope with the original attempt at
-/// index 1 and its function-level intent derived from the phase.
+/// Missing ownership is distinct from a malformed or unsupported record.
 pub fn read(
     objects: &BTreeMap<String, String>,
     max_bytes: usize,
@@ -237,15 +212,6 @@ pub fn decode_for_startup(
     }
     let version: Version = serde_json::from_str(value).map_err(|_| RecordError::InvalidJson)?;
     match version.version {
-        VERSION_V1 => {
-            let legacy: LegacyAttemptRecord =
-                serde_json::from_str(value).map_err(|_| RecordError::InvalidJson)?;
-            let intent = match legacy.phase {
-                AttemptPhase::Pending => AttemptIntent::Cleanup,
-                AttemptPhase::Replacing | AttemptPhase::Published => AttemptIntent::Desired,
-            };
-            Ok(Some(AttemptsRecord::single(intent, legacy.into_current())))
-        }
         VERSION_V2 => {
             let record: AttemptsRecord = serde_json::from_str(value).map_err(map_json_error)?;
             Ok(Some(record))

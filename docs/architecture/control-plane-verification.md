@@ -71,7 +71,7 @@ Per eseguire il probe separato su Linux seguire le istruzioni della
 temporaneo vale solo per il processo di test.
 
 La matrice Linux di [CI](../../.github/workflows/ci.yml) esegue i profili dei
-provider singoli e misti. Le righe miste assemblano anche le ricette
+provider singoli e misti. Su tag e avvio manuale le righe miste assemblano anche le ricette
 `containerd`, `docker-one-shot` e `kubernetes-autoscaler` e controllano gli hash.
 I test di recovery portabili e l'assembly non dimostrano l'esecuzione di un
 carico con un demone containerd reale o un cluster Kubernetes.

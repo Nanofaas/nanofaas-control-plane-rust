@@ -81,10 +81,14 @@ def changed_modules(paths):
     return changed
 
 
-def plan(paths):
+def plan(paths, *, regular=False):
     changed = changed_modules(paths)
     recipes = [{"name": name, "modules": modules} for name, modules in RECIPES.items()
                if changed is None or changed.intersection(modules.split(","))]
+    if regular and changed is None:
+        # Combined and peers already exercise both queues, runtime-config and
+        # offload. Keep the isolated variants for targeted diffs and releases.
+        recipes = [row for row in recipes if row["name"] not in {"async", "sync", "config", "offload"}]
     providers = []
     for provider in PROVIDERS:
         tested = set(provider["features"].split(","))
@@ -114,7 +118,7 @@ if __name__ == "__main__":
         mode, matrix = requested, {"recipes": [], "providers": []}
     else:
         paths = changed_paths(os.environ.get("PR_BASE")) if requested == "run" else None
-        mode, matrix = scope(paths), plan(paths)
+        mode, matrix = scope(paths), plan(paths, regular=os.environ.get("REGULAR_CI") == "true")
     print(f"scope={mode}")
     for name, entries in matrix.items():
         print(f"{name}={json.dumps(entries, separators=(',', ':'))}")

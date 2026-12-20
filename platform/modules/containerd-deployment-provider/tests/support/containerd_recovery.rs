@@ -184,36 +184,28 @@ fn registry_projection_hides_only_the_private_containerd_key_and_counts_it() {
 }
 
 #[test]
-fn v1_records_migrate_to_v2_index_one_and_rewrite_as_v2() {
-    for (phase, intent) in [
-        (AttemptPhase::Pending, AttemptIntent::Cleanup),
-        (AttemptPhase::Replacing, AttemptIntent::Desired),
-        (AttemptPhase::Published, AttemptIntent::Desired),
+fn rejects_unversioned_replica_sets_from_v1() {
+    for phase in [
+        AttemptPhase::Pending,
+        AttemptPhase::Replacing,
+        AttemptPhase::Published,
     ] {
-        let record = AttemptRecord {
+        let mut old = serde_json::to_value(AttemptRecord {
             phase,
             ..pending_record()
-        };
-        let mut legacy = serde_json::to_value(&record).unwrap();
-        legacy["version"] = json!(1);
-        let mut objects =
-            BTreeMap::from([(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), legacy.to_string())]);
-        let migrated = read(&objects, BUDGET).unwrap().unwrap();
-        assert_eq!(migrated.intent, intent);
-        assert_eq!(migrated.attempts.len(), 1);
-        assert_eq!(migrated.attempts.get(&1), Some(&record));
-
-        store(&mut objects, &migrated, BUDGET).unwrap();
-        let encoded: serde_json::Value =
-            serde_json::from_str(&objects[CONTAINERD_ATTEMPT_RECORD_KEY]).unwrap();
-        assert_eq!(encoded["version"], 2);
-        assert_eq!(encoded["attempts"]["1"]["phase"], json!(phase));
-        assert_eq!(read(&objects, BUDGET).unwrap().unwrap(), migrated);
+        })
+        .unwrap();
+        old["version"] = json!(1);
+        let objects = BTreeMap::from([(CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(), old.to_string())]);
+        assert_eq!(
+            read(&objects, BUDGET),
+            Err(RecordError::UnsupportedVersion(1))
+        );
     }
 }
 
 #[test]
-fn missing_legacy_record_differs_from_malformed_or_unsupported_record() {
+fn distinguishes_absent_corrupt_and_unsupported_records() {
     let mut objects = BTreeMap::new();
     assert_eq!(read(&objects, BUDGET), Ok(None));
     let record = pending_record();
@@ -227,9 +219,10 @@ fn missing_legacy_record_differs_from_malformed_or_unsupported_record() {
         read(&objects, BUDGET),
         Err(RecordError::UnsupportedVersion(3))
     );
-    encoded["version"] = json!(1);
+    let mut encoded =
+        serde_json::to_value(AttemptsRecord::single(AttemptIntent::Cleanup, record)).unwrap();
     for invalid_token in ["AB".repeat(16), format!("+{}", "a".repeat(31))] {
-        encoded["identity"]["token"] = json!(invalid_token);
+        encoded["attempts"]["1"]["identity"]["token"] = json!(invalid_token);
         objects.insert(
             CONTAINERD_ATTEMPT_RECORD_KEY.to_owned(),
             encoded.to_string(),

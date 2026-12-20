@@ -80,7 +80,7 @@ pub fn container_prefix(function: &str, namespace: Option<&str>) -> String {
 }
 
 pub fn matches_saved_prefix(function: &str, namespace: Option<&str>, saved: &str) -> bool {
-    saved == container_prefix(function, namespace) || saved == legacy_prefix(function, namespace)
+    saved == container_prefix(function, namespace)
 }
 
 /// Validates the exact name before adoption. The saved prefix must first be
@@ -93,10 +93,6 @@ pub fn replica_index(saved_prefix: &str, name: &str) -> Option<i32> {
         return None;
     }
     index.parse().ok()
-}
-
-fn legacy_prefix(function: &str, namespace: Option<&str>) -> String {
-    namespaced_slug(&normalized_slug(function), namespace)
 }
 
 fn namespaced_slug(slug: &str, namespace: Option<&str>) -> String {
@@ -129,40 +125,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_and_legacy_prefixes_match_the_java_catalog() {
+    fn rejects_unhashed_saved_identities() {
+        for saved in ["lab-nanofaas-echo", "nanofaas-echo"] {
+            assert!(!matches_saved_prefix("echo", Some("lab"), saved));
+        }
+        assert!(!matches_saved_prefix("echo", None, "nanofaas-echo"));
+        let current = container_prefix("echo", Some("lab"));
+        assert!(matches_saved_prefix("echo", Some("lab"), &current));
+        assert!(!matches_saved_prefix("Echo", Some("lab"), &current));
+    }
+
+    #[test]
+    fn hashed_identities_match_java() {
         let cases = [
-            ("Word_Stats", "word-stats", "word-stats-f1153f98e2d7b875"),
-            ("Echo", "echo", "echo-8335e4c92c40556a"),
-            ("echo", "echo", "echo-092c79e8f80e559e"),
-            ("foo_bar", "foo-bar", "foo-bar-4928cae8b37b3d11"),
-            ("foo-bar", "foo-bar", "foo-bar-7d89c4f517e3bd4b"),
-            ("Écho", "cho", "cho-8c2817f1b10d848f"),
-            ("écho", "cho", "cho-37a8e8ea18c2f742"),
-            ("İx", "i-x", "i-x-3020b9f2332133f8"),
-            ("!!!", "fn", "fn-e84c538e7fe25073"),
+            ("Word_Stats", "word-stats-f1153f98e2d7b875"),
+            ("Echo", "echo-8335e4c92c40556a"),
+            ("echo", "echo-092c79e8f80e559e"),
+            ("foo_bar", "foo-bar-4928cae8b37b3d11"),
+            ("foo-bar", "foo-bar-7d89c4f517e3bd4b"),
+            ("Écho", "cho-8c2817f1b10d848f"),
+            ("écho", "cho-37a8e8ea18c2f742"),
+            ("İx", "i-x-3020b9f2332133f8"),
+            ("!!!", "fn-e84c538e7fe25073"),
             (
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-B-C-D",
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b-c-d",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa--763fbc0801bcca5f",
             ),
         ];
-        for (name, legacy, current) in cases {
-            assert_eq!(legacy_prefix(name, None), format!("nanofaas-{legacy}"));
+        for (name, current) in cases {
             assert_eq!(
                 container_prefix(name, Some("lab")),
                 format!("lab-nanofaas-{current}")
             );
         }
-    }
-
-    #[test]
-    fn recovery_accepts_only_the_namespaced_current_or_legacy_identity() {
-        let current = container_prefix("echo", Some("lab"));
-        let legacy = legacy_prefix("echo", Some("lab"));
-        assert!(matches_saved_prefix("echo", Some("lab"), &current));
-        assert!(matches_saved_prefix("echo", Some("lab"), &legacy));
-        assert!(!matches_saved_prefix("echo", Some("lab"), "nanofaas-echo"));
-        assert!(!matches_saved_prefix("Echo", Some("lab"), &current));
     }
 
     #[cfg(unix)]

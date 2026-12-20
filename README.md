@@ -5,10 +5,10 @@ Porting del control plane, dei 13 moduli e della CLI di NanoFaaS, progettato per
 **Stato attuale.** Su Linux tutti e 13 i moduli sono selezionabili con
 Cargo e `xtask`. Docker, Kubernetes e containerd sono provider alternativi.
 La [ricetta Docker one-shot](recipes/docker-one-shot.yaml) usa gli stessi
-cinque moduli di `cli-offload`. La CI verifica la selezione predefinita e
+cinque moduli di `cli-offload`. Su tag e avvio manuale la CI verifica la selezione predefinita e
 una variante temporanea con `sync-queue`. I test di libreria usano Docker
 simulato per gli epoch manuali e schedulati. Lo smoke test verifica
-l’invocazione sul singolo server assemblato. Su Linux la CI usa anche
+l’invocazione sul singolo server assemblato. In queste prove Linux la CI usa anche
 il workload diagnostico della suite Java per verificare l’epoch manuale,
 la schedulazione e l’inoltro tra due server Docker per ciascuna variante.
 Le prove storiche con lo SDK Rust originale e la coda coprono V1 manuale e
@@ -73,9 +73,12 @@ esegue le ricette e i provider che includono almeno un modulo modificato,
 oltre a core, architettura e parità CLI. Per i test locali esplicitamente
 riconosciuti basta il job core. Una modifica solo descrittiva passa dal
 controllo dei riferimenti. Su `main` si riusa una PR verde soltanto a parità
-di workflow, base e albero Git. I tag, l'avvio manuale, gli input condivisi
-e un diff non disponibile richiedono la matrice completa.
-Per vedere la selezione locale usa `PR_BASE=$(git merge-base origin/main HEAD) python3 scripts/ci_matrix.py`.
+di workflow, base e albero Git. Su Linux AMD64, PR e push a `main` con modifiche condivise o diff
+non disponibile verificano sette composizioni. Le ricette `combined` e `peers`
+coprono le due code, runtime-config e offload. I tag `v*` e l'avvio manuale
+aggiungono le quattro ricette isolate, gli assemblaggi dei provider e le
+prove Docker one-shot con e senza coda sync.
+Per vedere la selezione locale di una PR usa `REGULAR_CI=true PR_BASE=$(git merge-base origin/main HEAD) python3 scripts/ci_matrix.py`.
 Il confronto considera i commit fino a `HEAD`, incluse cancellazioni e rinomine.
 
 Per ripetere i controlli di base in locale con la toolchain del repository:
@@ -188,6 +191,19 @@ serve un endpoint HTTP esplicito o un deployment gestito. Il server rifiuta
 `LOCAL` ed `ECHO` con HTTP 400 e interrompe il ripristino di un catalogo che
 li contiene senza modificarlo.
 
+Il valore esplicito di `timeoutMs` deve essere compreso fra 1 e 300000 ms,
+estremi inclusi. Il limite vale per registrazione, PATCH, caricamento e
+salvataggio del catalogo. Prima di aggiornare, correggere con la versione
+precedente i valori fuori intervallo. Una PATCH che omette il campo o usa
+`null` mantiene il timeout corrente.
+
+Il recupero Docker accetta solo prefissi con hash del nome della funzione.
+Per containerd serve il record di proprietà con versione 2. Prima di
+aggiornare, rimuovere con il server precedente le registrazioni con prefissi
+senza hash o record v1 e verificare la rimozione delle relative risorse.
+Registrarle di nuovo dopo l’aggiornamento. Il server non adotta né elimina
+risorse sulla base delle vecchie identità.
+
 Il trasporto `ECHO` appartiene al grafo di test di Cargo. Le suite di
 integrazione usano un processo dedicato. Per le misure end-to-end usare
 una normale build da ricetta e un worker HTTP reale. Per isolare il costo
@@ -220,9 +236,10 @@ aggiunge i cinque input di durata canonici: `ttl`, `sync-ttl` e `max-lifetime`
 dell'execution store, più `initial-backoff` e `max-backoff` del retry. Il
 convertitore Spring Boot/JDK preserva i nanosecondi; `sync-ttl` viene limitato
 a `ttl` alla precisione piena, i valori dello store devono rientrare nel range
-`long` di nanosecondi usato da Java, e i flag Rust `--ttl-ms`,
-`--retry-initial-backoff-ms` e `--retry-max-backoff-ms` restano alias stretti
-in millisecondi. Sono accettate sia le forme `--nanofaas.<property>=value` sia
+`long` di nanosecondi usato da Java. Per questi parametri usare
+`--nanofaas.execution-store.ttl`, `--nanofaas.execution-store.max-keys`,
+`--nanofaas.retry.initial-backoff` e `--nanofaas.retry.max-backoff`.
+Sono accettate sia le forme `--nanofaas.<property>=value` sia
 `--nanofaas.<property> value`, oltre a `--server.port` e
 `--management.server.port`; precedenza CLI (ultima occorrenza, alias inclusi) >
 ambiente > default. I valori canonici applicano la normalizzazione Java,

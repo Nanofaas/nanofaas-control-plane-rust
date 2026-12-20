@@ -64,40 +64,11 @@ pub struct ResourceQuantity {
     pub memory_mib: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResourceSpec {
     pub requests: Option<ResourceQuantity>,
     pub limits: Option<ResourceQuantity>,
-}
-
-impl<'de> Deserialize<'de> for ResourceSpec {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        /// Java's `ResourceSpec` exposes a derived `isRequestWithinLimit`
-        /// validation property annotated `@JsonIgnore`: Jackson knows the name
-        /// and ignores it in both directions. Accepting (and discarding) it
-        /// keeps a legacy Java snapshot loadable without weakening
-        /// `deny_unknown_fields` for genuine unknown settings. The stored
-        /// two-field shape is unchanged, so serialization never writes it back.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields, rename_all = "camelCase")]
-        struct Fields {
-            requests: Option<ResourceQuantity>,
-            limits: Option<ResourceQuantity>,
-            #[serde(rename = "requestWithinLimit")]
-            request_within_limit: Option<serde::de::IgnoredAny>,
-        }
-
-        let fields = Fields::deserialize(deserializer)?;
-        let _ = fields.request_within_limit;
-        Ok(Self {
-            requests: fields.requests,
-            limits: fields.limits,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
