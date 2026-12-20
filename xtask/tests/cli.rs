@@ -482,3 +482,77 @@ fn verify_flag_is_unique_and_only_for_products() {
         assert!(stderr(&invalid).contains("unexpected recipe argument --verify"));
     }
 }
+
+#[test]
+fn cli_build_rejects_incompatible_selectors() {
+    for (selectors, expected) in [
+        (
+            ["--preset=core", "--modules=build-metadata"],
+            "mutually exclusive",
+        ),
+        (
+            ["--preset=core", "--module-sources-file=unused.json"],
+            "cannot be combined",
+        ),
+        (
+            [
+                "--modules=build-metadata",
+                "--module-sources-file=unused.json",
+            ],
+            "cannot be combined",
+        ),
+    ] {
+        let output = xtask(&["build", "--cli", selectors[0], selectors[1]]);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+    }
+}
+
+#[test]
+fn cli_build_requires_clean_sources_without_verify_flag() {
+    let source = temp_output("dirty-source");
+    std::fs::create_dir_all(source.join("xtask")).unwrap();
+    std::fs::write(source.join("xtask/Cargo.toml"), "").unwrap();
+    std::fs::write(source.join("Cargo.lock"), "").unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &[
+            "-c",
+            "user.name=xtask",
+            "-c",
+            "user.email=xtask@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&source)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let output_dir = source.join("output");
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(&source)
+        .args(["build", "--cli", "--preset=core", "--output"])
+        .arg(&output_dir)
+        .output()
+        .unwrap();
+    let published = output_dir.exists();
+    std::fs::remove_dir_all(&source).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("source tree is dirty"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!published);
+}

@@ -214,6 +214,7 @@ fn report(path: &Path) -> Result<(), String> {
 fn build_command(args: &[String]) -> Result<(), String> {
     let mut selector = SelectorOptions::default();
     let mut profile = Profile::Release;
+    let mut cli = false;
     let mut verify = false;
     let mut output: Option<PathBuf> = None;
     let mut index = 0;
@@ -227,6 +228,8 @@ fn build_command(args: &[String]) -> Result<(), String> {
             }
         } else if let Some(value) = take_option_value(args, &mut index, "--modules")? {
             set_selector(&mut selector, SelectorKind::Modules, value)?;
+        } else if argument == "--cli" && !cli {
+            cli = true;
         } else if argument == "--verify" && !verify {
             verify = true;
         } else if let Some(value) = take_option_value(args, &mut index, "--profile")? {
@@ -245,6 +248,13 @@ fn build_command(args: &[String]) -> Result<(), String> {
     let requested = selector.resolve()?;
     let output = output.ok_or_else(|| "--output <directory> is required".to_string())?;
     let repo = repository_root()?;
+    if cli {
+        let state = verify_inputs(&repo, &output, &requested, Scope::Cli)?;
+        let manifest = run_selected_cli(&requested, profile, &output, &repo, Some(&state))?;
+        report(&manifest)?;
+        println!("CLI artifact manifest: {}", manifest.display());
+        return Ok(());
+    }
     let state = verify
         .then(|| verify_inputs(&repo, &output, &requested, Scope::Distribution))
         .transpose()?;
@@ -372,6 +382,10 @@ fn print_usage() {
     println!("  xtask modules validate --modules <comma,list>");
     println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");
     println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
+    println!(
+        "  xtask build --cli (--preset core|--modules <comma,list>|--module-sources-file <json>)"
+    );
+    println!("    [--profile release|dev] --output <directory>");
     println!("  xtask recipe validate --recipe <file>");
     println!("  xtask recipe assemble [--verify] --recipe <file> --output <directory>");
     println!("  xtask recipe cli [--verify] --recipe <file> --output <directory>");
@@ -380,5 +394,6 @@ fn print_usage() {
     );
     println!();
     println!("--preset and --modules are mutually exclusive. --profile defaults to release.");
-    println!("Builds are server-only, locked, with no default features and the exact module set.");
+    println!("Builds are locked, with no default features and the exact module set.");
+    println!("The --cli option builds and verifies only the CLI.");
 }
