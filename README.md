@@ -184,6 +184,12 @@ di un provider, una richiesta valida riceve `503 SERVICE_UNAVAILABLE` anche
 se include `endpointUrl`. Per inoltrare le invocazioni a un endpoint esistente
 indicare esplicitamente `executionMode: EXTERNAL`.
 
+Le intestazioni `X-NanoFaaS-Offload-*` sono riservate al protocollo di inoltro.
+Su `POST /v1/functions/{name}:invoke` anche il core senza modulo offload
+rifiuta i metadati one-shot incompleti con HTTP 400, codice
+`INVALID_ONE_SHOT_METADATA`, prima di chiamare la funzione. Il solo marcatore
+`X-NanoFaaS-Offload-Hop` identifica un inoltro ordinario.
+
 Prima di aggiornare un catalogo esistente, salvare una copia di
 `build/nanofaas/functions.json` o del file configurato. Con la versione
 precedente rimuovere le registrazioni `LOCAL`. Per conservarne la funzionalità

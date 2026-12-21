@@ -556,3 +556,40 @@ async fn enqueue_ignores_timeout_header_and_validates_name_before_parse() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn incomplete_offload_headers_never_reach_the_external_function() {
+    let upstream = common::FakeUpstream::start(Default::default()).await;
+    let server = TestServer::start(experimental()).await;
+    let registered = post(
+        &server,
+        "/v1/functions",
+        &json_headers(),
+        &serde_json::to_vec(&json!({
+            "name":"guarded", "image":"unused", "executionMode":"EXTERNAL",
+            "endpointUrl":upstream.url(), "maxRetries":0
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(registered.status, 201);
+    let path = invoke_path("guarded");
+    let payload = br#"{"input":"hello"}"#;
+    let mut headers = json_headers();
+    headers.push(("X-NanoFaaS-Offload-Version".into(), "1".into()));
+    let response = post(&server, &path, &headers, payload).await;
+    assert_eq!(response.status, 400, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        json!({
+            "error":"INVALID_ONE_SHOT_METADATA","message":"Invalid one-shot metadata"
+        })
+    );
+    assert_eq!(upstream.request_count(), 0);
+
+    let ordinary = post(&server, &path, &json_headers(), payload).await;
+    assert_eq!(ordinary.status, 200, "{}", ordinary.text());
+    assert_eq!(upstream.request_count(), 1);
+    server.shutdown().await;
+    upstream.shutdown().await;
+}
