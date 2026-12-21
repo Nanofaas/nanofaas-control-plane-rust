@@ -222,7 +222,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Nanofaas/nanofaas-functions
-          ref: '8ac73b9dc2c68ab13058b047af2579ff79944d48'
+          ref: 'b201849f6743f651ad9ca6486cf68db73da379ee'
           path: target/one-shot-catalog
           submodules: true
           persist-credentials: false

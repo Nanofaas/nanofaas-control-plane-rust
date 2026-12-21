@@ -33,7 +33,7 @@ dipendere dal runtime di esecuzione.
 ## CLI selezionata dalla ricetta
 
 Le ricette locali usano lo schema v3 e JDK 25. Gradle risolve il
-[plugin 0.1.14](https://plugins.gradle.org/plugin/io.github.nanofaas.build/0.1.14)
+[plugin 0.2.0](https://plugins.gradle.org/plugin/io.github.nanofaas.build/0.2.0)
 dal Plugin Portal usando la versione fissata in `gradle.properties`.
 
 ```sh
