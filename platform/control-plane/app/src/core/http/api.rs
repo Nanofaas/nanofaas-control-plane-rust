@@ -633,11 +633,11 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     let hop = match crate::offload_api::InboundHop::parse(&headers) {
         Ok(hop) => hop,
         Err(()) => {
-            return (
+            return api_error(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "INVALID_ONE_SHOT_METADATA"})),
-            )
-                .into_response();
+                "INVALID_ONE_SHOT_METADATA",
+                "Invalid one-shot metadata",
+            );
         }
     };
     let (metadata, _) = match ingress.string_maps() {

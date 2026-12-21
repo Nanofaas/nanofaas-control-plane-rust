@@ -581,7 +581,10 @@ async fn exercise_cloud_fallback(
     assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
     let response: Value =
         serde_json::from_slice(&to_bytes(duplicate.into_body(), 8192).await.unwrap()).unwrap();
-    assert_eq!(response, json!({"error":"INVALID_ONE_SHOT_METADATA"}));
+    assert_eq!(
+        response,
+        json!({"error":"INVALID_ONE_SHOT_METADATA","message":"Invalid one-shot metadata"})
+    );
 
     let expected_requests = 5;
     #[cfg(any(feature = "sync-queue", feature = "async-queue"))]

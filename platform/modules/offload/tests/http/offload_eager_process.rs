@@ -63,7 +63,7 @@ async fn terminal_cloud_replays_attribution_and_rejects_an_inactive_grant() {
     assert_eq!(rejected.status, 400);
     assert_eq!(
         rejected.json(),
-        json!({"error":"INVALID_ONE_SHOT_METADATA"})
+        json!({"error":"INVALID_ONE_SHOT_METADATA","message":"Invalid one-shot metadata"})
     );
     assert!(rejected.header("X-NanoFaaS-Execution-Node").is_none());
     assert!(worker.requests().is_empty());
@@ -90,7 +90,7 @@ async fn terminal_cloud_replays_attribution_and_rejects_an_inactive_grant() {
     assert_eq!(invalid_replay.status, 400);
     assert_eq!(
         invalid_replay.json(),
-        json!({"error":"INVALID_ONE_SHOT_METADATA"})
+        json!({"error":"INVALID_ONE_SHOT_METADATA","message":"Invalid one-shot metadata"})
     );
     assert!(invalid_replay.header("X-NanoFaaS-Execution-Node").is_none());
     assert_eq!(worker.requests().len(), 1);

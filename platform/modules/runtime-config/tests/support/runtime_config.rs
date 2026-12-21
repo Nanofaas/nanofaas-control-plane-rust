@@ -38,10 +38,12 @@ async fn two_changes_are_admitted_and_a_disconnected_waiter_does_not_cancel_its_
     wait_for_permits(admin, 1).await;
     let second = submit(43);
     wait_for_permits(admin, 0).await;
-    assert_eq!(
-        submit(44).await.unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    let busy = submit(44).await.unwrap();
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(busy.into_body(), 8192).await.unwrap();
+    let error = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(error["error"], "RUNTIME_CONFIG_BUSY");
+    assert!(error["message"].is_string());
     first.abort();
     drop(gate);
 
@@ -249,7 +251,8 @@ async fn scheduler_patch_reports_real_engine_refusal_without_publishing() {
     assert_eq!(
         response_json(response).await,
         json!({
-            "error": "Apply failed; not committed",
+            "error": "RUNTIME_CONFIG_APPLY_FAILED",
+            "message": "Apply failed; not committed",
             "detail": "too much reserved work to switch scheduler",
         })
     );

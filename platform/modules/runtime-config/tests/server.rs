@@ -50,7 +50,8 @@ async fn rejected_update_preserves_revision_and_allows_the_next_change() {
             (name == CONTROL_PLANE).then(|| json!({}))
         }
         fn validate(&self, name: &str, values: &Map<String, Value>) -> Result<bool, Validation> {
-            if name != CONTROL_PLANE {
+            // The namespace registry must still guard against a permissive backend.
+            if name != CONTROL_PLANE && name != "unregistered" {
                 return Err(Validation::Unknown);
             }
             Ok(values.contains_key("refuse"))
@@ -70,6 +71,10 @@ async fn rejected_update_preserves_revision_and_allows_the_next_change() {
         }
     }
     let admin = RuntimeConfig::start(Owner);
+    let unknown = admin.submit("unregistered".into(), 0, Map::new()).await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(admin.metrics().revision, 0);
+    assert_eq!(admin.metrics().timer.count, 0);
     let response = admin
         .submit(
             CONTROL_PLANE.into(),
@@ -78,6 +83,15 @@ async fn rejected_update_preserves_revision_and_allows_the_next_change() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({
+            "error":"RUNTIME_CONFIG_APPLY_FAILED", "message":"Apply failed; not committed", "detail":"busy"
+        })
+    );
     assert_eq!(admin.metrics().revision, 0);
     assert_eq!(
         admin

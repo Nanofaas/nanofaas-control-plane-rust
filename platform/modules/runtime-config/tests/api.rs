@@ -28,3 +28,13 @@ fn snapshot_preserves_histogram() {
     assert_eq!(snapshot.timer.max_seconds(), 0.5);
     assert_eq!(MetricsSnapshot::EMPTY.timer.count, 0);
 }
+
+#[test]
+fn composed_namespaces_are_unique_and_nonblank() {
+    use nanofaas_runtime_config::api::METRIC_NAMESPACES;
+    let mut names = std::collections::BTreeSet::new();
+    for &name in METRIC_NAMESPACES {
+        assert!(!name.trim().is_empty());
+        assert!(names.insert(name), "duplicate runtime namespace: {name}");
+    }
+}

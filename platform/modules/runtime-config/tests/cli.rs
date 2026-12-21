@@ -23,6 +23,33 @@ fn response_errors_keep_conflict_and_validation_details() {
             "Runtime configuration is invalid: invalid value; missing field".into()
         )))
     );
+    for (status, body, expected) in [
+        (
+            404,
+            r#"{"error":"RUNTIME_CONFIG_NAMESPACE_NOT_FOUND","message":"Unknown namespace"}"#,
+            "Unknown namespace",
+        ),
+        (
+            400,
+            r#"{"error":"INVALID_RUNTIME_CONFIG_REQUEST","message":"Missing values"}"#,
+            "Missing values",
+        ),
+        (
+            503,
+            r#"{"error":"RUNTIME_CONFIG_BUSY","message":"Try again"}"#,
+            "Try again",
+        ),
+        (
+            503,
+            r#"{"error":"RUNTIME_CONFIG_APPLY_FAILED","message":"Apply failed","detail":"busy"}"#,
+            "Apply failed: busy",
+        ),
+    ] {
+        assert_eq!(
+            response(status, body.as_bytes()),
+            Err(ResponseError::Http(Some(expected.to_owned())))
+        );
+    }
     assert_eq!(response(200, b""), Err(ResponseError::Json));
     assert_eq!(response(500, b""), Err(ResponseError::Http(None)));
 }
