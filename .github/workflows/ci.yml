@@ -108,6 +108,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_local_probes.py
       - name: Verify the Java test port inventory
         run: python3 tools/java-oracles/verify_test_port_inventory.py
       - name: Fetch locked dependencies for offline architecture checks

@@ -7,8 +7,9 @@ from pathlib import Path
 import threading
 import time
 
-from check_sdk_rust_local import child,request
-from check_retry_retention_local import memory,metrics,two_ports,wait_until
+from sdk_process_check import child, request
+from check_async_queue_local import metrics
+from check_retry_retention_local import memory, two_ports, wait_until
 
 COUNT=32
 BATCH=4
