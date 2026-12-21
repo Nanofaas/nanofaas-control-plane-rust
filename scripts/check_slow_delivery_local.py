@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from measure_local import fetch_gauges
+from check_async_queue_local import retention_gauges
 
 
 class Upstream(http.server.BaseHTTPRequestHandler):
@@ -137,7 +137,7 @@ def main():
                 report['responses'].append({'status': 200, 'contentLength': length, 'bodyReadBytes': 0})
             deadline = time.monotonic() + 10
             while True:
-                snapshot = fetch_gauges(management, timeout=5)
+                snapshot = retention_gauges(management)
                 keys = ['execution_in_flight_records', 'invocation_execution_reservations', 'invocation_canonical_input_bytes', 'execution_waiters_retained']
                 if all(snapshot[key] == 0 for key in keys):
                     break
@@ -148,7 +148,7 @@ def main():
                 sock.close()
             clients.clear()
             time.sleep(.25)
-            report['afterClientClose'] = {'memory': memory(child.pid), 'metrics': fetch_gauges(management, timeout=5)}
+            report['afterClientClose'] = {'memory': memory(child.pid), 'metrics': retention_gauges(management)}
             report['upstreamRequests'] = Upstream.requests
             assert Upstream.requests == (args.clients if args.distinct else 1), 'unexpected upstream dispatch count'
             assert all(report['afterClientClose']['metrics'][key] == 0 for key in keys)

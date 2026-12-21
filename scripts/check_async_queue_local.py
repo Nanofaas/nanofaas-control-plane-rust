@@ -6,6 +6,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -41,6 +42,16 @@ def metrics(port):
             name, value = line.split()[:2]
             result[name] = float(value)
     return result
+
+
+def retention_gauges(port):
+    """Keep the original retention report limited to the five resource gauges."""
+    names = ('execution_store_size', 'execution_in_flight_records',
+             'invocation_execution_reservations', 'invocation_canonical_input_bytes',
+             'execution_waiters_retained')
+    snapshot = metrics(port)
+    return {name: snapshot[name] if math.isfinite(snapshot[name]) else None
+            for name in names if name in snapshot}
 
 
 def until(check, timeout=6):
@@ -121,11 +132,12 @@ def server(binary, root, readers=64, ttl='10s', discard_outcome=False, extra_arg
                NANOFAAS_RETRY_MAXBACKOFF='10s')
     if discard_outcome:
         env['NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES'] = '1'
+    profile = () if any(arg.split('=', 1)[0] == '--metrics-profile' for arg in extra_args) else ('--metrics-profile', 'soak')
     with (root / 'server.log').open('wb') as log:
         child = subprocess.Popen([str(binary), '--experimental-in-memory',
                                   '--listen', f'127.0.0.1:{api}',
                                   '--management-listen', f'127.0.0.1:{management}',
-                                  '--metrics-profile', 'soak',
+                                  *profile,
                                   f'--nanofaas.invocation-capacity.max-input-references={readers}', *extra_args],
                                  cwd=root, env=env, stdout=log, stderr=log)
         try:
@@ -232,9 +244,9 @@ def check_small_caps(binary, root, readers):
         return {'case': f'queued-reader-cap-{readers}', 'upstreamCalls': 0, 'drained': sample}
 
 
-def check_queue(binary, root):
+def check_queue(binary, root, *, extra_args=()):
     total = 16
-    with upstream() as (port, release, entered, count), server(binary, root, ttl='3s') as (api, management, pid):
+    with upstream() as (port, release, entered, count), server(binary, root, ttl='3s', extra_args=extra_args) as (api, management, pid):
         register(api, port, queue=total)
         before = rss(pid)
         payloads = [{'sequence': i, 'payload': 'x' * 16384} for i in range(total)]

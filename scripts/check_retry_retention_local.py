@@ -8,8 +8,8 @@ import socket
 import threading
 import time
 
-from check_sdk_rust_local import child, request
-from measure_local import fetch_gauges
+from sdk_process_check import child, request
+from check_async_queue_local import retention_gauges
 
 BODY = b'x' * (8 * 1024 * 1024)
 
@@ -85,16 +85,16 @@ def trial(binary, count):
                 return all(request(api, 'GET', f'/v1/executions/{eid}')[1]['status'] == 'queued'
                            for eid in list(ids))
             wait_until(queued)
-            wait_until(lambda: fetch_gauges(management, timeout=5)['execution_waiters_retained'] == 0)
+            wait_until(lambda: retention_gauges(management)['execution_waiters_retained'] == 0)
             time.sleep(.1)
-            result['queued'] = {'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
+            result['queued'] = {'memory': memory(process.pid), 'metrics': retention_gauges(management),
                                 'elapsedSeconds': time.monotonic() - started,
                                 'allStatusQueued': queued(), 'upstreamDispatches': len(ids)}
             assert result['queued']['metrics']['execution_in_flight_records'] == count
             assert result['queued']['elapsedSeconds'] < 30, 'retry window no longer controlled'
             time.sleep(2)
             result['queuedAfterTwoSeconds'] = {
-                'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
+                'memory': memory(process.pid), 'metrics': retention_gauges(management),
                 'allStatusQueued': queued(), 'upstreamDispatches': len(ids)}
             assert result['queuedAfterTwoSeconds']['allStatusQueued']
             assert len(ids) == count
@@ -103,13 +103,13 @@ def trial(binary, count):
                                            {'success': True, 'output': 'done'}, {'X-Dispatch-Attempt': '2'})
                 assert status == 204, (status, response)
             def drained():
-                snapshot = fetch_gauges(management, timeout=5)
+                snapshot = retention_gauges(management)
                 return all(snapshot[name] == 0 for name in ('execution_in_flight_records',
                     'invocation_execution_reservations', 'invocation_canonical_input_bytes', 'execution_waiters_retained'))
             wait_until(drained)
             assert all(request(api, 'GET', f'/v1/executions/{eid}')[1]['status'] == 'success' for eid in ids)
             time.sleep(.25)
-            result['afterCallbacks'] = {'memory': memory(process.pid), 'metrics': fetch_gauges(management, timeout=5),
+            result['afterCallbacks'] = {'memory': memory(process.pid), 'metrics': retention_gauges(management),
                                         'upstreamDispatches': len(ids)}
             assert len(ids) == count, 'no second physical dispatch should occur before the 60s hint'
         result['exitCode'] = process.returncode

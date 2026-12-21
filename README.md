@@ -96,6 +96,15 @@ I comandi e le feature dei provider sono nel workflow. Il job containerd
 richiede `protoc`. Il [contratto architetturale](docs/architecture/README.md)
 descrive il perimetro dei controlli, incluse feature, macro e codice dei test.
 
+## Misure locali
+
+I [benchmark Rust di NanoLab](https://github.com/Nanofaas/nanolab/tree/main/scripts/rust)
+gestiscono il carico, i confronti e i report. Qui restano la build con manifest,
+le sonde di correttezza e la copertura del codice Rust con
+`scripts/measure_rust_coverage.sh`. Le sonde usate dai benchmark richiedono un
+checkout Rust compatibile. Per riprodurre le misure storiche con i vecchi
+percorsi usare la revisione indicata nel singolo rapporto.
+
 ## Primi checkpoint del porting
 
 **Baseline M1.** Il core EXTERNAL, il lifecycle, la CLI minima e la composizione degli artefatti sono verificati. Il core release della baseline M1 occupa **6,97 MiB**; la [baseline prolungata](docs/testing/footprint-m1-baseline.md) ha osservato **9,10 MiB di picco RSS mediano**, con tutti gli otto drain a zero. Il protocollo nominale resta inconcludente per un singolo slot perso dal generatore su 210.000: nessun errore nelle 209.999 richieste inviate. Questi dati accettano la fattibilità, non certificano il footprint del port completo. Le [callback a singolo tentativo](docs/testing/callback-progress.md) sono accettate; il [retry limitato](docs/testing/retry-progress.md) è accettato dopo revisione indipendente e verifiche SDK/CLI/TLS. L'[idempotenza](docs/testing/idempotency-progress.md) Task 3b è accettata dopo revisione indipendente. Il [catalogo persistente](docs/testing/catalog-progress.md), inclusi registro, PATCH e avvio, è accettato dopo revisione indipendente e prove di riavvio (Tasks 4a–4b). Il dispatch di identità è riservato ai test. Le correzioni di [compatibilità HTTP Task 5b1](docs/testing/http-compatibility-progress.md) e i [sette charset D12 Task 5b2](docs/testing/text-charset-progress.md) sono accettati dopo revisione indipendente.
