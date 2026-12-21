@@ -56,7 +56,14 @@
             }
           },
           "404": {
-            "description": "Namespace or admin runtime-config API not found"
+            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       },
@@ -95,13 +102,34 @@
             }
           },
           "400": {
-            "description": "Request body is missing `expectedRevision` or `values`"
+            "description": "INVALID_RUNTIME_CONFIG_REQUEST. Missing required fields or malformed request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Namespace or admin runtime-config API not found"
+            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "409": {
-            "description": "Revision mismatch; retry with the current revision from GET"
+            "description": "Revision mismatch; retry with the current revision from GET",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeConfigRevisionConflict"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation failed (for `scheduler`, an id not in `available`)",
@@ -114,7 +142,14 @@
             }
           },
           "503": {
-            "description": "The change did not commit: it was refused at or before its commit point (a prepare/apply failure, or the admin request queue was full) and no new revision was published. For the `scheduler` namespace that is the whole story — a switch is not a partial update, so a refused one simply leaves the previous strategy active and there is nothing to roll back — while a namespace on the legacy restore semantics attempts its own restore first. Retry is safe."
+            "description": "The admin queue is full or the change failed before commit. No new revision was published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeConfigUnavailable"
+                }
+              }
+            }
           }
         }
       }
@@ -142,8 +177,25 @@
           "200": {
             "description": "Patch is valid"
           },
+          "400": {
+            "description": "INVALID_RUNTIME_CONFIG_REQUEST. Missing required fields or malformed request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Namespace or admin runtime-config API not found"
+            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation failed",
@@ -281,14 +333,71 @@
       "ValidationErrors": {
         "type": "object",
         "required": [
+          "error",
+          "message",
           "errors"
         ],
         "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "RUNTIME_CONFIG_VALIDATION_FAILED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
           "errors": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "RuntimeConfigRevisionConflict": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "currentRevision"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "RUNTIME_CONFIG_REVISION_CONFLICT"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "currentRevision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RuntimeConfigUnavailable": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "RUNTIME_CONFIG_BUSY",
+              "RUNTIME_CONFIG_APPLY_FAILED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string",
+            "description": "Failure details for RUNTIME_CONFIG_APPLY_FAILED."
           }
         }
       }

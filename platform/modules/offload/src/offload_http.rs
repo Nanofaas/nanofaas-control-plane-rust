@@ -14,9 +14,7 @@ use nanofaas_protocol::{ErrorInfo, OutputValue};
 use serde_json::value::RawValue;
 
 use super::api::TargetPolicy;
-use super::forwarding::{
-    InboundHop, OffloadTrigger, OrdinaryCloudForward, OrdinarySettings, OrdinaryTarget,
-};
+use super::forwarding::{OffloadTrigger, OrdinaryCloudForward, OrdinarySettings, OrdinaryTarget};
 
 const EXECUTION_NODE_HEADER: &str = "x-nanofaas-execution-node";
 
@@ -67,57 +65,6 @@ impl ForwardResponse {
             Some(OffloadMetadata::ExecutionNode(node)) => Some(node),
             _ => None,
         }
-    }
-}
-
-impl<'a> InboundHop<'a> {
-    // A hop without assignment metadata belongs to the ordinary offload path.
-    // Native invocations carry exactly one value for each field.
-    pub fn parse(headers: &'a HeaderMap) -> Result<Self, ()> {
-        let count = headers
-            .keys()
-            .filter(|name| name.as_str().starts_with("x-nanofaas-offload-"))
-            .count();
-        match count {
-            0 => return Ok(Self::Original),
-            1 if headers.contains_key("x-nanofaas-offload-hop") => return Ok(Self::Legacy),
-            5 => {}
-            _ => return Err(()),
-        }
-        let single = |name| {
-            let values = headers.get_all(name);
-            let mut values = values.iter();
-            let value = values.next().ok_or(())?;
-            if values.next().is_some() {
-                return Err(());
-            }
-            std::str::from_utf8(value.as_bytes()).map_err(|_| ())
-        };
-        if single("x-nanofaas-offload-hop")? != "1" || single("x-nanofaas-offload-version")? != "1"
-        {
-            return Err(());
-        }
-        let sender = single("x-nanofaas-offload-origin")?;
-        let (node, incarnation) = sender.rsplit_once('@').ok_or(())?;
-        let epoch_header = single("x-nanofaas-offload-epoch")?;
-        let assignment = single("x-nanofaas-offload-assignment")?;
-        if node.is_empty()
-            || incarnation.is_empty()
-            || sender.encode_utf16().count() > 513
-            || epoch_header.len() > 19
-            || !epoch_header.bytes().all(|byte| byte.is_ascii_digit())
-            || java_is_blank(assignment)
-            || assignment.encode_utf16().count() > 256
-        {
-            return Err(());
-        }
-        let epoch = epoch_header.parse().map_err(|_| ())?;
-        Ok(Self::Native {
-            node,
-            incarnation,
-            epoch,
-            assignment,
-        })
     }
 }
 

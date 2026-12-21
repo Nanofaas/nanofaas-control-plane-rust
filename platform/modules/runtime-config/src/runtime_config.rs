@@ -201,10 +201,16 @@ impl<B: Backend> RuntimeState<B> {
         let revision = self.metrics().revision;
         if expected != revision {
             return (StatusCode::CONFLICT, Json(json!({
-                "error": format!("Revision mismatch: expected {expected} but current is {revision}"),
+                "error": "RUNTIME_CONFIG_REVISION_CONFLICT",
+                "message": format!("Revision mismatch: expected {expected} but current is {revision}"),
                 "currentRevision": revision,
             }))).into_response();
         }
+        // Resolve the slot before the owner can commit. A backend cannot publish
+        // changes for a namespace absent from the composed snapshot.
+        let Some(namespace_index) = namespace_slot(namespace) else {
+            return validation_error(Validation::Unknown);
+        };
         let update = match self.backend.validate(namespace, values) {
             Ok(update) => update,
             Err(error) => return validation_error(error),
@@ -216,11 +222,7 @@ impl<B: Backend> RuntimeState<B> {
         let applied: Result<(), String> = self.backend.apply(update).await;
         {
             let mut metrics = self.metrics();
-            let namespace = METRIC_NAMESPACES
-                .iter()
-                .position(|&name| name == namespace)
-                .expect("validated namespace has a metric slot");
-            let slot = &mut metrics.updates[namespace][usize::from(applied.is_err())];
+            let slot = &mut metrics.updates[namespace_index][usize::from(applied.is_err())];
             *slot = slot.saturating_add(1);
             let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             metrics.timer.record(elapsed, wall_clock_millis());
@@ -383,14 +385,18 @@ async fn get_snapshot<B: Backend>(State(admin): State<Arc<RuntimeConfig<B>>>) ->
     Json(admin.current.snapshot(revision))
 }
 
+fn namespace_slot(namespace: &str) -> Option<usize> {
+    METRIC_NAMESPACES.iter().position(|&name| name == namespace)
+}
+
 async fn get_namespace<B: Backend>(
     State(admin): State<Arc<RuntimeConfig<B>>>,
     Path(namespace): Path<String>,
 ) -> Response {
     let _transaction = admin.current.transaction.lock().await;
-    match admin.current.backend.namespace(&namespace) {
+    match namespace_slot(&namespace).and_then(|_| admin.current.backend.namespace(&namespace)) {
         Some(snapshot) => Json(snapshot).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        None => validation_error(Validation::Unknown),
     }
 }
 
@@ -404,6 +410,9 @@ async fn validate<B: Backend>(
         Err(error) => return invalid_body(error),
     };
     let _transaction = admin.current.transaction.lock().await;
+    if namespace_slot(&namespace).is_none() {
+        return validation_error(Validation::Unknown);
+    }
     match admin.current.backend.validate(&namespace, &values) {
         Ok(_) => Json(json!({"valid": true})).into_response(),
         Err(error) => validation_error(error),
@@ -427,33 +436,47 @@ async fn patch<B: Backend>(
         Err(error) => return invalid_body(error),
     };
     let (Some(revision), Some(values)) = (request.expected_revision, request.values) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "expectedRevision and values are required"})),
-        )
-            .into_response();
+        return invalid_request("expectedRevision and values are required");
     };
     admin.submit(namespace, revision, values).await
 }
 
 fn invalid_body(error: JsonRejection) -> Response {
-    if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid runtime-config body"})),
-        )
-            .into_response()
-    } else {
-        error.into_response()
+    match error.status() {
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+            invalid_request("Invalid runtime-config body")
+        }
+        _ => error.into_response(),
     }
+}
+
+fn invalid_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": "INVALID_RUNTIME_CONFIG_REQUEST", "message": message
+        })),
+    )
+        .into_response()
 }
 
 fn validation_error(error: Validation) -> Response {
     match error {
-        Validation::Unknown => StatusCode::NOT_FOUND.into_response(),
+        Validation::Unknown => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND",
+                "message": "Runtime configuration namespace not found"
+            })),
+        )
+            .into_response(),
         Validation::Invalid(errors) => (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"errors": errors})),
+            Json(json!({
+                "error": "RUNTIME_CONFIG_VALIDATION_FAILED",
+                "message": "Runtime configuration validation failed",
+                "errors": errors
+            })),
         )
             .into_response(),
     }
@@ -462,11 +485,22 @@ fn validation_error(error: Validation) -> Response {
 fn unavailable(detail: &str) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error": "Apply failed; not committed", "detail": detail})),
+        Json(json!({
+            "error": "RUNTIME_CONFIG_APPLY_FAILED",
+            "message": "Apply failed; not committed",
+            "detail": detail
+        })),
     )
         .into_response()
 }
 
 fn busy() -> Response {
-    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "Admin runtime-config is busy processing another change; retry shortly"}))).into_response()
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "RUNTIME_CONFIG_BUSY",
+            "message": "Admin runtime-config is busy processing another change; retry shortly"
+        })),
+    )
+        .into_response()
 }

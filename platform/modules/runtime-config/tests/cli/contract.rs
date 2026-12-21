@@ -143,7 +143,13 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         spec(),
         FakeResponse::body(404, b"admin disabled".to_vec()),
         spec(),
-        FakeResponse::new(404),
+        FakeResponse::json(
+            404,
+            json!({
+                "error":"RUNTIME_CONFIG_NAMESPACE_NOT_FOUND",
+                "message":"Runtime configuration namespace not found"
+            }),
+        ),
         spec(),
         FakeResponse::json(
             422,
@@ -178,7 +184,11 @@ fn runtime_config_reports_missing_namespaces_and_validation_errors() {
         home.path(),
     );
     assert_exit(&missing, RUNTIME_EXIT);
-    assert!(missing.stderr.contains("namespace does not exist"));
+    assert!(
+        missing
+            .stderr
+            .contains("Runtime configuration namespace not found")
+    );
     let invalid = run_cli(
         &[
             "--endpoint",

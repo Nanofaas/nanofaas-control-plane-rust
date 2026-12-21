@@ -629,15 +629,18 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     if input.get().trim() == "null" {
         return input_required();
     }
-    #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
-    let hop = match crate::offload_api::InboundHop::parse(&headers) {
+    #[allow(
+        unused_variables,
+        reason = "Core-only invocations validate metadata without routing"
+    )]
+    let hop = match nanofaas_core_api::forwarding::InboundHop::parse(&headers) {
         Ok(hop) => hop,
         Err(()) => {
-            return (
+            return api_error(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "INVALID_ONE_SHOT_METADATA"})),
-            )
-                .into_response();
+                "INVALID_ONE_SHOT_METADATA",
+                "Invalid one-shot metadata",
+            );
         }
     };
     let (metadata, _) = match ingress.string_maps() {
@@ -658,10 +661,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     };
 
     #[cfg(feature = "forecasting")]
-    if !headers
-        .keys()
-        .any(|name| name.as_str().starts_with("x-nanofaas-offload-"))
-    {
+    if matches!(hop, nanofaas_core_api::forwarding::InboundHop::Original) {
         state.record_forecast_arrival(&name, generation);
     }
 

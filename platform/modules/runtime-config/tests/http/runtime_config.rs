@@ -161,6 +161,12 @@ async fn null_and_invalid_limits_do_not_commit_and_valid_patch_advances_revision
     let initial = call(&server, "GET", "", Value::Null).await;
     assert_eq!(initial.status, 200);
     assert_eq!(initial.json()["revision"], 0);
+    for invalid in [json!({"values":{}}), json!({"expectedRevision":"wrong"})] {
+        let response = call(&server, "PATCH", "/control-plane", invalid).await;
+        assert_eq!(response.status, 400);
+        assert_eq!(response.json()["error"], "INVALID_RUNTIME_CONFIG_REQUEST");
+        assert!(response.json()["message"].is_string());
+    }
     for values in [
         json!({"rateMaxPerSecond":null}),
         json!({"rateMaxPerSecond":0}),
@@ -183,6 +189,9 @@ async fn null_and_invalid_limits_do_not_commit_and_valid_patch_advances_revision
         .await;
         assert_eq!(update.status, 422, "{update:?}");
         assert_eq!(preflight.json(), update.json());
+        assert_eq!(update.json()["error"], "RUNTIME_CONFIG_VALIDATION_FAILED");
+        assert!(update.json()["message"].is_string());
+        assert!(update.json()["errors"].is_array());
         assert_eq!(
             call(&server, "GET", "", Value::Null).await.json(),
             initial.json()
@@ -218,6 +227,8 @@ async fn null_and_invalid_limits_do_not_commit_and_valid_patch_advances_revision
     .await;
     assert_eq!(refused.status, 409);
     assert_eq!(refused.json()["currentRevision"], 1);
+    assert_eq!(refused.json()["error"], "RUNTIME_CONFIG_REVISION_CONFLICT");
+    assert!(refused.json()["message"].is_string());
     for (method, suffix, body) in [
         ("GET", "/missing", Value::Null),
         ("POST", "/missing/validate", json!({"rateMaxPerSecond":20})),
@@ -227,7 +238,13 @@ async fn null_and_invalid_limits_do_not_commit_and_valid_patch_advances_revision
             json!({"expectedRevision":1,"values":{"rateMaxPerSecond":20}}),
         ),
     ] {
-        assert_eq!(call(&server, method, suffix, body).await.status, 404);
+        let missing = call(&server, method, suffix, body).await;
+        assert_eq!(missing.status, 404);
+        assert_eq!(
+            missing.json()["error"],
+            "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND"
+        );
+        assert!(missing.json()["message"].is_string());
     }
     let unchanged = call(&server, "GET", "", Value::Null).await.json();
     assert_eq!(unchanged, effective["effectiveConfig"]);
@@ -1129,7 +1146,8 @@ async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_optio
             assert_eq!(preview.json(), json!({"valid":true}));
         } else {
             assert_eq!(preview.status, 422, "{label}: {preview:?}");
-            assert_eq!(preview.json(), json!({"errors":errors}));
+            assert_eq!(preview.json()["errors"], json!(errors));
+            assert_eq!(preview.json()["error"], "RUNTIME_CONFIG_VALIDATION_FAILED");
             let update = call(
                 &server,
                 "PATCH",
