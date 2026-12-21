@@ -340,6 +340,7 @@ impl KubernetesProvider {
     pub async fn from_environment(
         configured_namespace: Option<&str>,
         image_pull_policy: Option<&str>,
+        app_armor: bool,
     ) -> Result<Self, ProviderBootstrapError> {
         let environment = ProviderEnvironment::current()
             .map_err(|error| ProviderBootstrapError(BootstrapFailure::Environment(error)))?;
@@ -347,7 +348,7 @@ impl KubernetesProvider {
             .await
             .map_err(|error| ProviderBootstrapError(BootstrapFailure::Client(error)))?;
         let namespace = environment.provider_namespace(configured_namespace);
-        let builder = KubernetesResourceBuilder::new(image_pull_policy);
+        let builder = KubernetesResourceBuilder::new(image_pull_policy).with_app_armor(app_armor);
         let kube_client = client.client();
         let validation_namespace = configured_namespace
             .filter(|value| !java_is_blank(value))

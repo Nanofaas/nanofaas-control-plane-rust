@@ -267,6 +267,9 @@ fn print_usage() {
             "  --nanofaas.k8s.image-pull-policy POLICY              Image pull policy (NANOFAAS_K8S_IMAGEPULLPOLICY; default Always)."
         );
         println!(
+            "  --nanofaas.k8s.app-armor BOOL                       Require RuntimeDefault AppArmor (NANOFAAS_K8S_APPARMOR; default false)."
+        );
+        println!(
             "  Provider source inputs: KUBECONFIG path list (else $HOME/.kube/config) or the in-cluster ServiceAccount token/CA/namespace; KUBERNETES_SERVICE_HOST/PORT override the in-cluster endpoint."
         );
     }

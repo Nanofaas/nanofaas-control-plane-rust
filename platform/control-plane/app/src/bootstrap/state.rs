@@ -226,6 +226,7 @@ impl AppState {
             crate::kubernetes_provider::KubernetesProvider::from_environment(
                 config.k8s_namespace.as_deref(),
                 config.k8s_image_pull_policy.as_deref(),
+                config.k8s_app_armor,
             )
             .await
             .map_err(|error| AppStateError::Provider(error.to_string()))?,

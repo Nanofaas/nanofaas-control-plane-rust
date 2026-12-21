@@ -372,6 +372,7 @@ const SCALING_INPUTS: &[(&str, &str)] = &[
 #[cfg(feature = "k8s-deployment-provider")]
 const PROVIDER_INPUTS: &[(&str, &str)] = &[
     ("nanofaas.k8s.namespace", "NANOFAAS_K8S_NAMESPACE"),
+    ("nanofaas.k8s.app-armor", "NANOFAAS_K8S_APPARMOR"),
     (
         "nanofaas.k8s.image-pull-policy",
         "NANOFAAS_K8S_IMAGEPULLPOLICY",
@@ -748,6 +749,11 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
         property: "nanofaas.offload.target-url",
         env: "NANOFAAS_OFFLOAD_TARGETURL",
         area: "the private ordinary-offload-preview feature",
+    },
+    UnsupportedInput {
+        property: "nanofaas.k8s.app-armor",
+        env: "NANOFAAS_K8S_APPARMOR",
+        area: "the k8s-deployment-provider module (not built in the core-only binary)",
     },
     UnsupportedInput {
         property: "nanofaas.k8s.namespace",
@@ -1470,6 +1476,10 @@ fn apply_canonical_value(
             // Java preserves the raw configured value; a blank value falls
             // through to POD_NAMESPACE in the provider namespace resolution.
             state.config.k8s_namespace = Some(value.to_string());
+        }
+        #[cfg(feature = "k8s-deployment-provider")]
+        "nanofaas.k8s.app-armor" => {
+            state.config.k8s_app_armor = parse_spring_bool(source, value)?;
         }
         #[cfg(feature = "k8s-deployment-provider")]
         "nanofaas.k8s.image-pull-policy" => {
@@ -3660,6 +3670,8 @@ mod tests {
                 &[("NANOFAAS_K8S_IMAGEPULLPOLICY", "IfNotPresent")],
             );
             assert_eq!(policy.k8s_image_pull_policy.as_deref(), Some("Never"));
+            assert!(!policy.k8s_app_armor);
+            assert!(parse_ok(&[], &[("NANOFAAS_K8S_APPARMOR", "true")]).k8s_app_armor);
         }
         #[cfg(not(feature = "k8s-deployment-provider"))]
         assert!(

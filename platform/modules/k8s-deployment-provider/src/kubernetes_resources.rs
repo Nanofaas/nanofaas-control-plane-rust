@@ -33,6 +33,7 @@ pub use super::api::BuildError;
 
 pub struct KubernetesResourceBuilder {
     image_pull_policy: String,
+    app_armor: bool,
 }
 
 impl KubernetesResourceBuilder {
@@ -41,7 +42,30 @@ impl KubernetesResourceBuilder {
             Some(value) if !java_is_blank(value) => value.to_string(),
             _ => "Always".to_string(),
         };
-        Self { image_pull_policy }
+        Self {
+            image_pull_policy,
+            app_armor: false,
+        }
+    }
+
+    pub fn with_app_armor(mut self, enabled: bool) -> Self {
+        self.app_armor = enabled;
+        self
+    }
+
+    fn security_context(&self) -> k8s_openapi::api::core::v1::PodSecurityContext {
+        use k8s_openapi::api::core::v1::{AppArmorProfile, PodSecurityContext, SeccompProfile};
+        PodSecurityContext {
+            seccomp_profile: Some(SeccompProfile {
+                type_: "RuntimeDefault".into(),
+                ..Default::default()
+            }),
+            app_armor_profile: self.app_armor.then(|| AppArmorProfile {
+                type_: "RuntimeDefault".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
     }
 
     pub fn validation_pod(&self, spec: &FunctionSpec) -> k8s_openapi::api::core::v1::Pod {
@@ -62,6 +86,7 @@ impl KubernetesResourceBuilder {
                 ..ObjectMeta::default()
             },
             spec: Some(PodSpec {
+                security_context: Some(self.security_context()),
                 containers: vec![Container {
                     name: "validate".to_string(),
                     image: spec.image.clone(),
@@ -88,6 +113,7 @@ impl KubernetesResourceBuilder {
                 ..Default::default()
             }),
             spec: Some(PodSpec {
+                security_context: Some(self.security_context()),
                 containers: vec![Container {
                     name: FUNCTION_CONTAINER_NAME.to_string(),
                     image: spec.image.clone(),
