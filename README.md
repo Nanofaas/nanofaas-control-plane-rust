@@ -474,3 +474,18 @@ cinque cicli di registrazione/rimozione, RSS mediano finale circa **6,2 MiB BASI
 e **11,3 MiB con istogrammi**. Non è una misura del port completo sotto carico.
 
 Il [checkpoint release `46c82bc`](docs/testing/m4-core-release-checkpoint.md) aggiorna le misure: core **7,18 MiB**, code e controller **7,64 MiB**. Il core BASIC osserva **5,58 MiB RSS mediana** dopo 64 registrazioni inattive e uno scrape; la composizione con controller osserva fino a **11,29 MiB** durante gli scrape del protocollo ripetuto. Sono diagnostici locali senza carico di invocazioni. Il [checkpoint `java-default` successivo](docs/testing/composition-progress.md#release-core-e-java-default) include il provider Kubernetes e prova invocazioni su API simulata.
+
+## Kubernetes function isolation
+
+The Kubernetes provider requests the runtime default seccomp profile for
+both image validation pods and managed function pods. Test workloads that
+need unusual system calls before upgrading. Existing pods keep their
+settings until replaced.
+
+Set `NANOFAAS_K8S_APPARMOR=true` on the control plane to also request
+the runtime default AppArmor profile. Leave it unset for mixed clusters.
+Use Kubernetes 1.31 or newer with AppArmor enabled on every eligible Linux
+node before opting in. An explicit profile can prevent pod admission on
+unsupported nodes. Verify the pod's `spec.securityContext` after rollout.
+These settings do not isolate tenants or change standalone runtimes.
+See the [Kubernetes security context guide](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/).

@@ -5,8 +5,8 @@
 //! fixture itself; expected resources are never copied into this module. All
 //! recorded inputs, including null imagePullSecret elements, are now
 //! representable by the standard nullable-element binding. Deployment rows
-//! predate the removal of warm callbacks, so the comparison drops only that
-//! obsolete environment variable from the historical reference.
+//! predate callback removal and the default seccomp profile. Normalize these
+//! two changes in the historical reference.
 
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{Container, PodSpec, Service};
@@ -277,6 +277,9 @@ fn pod_spec(deployment: &Deployment) -> &PodSpec {
 fn assert_serialized<T: serde::Serialize>(id: &str, label: &str, actual: &T, expected: &Value) {
     let actual = serde_json::to_value(actual).expect("serialize resource");
     let mut expected = expected.clone();
+    if let Some(pod) = expected.pointer_mut("/spec/template/spec") {
+        pod["securityContext"] = json!({"seccompProfile": {"type": "RuntimeDefault"}});
+    }
     if let Some(env) = expected
         .pointer_mut("/spec/template/spec/containers/0/env")
         .and_then(Value::as_array_mut)
@@ -435,6 +438,30 @@ fn matches_all_published_resource_builder_rows() {
 
     assert_eq!(accounted, 59);
     assert_eq!(exceptions, 2);
+}
+
+#[test]
+fn operator_profiles_apply_to_validation_and_deployment() {
+    for enabled in [false, true] {
+        let builder = KubernetesResourceBuilder::new(None).with_app_armor(enabled);
+        let spec = minimal_spec();
+        let validation = builder.validation_pod(&spec).spec.unwrap();
+        let deployment = builder.deployment(&spec).unwrap();
+        for pod in [&validation, pod_spec(&deployment)] {
+            let security = pod.security_context.as_ref().unwrap();
+            assert_eq!(
+                security.seccomp_profile.as_ref().unwrap().type_,
+                "RuntimeDefault"
+            );
+            assert_eq!(
+                security
+                    .app_armor_profile
+                    .as_ref()
+                    .map(|p| p.type_.as_str()),
+                enabled.then_some("RuntimeDefault")
+            );
+        }
+    }
 }
 
 #[test]
