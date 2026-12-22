@@ -678,6 +678,40 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
     .unwrap();
     assert!(record.attempts.is_empty());
 
+    // A template update replaces exact attempts once and preserves the desired count.
+    assert_eq!(put_replicas(&router, name, 1).await.0, 200);
+    let identity = || {
+        let entries = catalog.load(LIMITS).unwrap();
+        let metadata = &entries[0].deployment_metadata;
+        assert_eq!(metadata.desired_replicas, Some(1));
+        assert!(
+            !metadata
+                .deployment_objects
+                .contains_key("containerdTemplateUpdate")
+        );
+        read(&metadata.deployment_objects, LIMITS.max_bytes)
+            .unwrap()
+            .unwrap()
+            .attempts[&1]
+            .identity
+            .container_id
+            .clone()
+    };
+    let original = identity();
+    let mut applied = None;
+    for _ in 0..2 {
+        let request = Request::patch(format!("/v1/functions/{name}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"env":{"REVISION":"two"}}"#))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        assert_replica_counts(&router, name, 1, 1).await;
+        let new_id = identity();
+        assert_ne!(original, new_id);
+        assert_eq!(applied.get_or_insert_with(|| new_id.clone()), &new_id);
+    }
+    assert_eq!(put_replicas(&router, name, 0).await.0, 200);
     shutdown(state).await;
     std::fs::remove_file(path).unwrap();
 }

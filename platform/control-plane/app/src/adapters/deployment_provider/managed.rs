@@ -1,8 +1,8 @@
 //! Selects the lifecycle used by the catalog for Kubernetes and Docker.
 
 use crate::deployment_result::{
-    DeploymentTarget, LifecycleOperationFailed, ManagedLifecycle, ProvisionFailure,
-    ProvisionResult, RegistrationFailure,
+    DeploymentTarget, DeploymentUpdate, LifecycleOperationFailed, ManagedLifecycle,
+    ProvisionFailure, ProvisionResult, RegistrationFailure,
 };
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
@@ -77,17 +77,30 @@ impl ManagedLifecycle for ManagedBackend<'_> {
     async fn update_spec(
         &self,
         target: DeploymentTarget<'_>,
-        _rollout: bool,
+        update: DeploymentUpdate,
     ) -> Result<(), LifecycleOperationFailed> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(provider) => provider
-                .update_spec(target.spec)
-                .await
-                .map_err(|_| LifecycleOperationFailed),
+            Self::Kubernetes(provider) => {
+                provider
+                    .update_spec(target.spec)
+                    .await
+                    .map_err(|_| LifecycleOperationFailed)?;
+                if update == DeploymentUpdate::ConfirmRollout {
+                    provider
+                        .await_rollout(target.spec)
+                        .await
+                        .map_err(|_| LifecycleOperationFailed)?;
+                }
+                Ok(())
+            }
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
-                .update_spec(target.spec, target.desired_replicas, _rollout)
+                .update_spec(
+                    target.spec,
+                    target.desired_replicas,
+                    update != DeploymentUpdate::Tuning,
+                )
                 .await
                 .map_err(|_| LifecycleOperationFailed),
         }

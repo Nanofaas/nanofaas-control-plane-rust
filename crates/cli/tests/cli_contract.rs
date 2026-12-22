@@ -635,9 +635,9 @@ fn function_update_checks_the_contract_and_sends_only_mutable_fields() {
     let temp = TempDir::new();
     let patch = temp.write(
         "update.yaml",
-        "timeoutMs: 45000\nmaxRetries: null\nconcurrency: '3'\nconcurrencyControl:\n  mode: FIXED\n",
+        "image: img:v2\nenv: {}\ntimeoutMs: 45000\nmaxRetries: null\nconcurrency: '3'\nconcurrencyControl:\n  mode: FIXED\n",
     );
-    let immutable = temp.write("image.yaml", "image: changed\n");
+    let immutable = temp.write("queue.yaml", "queueSize: 10\n");
     let empty = temp.write("empty.yaml", "maxRetries: null\n");
     let contract = || FakeResponse::body(200, FUNCTION_MANAGEMENT_SPEC.as_bytes().to_vec());
     let server = FakeServer::start(vec![
@@ -687,7 +687,9 @@ fn function_update_checks_the_contract_and_sends_only_mutable_fields() {
     assert_eq!(requests[4].method, "PATCH");
     assert_eq!(requests[4].target, "/v1/functions/echo%20name");
     let body = requests[4].json();
-    assert_eq!(body.as_object().unwrap().len(), 3);
+    assert_eq!(body.as_object().unwrap().len(), 5);
+    assert_eq!(body["image"], "img:v2");
+    assert_eq!(body["env"], json!({}));
     assert_eq!(body["timeoutMs"], 45000);
     assert_eq!(body["concurrency"], 3);
     assert_eq!(body["concurrencyControl"]["mode"], "FIXED");
@@ -2338,7 +2340,10 @@ fn apply_ignores_derived_deployment_endpoint_and_equivalent_control_defaults() {
 #[test]
 fn apply_replace_restores_managed_spec_and_replica_count_after_registration_failure() {
     let home = TempDir::new();
-    let file = home.write("spec.yaml", "name: echo\nimage: example/new:1\n");
+    let file = home.write(
+        "spec.yaml",
+        "name: echo\nimage: example/new:1\nqueueSize: 4096\n",
+    );
     let mut previous = function_details("echo", "example/old:1");
     previous["requestedExecutionMode"] = json!("DEPLOYMENT");
     previous["effectiveExecutionMode"] = json!("DEPLOYMENT");

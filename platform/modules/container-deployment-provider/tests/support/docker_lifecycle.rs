@@ -1869,6 +1869,7 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
                 timeout_ms: None,
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await

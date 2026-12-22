@@ -37,7 +37,7 @@ use tokio::time::{Instant, sleep};
 use super::cli_container::CliError;
 use super::container_cleanup::{CleanupFailure, cleanup_owned};
 use super::container_names::{
-    ContainerHandle, ContainerIdentity, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica,
+    ContainerHandle, ContainerIdentity, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, TEMPLATE_LABEL,
 };
 use super::docker_engine::{DockerEngineError, ReplicaAddressing, RunContainerSpec};
 use super::docker_runtime::{DockerRuntime, RuntimeError};
@@ -197,7 +197,7 @@ struct ObservedReplica {
     name: String,
     base_url: String,
     ready: bool,
-    timeout_ms: Option<i32>,
+    template: String,
     /// The physical occupancy owner for a one-shot replica. Occupancy is never
     /// mirrored outside this slot.
     slot: Option<Arc<OneShotReplica>>,
@@ -807,6 +807,7 @@ impl DockerProvider {
 
         let mut candidates: BTreeMap<i32, ObservedReplica> = BTreeMap::new();
         let mut remove: Vec<(OwnedReplica, Option<Arc<OneShotReplica>>)> = Vec::new();
+        let desired_template = template_fingerprint(spec);
         for replica in discovered {
             if self.one_shot && !replica.running {
                 return Err(DockerProviderError::InvalidSpec(format!(
@@ -825,9 +826,23 @@ impl DockerProvider {
                 incarnation = Some(proof);
             }
             let in_range = replica.running && replica.replica_index <= desired_replicas;
-            let timeout_matches = !in_range
-                || self.runtime.container_timeout_ms(&replica.id).await? == spec.timeout_ms;
-            if !in_range || !timeout_matches {
+            let matches = if in_range {
+                let config = self.runtime.inspect_config(&replica.id).await?;
+                // Older NanoFaaS containers predate the template label. Keep the
+                // timeout proof and reject a known image mismatch on those only.
+                let label = config
+                    .labels
+                    .as_ref()
+                    .and_then(|labels| labels.get(TEMPLATE_LABEL));
+                config.timeout_ms == spec.timeout_ms
+                    && match label {
+                        Some(applied) => applied == &desired_template,
+                        None => config.image.is_none() || config.image == spec.image,
+                    }
+            } else {
+                false
+            };
+            if !matches {
                 // A tracked matching Engine ID owns admission and must be
                 // fenced. An untracked excess replica has no provider slot;
                 // its read-only idle proof is sufficient for removal.
@@ -879,7 +894,7 @@ impl DockerProvider {
                     name: replica.name,
                     base_url,
                     ready: true,
-                    timeout_ms: spec.timeout_ms,
+                    template: desired_template.clone(),
                     slot,
                 },
             );
@@ -1133,7 +1148,7 @@ impl DockerProvider {
             let current: BTreeMap<_, _> = state
                 .replicas
                 .iter()
-                .map(|(&index, replica)| (index, replica.timeout_ms))
+                .map(|(&index, replica)| (index, replica.template.clone()))
                 .collect();
             (current, state.pool.clone())
         };
@@ -1143,9 +1158,10 @@ impl DockerProvider {
             return Err(DockerProviderError::Cleanup(cleanup_failures));
         }
 
+        let desired_template = template_fingerprint(spec);
         let mut outstanding = (1..=desired_replicas)
             .rev()
-            .filter(|index| current.get(index) != Some(&spec.timeout_ms));
+            .filter(|index| current.get(index) != Some(&desired_template));
         if let Some(first) = outstanding.next() {
             let image = image(spec)?;
             self.runtime.ensure_image(image).await?;
@@ -1227,7 +1243,7 @@ impl DockerProvider {
                 name: handle.name,
                 base_url: handle.base_url,
                 ready: true,
-                timeout_ms: spec.timeout_ms,
+                template: template_fingerprint(spec),
                 slot,
             },
         );
@@ -1312,7 +1328,7 @@ impl DockerProvider {
                         name: format!("{}-r{index}", self.identity.prefix()),
                         base_url,
                         ready: true,
-                        timeout_ms: spec.timeout_ms,
+                        template: template_fingerprint(spec),
                         slot: None,
                     },
                 )
@@ -1644,7 +1660,7 @@ impl DockerProvider {
                     name: handle.name.clone(),
                     base_url: handle.base_url.clone(),
                     ready: true,
-                    timeout_ms: spec.timeout_ms,
+                    template: template_fingerprint(spec),
                     slot,
                 },
             ));
@@ -1712,7 +1728,7 @@ impl DockerProvider {
             image: image.to_owned(),
             command: spec.command.clone().unwrap_or_default(),
             env: runtime_environment(spec).into_iter().collect(),
-            labels: labels(&self.identity, index),
+            labels: labels(&self.identity, index, template_fingerprint(spec)),
             resources: spec.resources.clone(),
             bind_host,
             host_port,
@@ -1821,10 +1837,33 @@ fn image(spec: &FunctionSpec) -> Result<&str, DockerProviderError> {
         .ok_or_else(|| DockerProviderError::InvalidSpec("image is required".to_owned()))
 }
 
-fn labels(identity: &ContainerIdentity, index: i32) -> BTreeMap<String, String> {
+/// Same encoding as Java LocalManagedDeploymentProvider. Never expose raw
+/// environment values through Docker labels, logs or discovery errors.
+fn template_fingerprint(spec: &FunctionSpec) -> String {
+    use aws_lc_rs::digest::{Context, SHA256};
+    use std::fmt::Write;
+    let mut hash = Context::new(&SHA256);
+    hash.update(spec.image.as_deref().unwrap_or_default().as_bytes());
+    let mut env = runtime_environment(spec);
+    env.sort_unstable_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
+    for (key, value) in env {
+        hash.update(&[0]);
+        hash.update(key.as_bytes());
+        hash.update(&[0]);
+        hash.update(value.as_bytes());
+    }
+    let mut fingerprint = String::with_capacity(64);
+    for byte in hash.finish().as_ref() {
+        write!(fingerprint, "{byte:02x}").expect("writing to a String");
+    }
+    fingerprint
+}
+
+fn labels(identity: &ContainerIdentity, index: i32, template: String) -> BTreeMap<String, String> {
     BTreeMap::from([
         (MANAGED_LABEL.to_owned(), "true".to_owned()),
         (FUNCTION_LABEL.to_owned(), identity.label().to_owned()),
         (REPLICA_LABEL.to_owned(), index.to_string()),
+        (TEMPLATE_LABEL.to_owned(), template),
     ])
 }

@@ -14,13 +14,10 @@ use crate::kubernetes_resources::{
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::core::v1::{EnvVar, Service};
+use k8s_openapi::api::core::v1::{Container, Service};
 use kube::Client;
-use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use nanofaas_core_api::java_text::java_is_blank;
-use nanofaas_execution_runtime::container_env::{
-    HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV,
-};
 use nanofaas_execution_runtime::deployment::{
     ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
     NodeImage, ReplicaStatus,
@@ -491,48 +488,49 @@ impl KubernetesResourceManager {
         builder: &KubernetesResourceBuilder,
         spec: &FunctionSpec,
     ) -> Result<(), ResourceOperationError> {
-        let Some(container) = deployment
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.template.spec.as_ref())
-            .and_then(|pod| {
-                pod.containers
-                    .iter()
-                    .find(|c| c.name == FUNCTION_CONTAINER_NAME)
-            })
-        else {
+        let desired_env = builder.environment(spec);
+        let (_, current) = function_container(deployment)?;
+        if current.image == spec.image && current.env.as_ref() == Some(&desired_env) {
             return Ok(());
+        }
+
+        let Some(fresh) = api.get_opt(name).await? else {
+            return Err(ResourceOperationError::InvalidResource(
+                "Deployment disappeared between reads",
+            ));
         };
+        let (index, current) = function_container(&fresh)?;
 
-        // Repair catalog-owned timeouts and retire the callback URL injected by
-        // older releases. Merge by name to preserve the rest of the Pod template.
-        let live = container.env.as_deref().unwrap_or_default();
-        let mut updates: Vec<_> = builder
-            .environment(spec)
-            .into_iter()
-            .filter(|env| matches!(env.name.as_str(), TIMEOUT_ENV | HANDLER_TIMEOUT_ENV))
-            .filter(|desired| !live.contains(desired))
-            .map(|env| json!({"name": env.name, "value": env.value, "valueFrom": null}))
-            .collect();
-        if live.iter().any(|env| env.name == LEGACY_CALLBACK_ENV) {
-            updates.push(json!({"name": LEGACY_CALLBACK_ENV, "$patch": "delete"}));
+        let mut patch = Vec::new();
+        if let Some(resource_version) = fresh.metadata.resource_version.as_deref() {
+            patch.push(json!({
+                "op": "add",
+                "path": "/metadata/resourceVersion",
+                "value": resource_version,
+            }));
         }
-        if updates.is_empty() {
-            return Ok(());
+        if current.image != spec.image {
+            patch.push(json!({
+                "op": "add",
+                "path": format!("/spec/template/spec/containers/{index}/image"),
+                "value": spec.image,
+            }));
+        }
+        if current.env.as_ref() != Some(&desired_env) {
+            patch.push(json!({
+                "op": "add",
+                "path": format!("/spec/template/spec/containers/{index}/env"),
+                "value": desired_env,
+            }));
         }
 
-        let version = deployment.metadata.resource_version.as_deref().ok_or(
-            ResourceOperationError::InvalidResource("Deployment resourceVersion missing"),
-        )?;
-        let patch = json!({
-            "metadata": {"resourceVersion": version},
-            "spec": {"template": {"spec": {"containers": [{
-                "name": FUNCTION_CONTAINER_NAME,
-                "env": updates,
-            }]}}},
-        });
-        api.patch(name, &PatchParams::default(), &Patch::Strategic(patch))
-            .await?;
+        let url = format!("{}/{}", api.resource_url(), name);
+        let request = hyper::Request::patch(url)
+            .header(hyper::header::ACCEPT, "application/json")
+            .header(hyper::header::CONTENT_TYPE, "application/json-patch+json")
+            .body(serde_json::to_vec(&patch).expect("JSON patch serializes"))
+            .map_err(|_| ResourceOperationError::InvalidResource("invalid Deployment URL"))?;
+        self.client.request::<Deployment>(request).await?;
         Ok(())
     }
 
@@ -598,59 +596,61 @@ impl KubernetesResourceManager {
         })
     }
 
-    /// Gives the function's pods the environment its spec derives. The first
-    /// GET is a no-op when the Deployment is missing or the first container's
-    /// env already equals the desired env. Otherwise Java's fresh second read
-    /// is preserved and a field-scoped JSON Patch replaces only the env (or
-    /// sends the resourceVersion-only patch when the env became equal). Errors
-    /// propagate without retry or read-after-write.
+    /// Re-read before editing, as Fabric8 does. Bind the container index and
+    /// resource version to the same snapshot so retries preserve sidecars.
     pub(crate) async fn update_pod_environment(
         &self,
         builder: &KubernetesResourceBuilder,
         spec: &FunctionSpec,
     ) -> Result<(), ResourceOperationError> {
-        let desired_env = builder.environment(spec);
         let name = resource_name(spec.name.as_deref().unwrap_or_default());
         let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
 
         let Some(first) = api.get_opt(&name).await? else {
-            return Ok(());
-        };
-        if first_container_env(&first)? == Some(&desired_env) {
-            return Ok(());
-        }
-
-        let Some(fresh) = api.get_opt(&name).await? else {
             return Err(ResourceOperationError::InvalidResource(
-                "Deployment disappeared between reads",
+                "Managed Deployment missing",
             ));
         };
-        let fresh_env = first_container_env(&fresh)?;
+        self.reconcile_function_environment(&api, &name, &first, builder, spec)
+            .await
+    }
 
-        let mut patch = Vec::new();
-        if let Some(resource_version) = fresh.metadata.resource_version.as_deref() {
-            patch.push(json!({
-                "op": "add",
-                "path": "/metadata/resourceVersion",
-                "value": resource_version,
-            }));
-        }
-        if fresh_env != Some(&desired_env) {
-            patch.push(json!({
-                "op": "add",
-                "path": "/spec/template/spec/containers/0/env",
-                "value": desired_env,
-            }));
-        }
+    /// A ready count alone can describe the old ReplicaSet. Require a fully
+    /// observed generation, the requested template, and no old replicas.
+    pub(crate) async fn await_rollout(
+        &self,
+        builder: &KubernetesResourceBuilder,
+        spec: &FunctionSpec,
+    ) -> Result<i32, ResourceOperationError> {
+        let api = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace);
+        let name = resource_name(spec.name.as_deref().unwrap_or_default());
+        let env = builder.environment(spec);
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let current = api.get(&name).await?;
+                let (_, container) = function_container(&current)?;
+                if container.image == spec.image
+                    && container.env.as_ref() == Some(&env)
+                    && let Some(desired) = completed_replicas(&current)
+                {
+                    return Ok(desired);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .map_err(|_| ResourceOperationError::InvalidResource("Deployment rollout timed out"))?
+    }
 
-        let url = format!("{}/{}", api.resource_url(), name);
-        let request = hyper::Request::patch(url)
-            .header(hyper::header::ACCEPT, "application/json")
-            .header(hyper::header::CONTENT_TYPE, "application/json-patch+json")
-            .body(serde_json::to_vec(&patch).expect("JSON patch serializes"))
-            .map_err(|_| ResourceOperationError::InvalidResource("invalid Deployment URL"))?;
-        self.client.request::<Deployment>(request).await?;
-        Ok(())
+    pub(crate) async fn function_pods(
+        &self,
+        name: &str,
+    ) -> Result<Vec<Pod>, ResourceOperationError> {
+        let api = Api::<Pod>::namespaced(self.client.clone(), &self.namespace);
+        Ok(api
+            .list(&ListParams::default().labels(&format!("function={name}")))
+            .await?
+            .items)
     }
 
     /// Attempts all three owned deletes sequentially in Java's order (HPA,
@@ -881,9 +881,20 @@ impl KubernetesResourceManager {
     }
 }
 
-fn first_container_env(
+fn completed_replicas(deployment: &Deployment) -> Option<i32> {
+    let desired = deployment.spec.as_ref()?.replicas.unwrap_or(1);
+    let status = deployment.status.as_ref()?;
+    (desired >= 0
+        && status.observed_generation? >= deployment.metadata.generation?
+        && status.updated_replicas.unwrap_or(0) == desired
+        && status.replicas.unwrap_or(0) == desired
+        && status.available_replicas.unwrap_or(0) == desired)
+        .then_some(desired)
+}
+
+fn function_container(
     deployment: &Deployment,
-) -> Result<Option<&Vec<EnvVar>>, ResourceOperationError> {
+) -> Result<(usize, &Container), ResourceOperationError> {
     let spec = deployment
         .spec
         .as_ref()
@@ -897,11 +908,12 @@ fn first_container_env(
         .ok_or(ResourceOperationError::InvalidResource(
             "Deployment template Pod spec missing",
         ))?;
-    let container = pod_spec
+    pod_spec
         .containers
-        .first()
+        .iter()
+        .enumerate()
+        .find(|(_, container)| container.name == FUNCTION_CONTAINER_NAME)
         .ok_or(ResourceOperationError::InvalidResource(
-            "Deployment first container missing",
-        ))?;
-    Ok(container.env.as_ref())
+            "Deployment function container missing",
+        ))
 }

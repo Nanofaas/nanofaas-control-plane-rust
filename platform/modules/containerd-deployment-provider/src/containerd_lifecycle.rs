@@ -921,7 +921,15 @@ impl ScaleAttempts {
         {
             return Err(LifecycleError::DrainPending);
         }
-        drain_one_shot_attempts(config, &self.record, function, Some(admission), desired).await
+        drain_one_shot_attempts(
+            config,
+            &self.record,
+            function,
+            Some(admission),
+            desired,
+            None,
+        )
+        .await
     }
 
     /// Exact departing indexes, highest first, as the original local provider
@@ -1608,6 +1616,7 @@ impl ContainerdAdmission {
         function: &str,
         record: &AttemptsRecord,
         keep: u32,
+        replace: Option<u32>,
     ) -> Result<Option<Vec<Arc<OneShotReplica>>>, LifecycleError> {
         let functions = self
             .functions
@@ -1628,7 +1637,7 @@ impl ContainerdAdmission {
             else {
                 return Err(LifecycleError::DrainPending);
             };
-            if index <= keep {
+            if replace.map_or(index <= keep, |selected| index != selected) {
                 if attempt.phase != AttemptPhase::Published || !slot.routable() {
                     return Err(LifecycleError::DrainPending);
                 }
@@ -2171,7 +2180,7 @@ pub async fn drain_one_shot_before_removal(
         return Ok(());
     }
 
-    drain_one_shot_attempts(config, &record, function, admission, 0).await
+    drain_one_shot_attempts(config, &record, function, admission, 0, None).await
 }
 
 async fn drain_one_shot_attempts(
@@ -2180,11 +2189,12 @@ async fn drain_one_shot_attempts(
     function: &str,
     admission: Option<&ContainerdAdmission>,
     keep: u32,
+    replace: Option<u32>,
 ) -> Result<(), LifecycleError> {
     let probe = ReadinessProbe::new().map_err(|_| LifecycleError::DrainPending)?;
     let deadline = tokio::time::Instant::now() + config.readiness_timeout;
     let slots = admission
-        .map(|admission| admission.fence_one_shot(function, record, keep))
+        .map(|admission| admission.fence_one_shot(function, record, keep, replace))
         .transpose()?
         .flatten();
     if keep != 0 && slots.is_none() {
@@ -2200,8 +2210,10 @@ async fn drain_one_shot_attempts(
     // Startup can leave a function unavailable without local slots. A live
     // owned task still needs positive SDK proof, even when nobody can route to it.
     tokio::time::timeout_at(deadline, async {
-        use std::ops::Bound::{Excluded, Unbounded};
-        for (_, attempt) in record.attempts.range((Excluded(keep), Unbounded)) {
+        for (&index, attempt) in &record.attempts {
+            if replace.map_or(index <= keep, |selected| index != selected) {
+                continue;
+            }
             if slots
                 .iter()
                 .any(|slot| slot.engine_id() == attempt.identity.container_id)

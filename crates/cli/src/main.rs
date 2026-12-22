@@ -124,7 +124,7 @@ Deleting a missing function is a success.
 const HELP_UPDATE: &str = "\
 Usage: nanofaas fn update <name> -f <path>
 
-Updates concurrency, timeoutMs, maxRetries or concurrencyControl.
+Updates concurrency, timeoutMs, maxRetries or concurrencyControl. Managed deployments also accept image and env.
 ";
 
 const HELP_REPLICAS: &str = "\

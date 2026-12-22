@@ -19,6 +19,19 @@ use std::sync::Arc;
 /// order-insensitive, matching the existing map contract.
 pub type FunctionEnv = indexmap::IndexMap<String, String>;
 
+pub const TIMEOUT_ENV: &str = "TIMEOUT_MS";
+pub const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
+pub const LEGACY_CALLBACK_ENV: &str = "CALLBACK_URL";
+
+pub const RESERVED_ENV: [&str; 6] = [
+    "FUNCTION_NAME",
+    "WARM",
+    TIMEOUT_ENV,
+    "EXECUTION_MODE",
+    "WATCHDOG_CMD",
+    LEGACY_CALLBACK_ENV,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionMode {
@@ -228,6 +241,16 @@ pub struct FunctionResponse {
     pub offload: Option<OffloadPolicy>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deployment_objects: BTreeMap<String, String>,
+}
+
+impl FunctionResponse {
+    pub fn managed_deployment(&self) -> bool {
+        self.effective_execution_mode == ExecutionMode::Deployment
+            && self
+                .deployment_backend
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

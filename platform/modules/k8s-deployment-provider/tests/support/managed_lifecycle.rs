@@ -504,13 +504,86 @@ async fn completing_one_pending_removal_preserves_other_recovery_records() {
     std::fs::remove_file(path).unwrap();
 }
 
+fn retry_rollout(fixture: &Fixture) {
+    // The failed PATCH left the original template visible until the retry.
+    for _ in 0..2 {
+        fixture.push(
+            "GET",
+            DEPLOYMENT_PATH,
+            Reply::Json(
+                200,
+                deployment_json(&spec(Some(1), Some(30_000)), 1, 1, 1, 1),
+            ),
+        );
+    }
+    let mut rolled = deployment_json(&spec(Some(1), Some(50_000)), 1, 1, 2, 2);
+    rolled["status"] =
+        json!({"replicas":1,"updatedReplicas":1,"availableReplicas":1,"observedGeneration":2});
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, rolled));
+    fixture.push_contains("GET","pods?&labelSelector=function%3Decho",Reply::Json(200,json!({
+        "apiVersion":"v1","kind":"PodList","metadata":{},"items":[{"metadata":{},"status":{"podIP":"10.0.0.2"}}]
+    })));
+}
+
+#[tokio::test]
+async fn api_template_failure_is_visible_on_get() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let fixture = Fixture::start().await;
+    set_initial_view(&fixture, vec![], vec![], None);
+    let initial = spec(Some(1), Some(30_000));
+    provision_replies(&fixture, &initial);
+    fixture.set_method_reply(
+        "GET",
+        DEPLOYMENT_PATH,
+        Reply::Json(200, deployment_json(&initial, 1, 1, 1, 1)),
+    );
+    fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Status(500));
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let resolved = resolve(initial, config.function_defaults, config.max_lifetime).unwrap();
+    let state = AppState::new_with_managed_provider(config, Arc::new(provider(&fixture)))
+        .await
+        .unwrap();
+    state.register_function(resolved).await.unwrap();
+    let router = crate::api::router(state.clone());
+    let request = Request::patch("/v1/functions/echo")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"env":{"REVISION":"two"}}"#))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), 409);
+    let get = Request::get("/v1/functions/echo")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(get).await.unwrap();
+    assert_eq!(response.headers()["X-Nanofaas-Update-Pending"], "true");
+    assert_eq!(state.get_function(FUNCTION).unwrap().env["REVISION"], "two");
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn api_patch_replays_failed_application_once() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
     let fixture = Fixture::start().await;
-    set_initial_view(&fixture, vec![], vec![], None);
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.2"], Some(true))],
+            "1",
+        )],
+        vec![],
+        None,
+    );
     let initial = spec(Some(1), Some(30_000));
     provision_replies(&fixture, &initial);
     fixture.set_method_reply(
@@ -538,6 +611,9 @@ async fn api_patch_replays_failed_application_once() {
     state.register_function(resolved).await.unwrap();
     let router = crate::api::router(state.clone());
     for (status, count) in [(500, 1), (200, 2), (200, 2)] {
+        if status == 200 && deployment_patches(&fixture) == 1 {
+            retry_rollout(&fixture);
+        }
         let request = Request::patch("/v1/functions/echo")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"timeoutMs":50000}"#))
@@ -554,6 +630,12 @@ async fn api_patch_replays_failed_application_once() {
             count
         );
     }
+    assert!(
+        fixture
+            .requests()
+            .iter()
+            .any(|r| r.path().contains("pods?&labelSelector=function%3Decho") && r.method == "GET")
+    );
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     fixture.shutdown().await;
@@ -3558,7 +3640,12 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
     let fixture = Fixture::start().await;
     set_initial_view(
         &fixture,
-        vec![],
+        vec![slice_json(
+            "slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.2"], Some(true))],
+            "1",
+        )],
         vec![],
         Some(Arc::new(AtomicUsize::new(0))),
     );
@@ -3605,6 +3692,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
                 timeout_ms: Some(30_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -3626,6 +3714,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
                 timeout_ms: Some(50_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -3640,6 +3729,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
     assert_eq!(deployment_patches(&fixture), 1);
 
     // The identical PATCH replays once because the volatile marker is pending.
+    retry_rollout(&fixture);
     state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterFileSync);
     let reapplied = state
         .update_function(
@@ -3649,6 +3739,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
                 timeout_ms: Some(50_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -3670,6 +3761,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
                 timeout_ms: Some(50_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -3689,6 +3781,7 @@ async fn managed_patch_commits_durable_spec_before_failed_remote_apply() {
                 timeout_ms: Some(51_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await;
@@ -3708,7 +3801,12 @@ async fn pending_patch_and_scale_replay_only_the_latest_durable_intent() {
     let fixture = Fixture::start().await;
     set_initial_view(
         &fixture,
-        vec![],
+        vec![slice_json(
+            "slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.2"], Some(true))],
+            "1",
+        )],
         vec![],
         Some(Arc::new(AtomicUsize::new(0))),
     );
@@ -3750,6 +3848,7 @@ async fn pending_patch_and_scale_replay_only_the_latest_durable_intent() {
                 timeout_ms: Some(timeout_ms),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
     };
@@ -3774,6 +3873,7 @@ async fn pending_patch_and_scale_replay_only_the_latest_durable_intent() {
 
     // Both failed applications can be retried without saving the same intent again.
     state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterFileSync);
+    retry_rollout(&fixture);
     update(50_000).await.unwrap();
     state.scale_function(FUNCTION, 3).await.unwrap();
     let applied = fixture.requests();
@@ -3867,6 +3967,7 @@ async fn managed_patch_precommit_failure_does_not_touch_provider() {
                 timeout_ms: Some(50_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -3890,6 +3991,7 @@ async fn managed_patch_precommit_failure_does_not_touch_provider() {
                 timeout_ms: Some(50_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await
@@ -4789,6 +4891,7 @@ async fn mixed_managed_external_mutations_serialize_across_gated_provider_io() {
                         timeout_ms: Some(50_000),
                         max_retries: None,
                         concurrency_control: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -4814,6 +4917,7 @@ async fn mixed_managed_external_mutations_serialize_across_gated_provider_io() {
                         timeout_ms: Some(40_000),
                         max_retries: None,
                         concurrency_control: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -4888,6 +4992,7 @@ async fn mixed_managed_external_mutations_serialize_across_gated_provider_io() {
                         timeout_ms: Some(60_000),
                         max_retries: None,
                         concurrency_control: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -5072,6 +5177,7 @@ async fn failed_rollback_reconcile_keeps_managed_record_hidden() {
                 timeout_ms: Some(40_000),
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await;

@@ -42,11 +42,11 @@ use std::time::Duration;
 
 use nanofaas_protocol::ResourceSpec;
 
+use super::container_names::InspectedConfig;
 use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
 use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
-use nanofaas_execution_runtime::container_env::inspected_timeout_ms;
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 use nanofaas_execution_runtime::cpu_quantity::millicores as shared_millicores;
 
@@ -258,25 +258,22 @@ impl CliContainerRuntime {
     }
 
     pub async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, CliError> {
+        Ok(self.inspect_config(id).await?.timeout_ms)
+    }
+
+    pub(crate) async fn inspect_config(&self, id: &str) -> Result<InspectedConfig, CliError> {
         validate_container_id(id)?;
         let output = self
             .run_success(
                 "container inspect",
-                [
-                    "container",
-                    "inspect",
-                    "--format",
-                    "{{json .Config.Env}}",
-                    id,
-                ]
-                .into_iter()
-                .map(OsString::from)
-                .collect(),
+                ["container", "inspect", "--format", "{{json .Config}}", id]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
             )
             .await?;
         let invalid = || CliError::InvalidSpec("invalid inspected container timeout".into());
-        let env: Vec<String> = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
-        inspected_timeout_ms(&env).ok_or_else(invalid)
+        serde_json::from_slice(&output.stdout).map_err(|_| invalid())
     }
 
     /// Authoritative inventory: full Engine IDs plus names and states. The

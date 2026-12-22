@@ -143,9 +143,11 @@ async fn patch_rejects_immutable_and_invalid_fields_without_partial_mutation() {
         &[],
         &[],
     )
-    .await
-    .json();
+    .await;
+    assert_eq!(original.header("X-Nanofaas-Update-Pending"), Some("false"));
+    let original = original.json();
     for invalid in [
+        json!({"env":{},"concurrency":8}),
         json!({"concurrency":8,"queueSize":9}),
         json!({"image":"replacement"}),
         json!({"concurrency":0}),

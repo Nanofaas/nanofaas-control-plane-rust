@@ -97,6 +97,13 @@ pub(super) async fn plan_startup_restore(
             .map_err(|error| error.to_string())?;
     }
 
+    // A restart between the template save and drain must never readopt old processes.
+    let stale = match objects.get(nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE) {
+        Some(phase) => {
+            super::scale::stale_through(phase).ok_or("invalid containerd template update phase")?
+        }
+        None => 0,
+    };
     let one_shot_probe = if supports_ordinary_dispatch(spec) || record.attempts.is_empty() {
         None
     } else {
@@ -110,7 +117,8 @@ pub(super) async fn plan_startup_restore(
             let owned = observe_idle_owned_attempt(config, attempt, probe)
                 .await
                 .map_err(|error| error.to_string())?;
-            if index <= desired
+            if index > stale
+                && index <= desired
                 && let Some(started) = owned
             {
                 let endpoint = ready_endpoint(config, started)
@@ -126,7 +134,8 @@ pub(super) async fn plan_startup_restore(
             }
             continue;
         }
-        if index <= desired
+        if index > stale
+            && index <= desired
             && let Some(member) = observe_ready_member(config, attempt)
                 .await
                 .map_err(|error| error.to_string())?
@@ -179,7 +188,10 @@ pub(super) async fn plan_startup_restore(
             record.attempts.insert(index, reserved);
         }
     }
-    let changed = !retired.is_empty() || replacement.is_some();
+    let updating = objects
+        .remove(nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE)
+        .is_some();
+    let changed = updating || !retired.is_empty() || replacement.is_some();
     if changed {
         // Check the complete record before destroying old identities.
         crate::containerd_recovery::store(objects, &record, max_bytes)

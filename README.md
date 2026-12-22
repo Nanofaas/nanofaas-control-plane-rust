@@ -212,6 +212,27 @@ salvataggio del catalogo. Prima di aggiornare, correggere con la versione
 precedente i valori fuori intervallo. Una PATCH che omette il campo o usa
 `null` mantiene il timeout corrente.
 
+Per le sole funzioni gestite, `PATCH /v1/functions/{name}` e `fn update`
+accettano anche `image` ed `env`. Per esempio, `{"image":"repo/echo:v2","env":{"REV":"2"}}`
+sostituisce l'intero ambiente utente. Usare `{}` come valore di `env` per
+svuotarlo. Campi omessi o nulli mantengono il valore precedente. Per una
+funzione `EXTERNAL` entrambi i campi producono HTTP 400, anche se la stessa
+richiesta modifica altre proprietà.
+
+GET restituisce la configurazione desiderata. Se la risposta contiene
+`X-Nanofaas-Update-Pending: true`, ripetere la stessa PATCH dopo aver corretto
+il problema del provider. Una modifica salvata ma non applicata può restituire
+`409 FUNCTION_APPLICATION_PENDING`. Anche `fn apply` reinvia il template
+esplicito di un deployment gestito per consentire il recupero.
+
+Docker verifica l'impronta di immagine e ambiente. Per container storici senza
+impronta può confrontare solo timeout e immagine disponibile. Containerd conserva
+nel catalogo il progresso della sostituzione per indice. Con una sola replica
+la funzione può essere temporaneamente indisponibile. Kubernetes riallinea il
+container `function` al catalogo anche al riavvio. Le variabili aggiunte a mano
+a quel container vengono rimosse. Per verificare la convergenza con gli
+EndpointSlice serve il permesso `list` sui Pod del namespace.
+
 Il recupero Docker accetta solo prefissi con hash del nome della funzione.
 Per containerd serve il record di proprietà con versione 2. Prima di
 aggiornare, rimuovere con il server precedente le registrazioni con prefissi

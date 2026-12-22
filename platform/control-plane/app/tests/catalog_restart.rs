@@ -861,7 +861,7 @@ async fn binary_docker_cli_restores_only_with_the_identified_adapter() {
             "",
             &running,
             &binding,
-            r#"["TIMEOUT_MS=30000"]"#,
+            r#"{"Image":"img:latest","Env":["TIMEOUT_MS=30000"]}"#,
             &running,
             &binding,
             "",
@@ -2652,6 +2652,8 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "metadata": {"name": "fn-invalid-bounds", "namespace": "probe", "generation": 1},
             "spec": {"replicas": 1, "selector": {}, "template": {"spec": {
                 "containers": [{"name": "function", "image": "unused", "env": [
+                    {"name": "FUNCTION_NAME", "value": "invalid-bounds"},
+                    {"name": "WARM", "value": "true"},
                     {"name": "TIMEOUT_MS", "value": "1000"},
                     {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "1000"}
                 ]}]
@@ -4273,6 +4275,7 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
                 .iter()
                 .any(|env| env["name"] == "TIMEOUT_MS" && env["value"] == "45000")
         );
+        let applied_env = patch[0].clone();
         for invalid in [json!({}), json!({"replicas": -1})] {
             let response = request(
                 api,
@@ -4353,13 +4356,13 @@ async fn binary_kubeconfig_runs_managed_function_in_both_catalog_modes() {
                     .find(|r| r.method == "PATCH" && r.path() == deployment)
                     .expect("startup reapplies the persisted timeout")
                     .json();
-                assert_eq!(patch["metadata"]["resourceVersion"], "31");
                 assert_eq!(
-                    patch["spec"]["template"]["spec"]["containers"][0]["env"],
-                    json!([
-                        {"name": "TIMEOUT_MS", "value": "45000", "valueFrom": null},
-                        {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "45000", "valueFrom": null}
-                    ])
+                    patch[0],
+                    json!({"op":"add","path":"/metadata/resourceVersion","value":"31"})
+                );
+                assert_eq!(
+                    patch[1], applied_env,
+                    "restore must replay the complete live template"
                 );
                 // The EndpointSlice still advertises a reachable endpoint, while
                 // the controller has yet to observe the replacement Deployment.
@@ -4499,7 +4502,14 @@ async fn listeners_open_only_after_managed_reconciliation_finishes() {
                 json!({
                     "apiVersion":"apps/v1","kind":"Deployment",
                     "metadata":{"name":"fn-managed","namespace":"probe"},
-                    "spec":{"replicas":1,"selector":{},"template":{}},
+                    "spec":{"replicas":1,"selector":{},"template":{"spec":{"containers":[{
+                        "name":"function","image":"unused","env":[
+                            {"name":"FUNCTION_NAME","value":"managed"},
+                            {"name":"WARM","value":"true"},
+                            {"name":"TIMEOUT_MS","value":"1000"},
+                            {"name":"NANOFAAS_HANDLER_TIMEOUT","value":"1000"}
+                        ]
+                    }]}}},
                     "status":{"readyReplicas":1}
                 }),
             )),

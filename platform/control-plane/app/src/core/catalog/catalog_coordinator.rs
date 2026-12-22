@@ -95,7 +95,7 @@ use crate::deployment_result::{
     feature = "container-deployment-provider"
 ))]
 use crate::deployment_result::{
-    DeploymentTarget, ManagedLifecycle, ProvisionFailure, RegistrationFailure,
+    DeploymentTarget, DeploymentUpdate, ManagedLifecycle, ProvisionFailure, RegistrationFailure,
 };
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::DockerLifecycle;
@@ -1063,7 +1063,8 @@ impl CatalogCoordinator {
                     *source,
                     config.as_ref(),
                 ))
-                .await;
+                .await
+                .map(MutationOutcome::Function);
             }
             #[cfg(any(
                 feature = "k8s-deployment-provider",
@@ -1221,7 +1222,8 @@ impl CatalogCoordinator {
                         self.max_lifetime,
                         self.max_registry_bytes,
                     )?;
-                    if changed {
+                    let pending = candidate.pending_update(&name) == Some(true);
+                    if changed || pending {
                         Planned::Function(response)
                     } else {
                         Planned::NoChange(response)
@@ -1275,6 +1277,34 @@ impl CatalogCoordinator {
             Planned::Function(_) | Planned::Removed(_) => {}
         }
 
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        let template_update = if let Planned::Function(response) = &planned
+            && is_update
+            && candidate.deployment_backend(&response.name) == Some(CONTAINERD_BACKEND_ID)
+            && candidate.pending_update(&response.name) == Some(true)
+        {
+            let config = self.containerd.as_deref().ok_or(MutationError::Provider)?;
+            let entry = candidate
+                .recovery_entry(&response.name)
+                .ok_or(MutationError::NotFound)?;
+            let replicas = entry.deployment_metadata.desired_replicas.unwrap_or(1);
+            // Resolve before touching a running replica or committing an unusable image.
+            let provider = ContainerdDriver {
+                config,
+                admission: self.invocation.containerd_admission.as_ref(),
+            };
+            let desired = u32::try_from(replicas)
+                .ok()
+                .and_then(std::num::NonZeroU32::new)
+                .ok_or(MutationError::Provider)?;
+            provider
+                .prepare(&response.image, desired, self.limits.max_bytes)
+                .await
+                .map_err(|failure| map_preparation_failure(&response.image, failure))?;
+            Some((config, replicas))
+        } else {
+            None
+        };
         let entries = candidate.catalog_entries();
         self.save_optional(entries).await?;
 
@@ -1343,10 +1373,37 @@ impl CatalogCoordinator {
 
         let outcome = match planned {
             Planned::Function(response) if is_update => {
-                Ok(MutationOutcome::Updated(UpdateResult {
-                    response,
-                    changed: true,
-                }))
+                #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+                let result = Ok(response);
+                #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+                let result = if let Some((config, replicas)) = template_update {
+                    Box::pin(self.run_containerd_scale(
+                        &response.name,
+                        replicas,
+                        ScaleSource::Explicit,
+                        config,
+                    ))
+                    .await
+                    .map_err(|error| match error {
+                        MutationError::Provider
+                        | MutationError::Registry(RegistryError::ManagedUnavailable { .. }) => {
+                            RegistryError::Pending {
+                                name: response.name.clone(),
+                                reason: "retry the deployment PATCH".into(),
+                            }
+                            .into()
+                        }
+                        other => other,
+                    })
+                } else {
+                    Ok(response)
+                };
+                result.map(|response| {
+                    MutationOutcome::Updated(UpdateResult {
+                        response,
+                        changed: true,
+                    })
+                })
             }
             Planned::Function(response) => Ok(MutationOutcome::Function(response)),
             Planned::Removed(response) => Ok(MutationOutcome::Removed(response)),
@@ -1887,16 +1944,7 @@ impl CatalogCoordinator {
         } = provider
             .prepare(&spec.image, desired, self.limits.max_bytes)
             .await
-            .map_err(|failure| match failure {
-                JournalPreparationFailure::ImagePull(details) => {
-                    MutationError::ImageRegistryUnavailable {
-                        image: spec.image.clone(),
-                        details,
-                    }
-                }
-                JournalPreparationFailure::Catalog(reason) => MutationError::SaveFailed(reason),
-                JournalPreparationFailure::Provider => MutationError::Provider,
-            })?;
+            .map_err(|failure| map_preparation_failure(&spec.image, failure))?;
         self.reserve_containerd_entry(spec, pending, "containerd attempts are pending readiness")
             .await?;
         let name = &spec.name;
@@ -2113,7 +2161,7 @@ impl CatalogCoordinator {
         replicas: i32,
         source: ScaleSource,
         config: &ContainerdConfig,
-    ) -> Result<MutationOutcome, MutationError> {
+    ) -> Result<FunctionResponse, MutationError> {
         if self.catalog.is_none() {
             return Err(MutationError::Unsupported(
                 "containerd scaling requires a durable function catalog".to_owned(),
@@ -2206,7 +2254,7 @@ impl CatalogCoordinator {
             .lock_registry()
             .get(name)
             .ok_or(MutationError::NotFound)?;
-        Ok(MutationOutcome::Function(response))
+        Ok(response)
     }
 
     /// Save one containerd entry's desired count, attempt record and endpoint,
@@ -2246,6 +2294,30 @@ impl CatalogCoordinator {
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
+    async fn validate_managed_image(
+        provider: &impl ManagedLifecycle,
+        spec: &nanofaas_protocol::FunctionSpec,
+    ) -> Result<(), MutationError> {
+        provider
+            .validate_registration(spec)
+            .await
+            .map_err(|error| match error {
+                #[cfg(all(unix, feature = "container-deployment-provider"))]
+                RegistrationFailure::Unsupported(reason) => {
+                    MutationError::Unsupported(reason.to_owned())
+                }
+                #[cfg(feature = "k8s-deployment-provider")]
+                RegistrationFailure::Image(error) => MutationError::ImageValidation {
+                    image: spec.image.clone().unwrap_or_default(),
+                    error,
+                },
+            })
+    }
+
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
     async fn run_managed_register(
         &self,
         spec: ResolvedFunctionSpec,
@@ -2263,20 +2335,7 @@ impl CatalogCoordinator {
         let generation = candidate
             .generation(&name)
             .expect("registered candidate has an identity");
-        provider
-            .validate_registration(&function_spec)
-            .await
-            .map_err(|error| match error {
-                #[cfg(all(unix, feature = "container-deployment-provider"))]
-                RegistrationFailure::Unsupported(reason) => {
-                    MutationError::Unsupported(reason.to_owned())
-                }
-                #[cfg(feature = "k8s-deployment-provider")]
-                RegistrationFailure::Image(error) => MutationError::ImageValidation {
-                    image: spec.image.clone(),
-                    error,
-                },
-            })?;
+        Self::validate_managed_image(&provider, &function_spec).await?;
         let result = match provider
             .provision(&function_spec, desired_replicas(&recovery))
             .await
@@ -2436,9 +2495,9 @@ impl CatalogCoordinator {
     ) -> Result<MutationOutcome, MutationError> {
         let mut candidate = self.lock_registry().clone();
         let pending = candidate.pending_update(name).unwrap_or(false);
-        let previous_timeout = candidate
+        let previous = candidate
             .recovery_entry(name)
-            .and_then(|entry| entry.spec.timeout_ms);
+            .ok_or(MutationError::NotFound)?;
         let UpdateResult { response, changed } = candidate.update(
             name,
             &request,
@@ -2449,55 +2508,68 @@ impl CatalogCoordinator {
         let entry = candidate
             .recovery_entry(name)
             .ok_or(MutationError::NotFound)?;
-        if !changed {
-            if pending {
-                provider
-                    .update_spec(DeploymentTarget::from(&entry), true)
-                    .await
-                    .map_err(|_| MutationError::Provider)?;
-                self.lock_registry().set_pending_update(name, false);
+        if !changed && !pending {
+            return Ok(MutationOutcome::Updated(UpdateResult { response, changed }));
+        }
+        if previous.spec.image != entry.spec.image {
+            Self::validate_managed_image(&provider, &entry.spec).await?;
+        }
+        if changed {
+            self.save_optional(candidate.catalog_entries()).await?;
+            let mut opened = false;
+            {
+                let mut registry = self.lock_registry();
+                let candidate_generation = registry
+                    .generation(name)
+                    .map(|id| FunctionGeneration::new(name, id))
+                    .transpose()
+                    .map_err(|_| MutationError::Registry(RegistryError::GenerationExhausted))?;
+                if let Some(candidate_generation) = candidate_generation {
+                    let (chosen, did_open) = self.capacity.install_generation(
+                        name,
+                        candidate_generation,
+                        response.concurrency,
+                        response.queue_size,
+                    );
+                    candidate.set_generation(name, chosen.id);
+                    opened = did_open;
+                }
+                candidate.set_pending_update(name, true);
+                *registry = candidate;
             }
-            return Ok(MutationOutcome::Updated(UpdateResult {
-                response,
-                changed: pending,
-            }));
-        }
-
-        self.save_optional(candidate.catalog_entries()).await?;
-        let mut opened = false;
-        {
-            let mut registry = self.lock_registry();
-            let candidate_generation = registry
-                .generation(name)
-                .map(|id| FunctionGeneration::new(name, id))
-                .transpose()
-                .map_err(|_| MutationError::Registry(RegistryError::GenerationExhausted))?;
-            if let Some(candidate_generation) = candidate_generation {
-                let (chosen, did_open) = self.capacity.install_generation(
-                    name,
-                    candidate_generation,
-                    response.concurrency,
-                    response.queue_size,
-                );
-                candidate.set_generation(name, chosen.id);
-                opened = did_open;
+            self.invocation
+                .pool()
+                .set_reference(name, response.endpoint_url.as_deref());
+            if opened {
+                self.capacity.notify_capacity_available(name);
             }
-            candidate.set_pending_update(name, true);
-            *registry = candidate;
         }
-        self.invocation
-            .pool()
-            .set_reference(name, response.endpoint_url.as_deref());
-        if opened {
-            self.capacity.notify_capacity_available(name);
-        }
-        let rollout = pending || previous_timeout != entry.spec.timeout_ms;
+        let template = request.changes_template();
+        let update = if pending || template {
+            DeploymentUpdate::ConfirmRollout
+        } else if previous.spec.timeout_ms != entry.spec.timeout_ms {
+            DeploymentUpdate::Timeout
+        } else {
+            DeploymentUpdate::Tuning
+        };
         provider
-            .update_spec(DeploymentTarget::from(&entry), rollout)
+            .update_spec(DeploymentTarget::from(&entry), update)
             .await
-            .map_err(|_| MutationError::Provider)?;
+            .map_err(|_| {
+                if template {
+                    MutationError::Registry(RegistryError::Pending {
+                        name: name.into(),
+                        reason: "retry the deployment PATCH".into(),
+                    })
+                } else {
+                    MutationError::Provider
+                }
+            })?;
         self.lock_registry().set_pending_update(name, false);
-        Ok(MutationOutcome::Updated(UpdateResult { response, changed }))
+        Ok(MutationOutcome::Updated(UpdateResult {
+            response,
+            changed: true,
+        }))
     }
 
     #[cfg(any(
@@ -2759,6 +2831,18 @@ fn containerd_desired_replicas(spec: &ResolvedFunctionSpec) -> u32 {
         .and_then(|scaling| scaling.min_replicas)
         .unwrap_or(1)
         .max(0) as u32
+}
+
+#[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+fn map_preparation_failure(image: &str, failure: JournalPreparationFailure) -> MutationError {
+    match failure {
+        JournalPreparationFailure::ImagePull(details) => MutationError::ImageRegistryUnavailable {
+            image: image.to_owned(),
+            details,
+        },
+        JournalPreparationFailure::Catalog(reason) => MutationError::SaveFailed(reason),
+        JournalPreparationFailure::Provider => MutationError::Provider,
+    }
 }
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]

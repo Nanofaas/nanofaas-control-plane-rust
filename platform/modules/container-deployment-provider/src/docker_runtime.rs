@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
-use super::container_names::{ContainerHandle, OwnedReplica};
+use super::container_names::{ContainerHandle, InspectedConfig, OwnedReplica};
 use super::docker_engine::{
     DockerEngineClient, DockerEngineError, ReplicaAddressing, RunContainerSpec,
 };
@@ -162,15 +162,16 @@ impl DockerRuntime {
     }
 
     pub async fn container_timeout_ms(&self, id: &str) -> Result<Option<i32>, RuntimeError> {
+        Ok(self.inspect_config(id).await?.timeout_ms)
+    }
+
+    pub(crate) async fn inspect_config(&self, id: &str) -> Result<InspectedConfig, RuntimeError> {
         match self {
             Self::Engine(engine) => engine
-                .container_timeout_ms(id)
+                .inspect_config(id)
                 .await
                 .map_err(RuntimeError::Engine),
-            Self::Cli(cli) => cli
-                .container_timeout_ms(id)
-                .await
-                .map_err(RuntimeError::Cli),
+            Self::Cli(cli) => cli.inspect_config(id).await.map_err(RuntimeError::Cli),
         }
     }
 

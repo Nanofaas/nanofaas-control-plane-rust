@@ -19,6 +19,80 @@ where
     F: std::future::Future<Output = Result<(), E>> + Send,
     E: Send,
 {
+    use nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE as UPDATE;
+    let Some(phase) = request.durable_objects.get(UPDATE) else {
+        return apply_scale(provider, request, None, persist).await;
+    };
+    // Persist the highest index still on the old template. After a crash
+    // refill any empty slot before retiring another healthy replica.
+    let mut remaining = stale_through(phase)
+        .ok_or(JournaledScaleFailure::Provider)?
+        .min(request.desired);
+    let mut objects = request.durable_objects.clone();
+    let mut endpoint = request.current_endpoint.clone();
+    let mut refill = phase != "drain";
+    loop {
+        let attempts = load_scale_attempts(provider.config, &objects, request.max_bytes)
+            .map_err(map_scale_error)?;
+        let replace = if refill {
+            None
+        } else {
+            attempts
+                .departing_indices(0)
+                .into_iter()
+                .find(|&index| index <= remaining)
+        };
+        if !refill && replace.is_none() {
+            remaining = 0;
+            objects.insert(UPDATE.into(), "start".into());
+            persist(objects.clone(), endpoint.clone())
+                .await
+                .map_err(JournaledScaleFailure::Persistence)?;
+        }
+        let step = JournaledScale {
+            durable_objects: objects.clone(),
+            current_endpoint: endpoint.clone(),
+            ..request
+        };
+        apply_scale(provider, step, replace, |next, address| {
+            objects.clone_from(&next);
+            endpoint.clone_from(&address);
+            persist(next, address)
+        })
+        .await?;
+        if let Some(index) = replace {
+            remaining = index - 1;
+            refill = true;
+        } else if remaining == 0 {
+            break;
+        } else {
+            refill = false;
+        }
+    }
+    objects.remove(UPDATE);
+    persist(objects, endpoint)
+        .await
+        .map_err(JournaledScaleFailure::Persistence)
+}
+
+pub(super) fn stale_through(phase: &str) -> Option<u32> {
+    match phase {
+        "drain" => Some(u32::MAX),
+        "start" => Some(0),
+        value => value.parse().ok(),
+    }
+}
+
+async fn apply_scale<F, E>(
+    provider: &ContainerdDriver<'_>,
+    request: JournaledScale<'_>,
+    replace: Option<u32>,
+    mut persist: impl FnMut(BTreeMap<String, String>, Option<String>) -> F + Send,
+) -> Result<(), JournaledScaleFailure<E>>
+where
+    F: std::future::Future<Output = Result<(), E>> + Send,
+    E: Send,
+{
     let JournaledScale {
         name,
         spec,
@@ -43,7 +117,18 @@ where
     let admission = provider.admission;
     let starting_empty = one_shot && current_endpoint.is_none();
     if one_shot {
-        if !attempts.departing_indices(desired).is_empty() {
+        if let Some(index) = replace {
+            super::drain_one_shot_attempts(
+                config,
+                &attempts.record,
+                name,
+                admission.map(Arc::as_ref),
+                desired - 1,
+                Some(index),
+            )
+            .await
+            .map_err(|error| JournaledScaleFailure::Unavailable(error.to_string()))?;
+        } else if !attempts.departing_indices(desired).is_empty() {
             attempts
                 .drain_one_shot_departures(
                     config,
@@ -64,7 +149,7 @@ where
 
     // A converged record needs no runtime call; replaying the same desired
     // count must not reserve or launch anything new.
-    if attempts.is_converged(desired) {
+    if replace.is_none() && attempts.is_converged(desired) {
         let endpoint = if desired == 0 {
             None
         } else {
@@ -92,17 +177,21 @@ where
     let mut durable_objects = durable_objects;
     let mut ready_endpoints = BTreeMap::new();
 
-    attempts = prepare_growth(
-        config,
-        &image_reference,
-        &durable_objects,
-        desired,
-        max_bytes,
-    )
-    .await
-    .map_err(map_scale_error)?;
+    let launch_indices = if replace.is_some() {
+        Vec::new()
+    } else {
+        attempts = prepare_growth(
+            config,
+            &image_reference,
+            &durable_objects,
+            desired,
+            max_bytes,
+        )
+        .await
+        .map_err(map_scale_error)?;
 
-    let launch_indices = attempts.launch_indices(desired);
+        attempts.launch_indices(desired)
+    };
     if !launch_indices.is_empty() {
         // Reserve every exact new identity durably before the first
         // per-attempt RPC.
@@ -201,14 +290,15 @@ where
     // Shrink exact departing indexes highest first. Each slot is fenced
     // individually so surviving replicas keep serving; the readiness
     // budget matches the original local provider's per-replica drain.
-    for index in attempts.departing_indices(desired) {
+    let departing = replace.map_or_else(|| attempts.departing_indices(desired), |i| vec![i]);
+    for index in departing {
         let attempt_id = attempts
             .attempt_id(index)
             .ok_or(JournaledScaleFailure::Provider)?
             .to_owned();
         // Save a repairable phase before cleanup can make this Published
         // attempt unavailable. A later request may raise the target again.
-        if attempts.mark_retiring(index).map_err(map_scale_error)? {
+        if replace.is_none() && attempts.mark_retiring(index).map_err(map_scale_error)? {
             let mut retiring = durable_objects.clone();
             attempts
                 .store(&mut retiring, max_bytes)
@@ -237,12 +327,22 @@ where
             .await
             .map_err(map_scale_error)?;
         attempts.remove(index);
+        if replace.is_some() {
+            durable_objects.insert(
+                nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE.into(),
+                (index - 1).to_string(),
+            );
+        }
         let endpoint = scale_endpoint(
             admission,
             name,
             &attempts,
             &ready_endpoints,
-            desired,
+            if replace.is_some() {
+                desired - 1
+            } else {
+                desired
+            },
             current_endpoint.as_deref(),
         );
         let mut objects = durable_objects.clone();

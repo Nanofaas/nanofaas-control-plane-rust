@@ -10,6 +10,28 @@ pub const MANAGED_LABEL: &str = "io.nanofaas.managed";
 #[cfg(unix)]
 pub const FUNCTION_LABEL: &str = "io.nanofaas.function";
 
+#[cfg(unix)]
+pub const TEMPLATE_LABEL: &str = "io.nanofaas.template";
+
+/// Only the rollout metadata is retained. The inspected environment may contain secrets.
+#[cfg(unix)]
+#[derive(serde::Deserialize)]
+pub(crate) struct InspectedConfig {
+    #[serde(rename = "Image")]
+    pub image: Option<String>,
+    #[serde(rename = "Labels")]
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(rename = "Env", deserialize_with = "timeout_from_env")]
+    pub timeout_ms: Option<i32>,
+}
+
+#[cfg(unix)]
+fn timeout_from_env<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i32>, D::Error> {
+    let env = <Vec<String> as serde::Deserialize>::deserialize(input)?;
+    nanofaas_execution_runtime::container_env::inspected_timeout_ms(&env)
+        .ok_or_else(|| serde::de::Error::custom("invalid inspected container timeout"))
+}
+
 pub use super::api::{ContainerHandle, OwnedReplica};
 
 /// Catalog identity tied to the selected backend namespace. The original
