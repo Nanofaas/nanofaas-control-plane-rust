@@ -1223,7 +1223,7 @@ async fn reconcile_removes_callback_from_existing_function_environment() {
         .unwrap();
     containers[0]["env"].as_array_mut().unwrap().extend([
         json!({"name": "CALLBACK_URL", "value": "http://legacy"}),
-        json!({"name": "ADDED_BY_OPERATOR", "value": "keep"}),
+        json!({"name": "ADDED_BY_OPERATOR", "value": "removed"}),
     ]);
     containers.insert(
         0,
@@ -1239,6 +1239,7 @@ async fn reconcile_removes_callback_from_existing_function_environment() {
         SERVICE_PATH,
         Reply::Json(200, service_json(&spec, true)),
     );
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
     fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Json(200, existing));
     fixture.push("GET", HPA_PATH, Reply::Status(404));
 
@@ -1253,23 +1254,23 @@ async fn reconcile_removes_callback_from_existing_function_environment() {
         &[
             ("GET", DEPLOYMENT_PATH),
             ("GET", SERVICE_PATH),
+            ("GET", DEPLOYMENT_PATH),
             ("PATCH", DEPLOYMENT_PATH),
             ("GET", HPA_PATH),
         ],
     );
     assert_eq!(
-        requests[2].content_type.as_deref(),
-        Some("application/strategic-merge-patch+json")
+        requests[3].content_type.as_deref(),
+        Some("application/json-patch+json")
     );
+    // Like Java, the catalog owns the entire function environment, including
+    // deletions. The sidecar at index zero and other Pod fields are untouched.
     assert_eq!(
-        requests[2].json(),
-        json!({
-            "metadata": {"resourceVersion": "42"},
-            "spec": {"template": {"spec": {"containers": [{
-                "name": "function",
-                "env": [{"name": "CALLBACK_URL", "$patch": "delete"}],
-            }]}}},
-        })
+        requests[3].json(),
+        json!([
+            {"op":"add","path":"/metadata/resourceVersion","value":"42"},
+            {"op":"add","path":"/spec/template/spec/containers/1/env","value":builder().environment(&spec)}
+        ])
     );
     fixture.shutdown().await;
 }
@@ -1280,6 +1281,7 @@ async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
     let previous = spec(ScalingStrategy::Internal, 1, 10);
     let persisted = FunctionSpec {
         timeout_ms: Some(50_000),
+        image: Some("nanofaas/echo:2".to_owned()),
         ..previous.clone()
     };
     let mut existing = deployment_json(&previous, 4, Some(3), Some(4), Some(3));
@@ -1290,7 +1292,7 @@ async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
     containers[0]["env"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"name": "ADDED_BY_OPERATOR", "value": "keep"}));
+        .push(json!({"name": "ADDED_BY_OPERATOR", "value": "removed"}));
     containers.insert(0, json!({"name": "sidecar", "image": "sidecar:1"}));
 
     fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
@@ -1299,6 +1301,7 @@ async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
         SERVICE_PATH,
         Reply::Json(200, service_json(&persisted, true)),
     );
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, existing.clone()));
     fixture.push("PATCH", DEPLOYMENT_PATH, Reply::Json(200, existing));
     fixture.push("GET", HPA_PATH, Reply::Status(404));
 
@@ -1313,24 +1316,32 @@ async fn reconcile_reapplies_the_durable_timeout_on_an_existing_deployment() {
         &[
             ("GET", DEPLOYMENT_PATH),
             ("GET", SERVICE_PATH),
+            ("GET", DEPLOYMENT_PATH),
             ("PATCH", DEPLOYMENT_PATH),
             ("GET", HPA_PATH),
         ],
     );
     assert_eq!(
-        requests[2].content_type.as_deref(),
-        Some("application/strategic-merge-patch+json")
+        requests[3].content_type.as_deref(),
+        Some("application/json-patch+json")
     );
-    let patch = requests[2].json();
-    assert_eq!(patch["metadata"]["resourceVersion"], "42");
-    let containers = &patch["spec"]["template"]["spec"]["containers"];
-    assert_eq!(containers.as_array().unwrap().len(), 1);
-    assert_eq!(containers[0]["name"], "function");
-    let env = containers[0]["env"].as_array().unwrap();
-    assert_eq!(env.len(), 2);
-    for (variable, name) in env.iter().zip(["TIMEOUT_MS", "NANOFAAS_HANDLER_TIMEOUT"]) {
-        assert_eq!(variable["name"], name);
-        assert_eq!(variable["value"], "50000");
+    // Like Java, the catalog owns the entire function environment, including
+    // deletions. The sidecar at index zero and other Pod fields are untouched.
+    assert_eq!(
+        requests[3].json(),
+        json!([
+            {"op":"add","path":"/metadata/resourceVersion","value":"42"},
+            {"op":"add","path":"/spec/template/spec/containers/1/image","value":"nanofaas/echo:2"},
+            {"op":"add","path":"/spec/template/spec/containers/1/env","value":builder().environment(&persisted)}
+        ])
+    );
+    let patch = requests[3].json();
+    let env = patch[2]["value"].as_array().unwrap();
+    for name in ["TIMEOUT_MS", "NANOFAAS_HANDLER_TIMEOUT"] {
+        assert!(
+            env.iter()
+                .any(|entry| entry["name"] == name && entry["value"] == "50000")
+        );
     }
     fixture.shutdown().await;
 }

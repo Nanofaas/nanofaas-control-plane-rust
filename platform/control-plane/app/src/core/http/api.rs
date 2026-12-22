@@ -319,8 +319,15 @@ async fn get_function(State(state): State<AppState>, Path(name): Path<String>) -
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    match state.get_function(&name) {
-        Some(response) => (StatusCode::OK, Json(response)).into_response(),
+    match state.get_function_status(&name) {
+        Some((response, pending)) => (
+            [(
+                "X-Nanofaas-Update-Pending",
+                if pending { "true" } else { "false" },
+            )],
+            Json(response),
+        )
+            .into_response(),
         None => not_found(),
     }
 }

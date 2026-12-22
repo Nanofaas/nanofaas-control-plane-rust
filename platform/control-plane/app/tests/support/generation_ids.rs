@@ -208,6 +208,7 @@ async fn patch_preserves_identity_and_delete_recreate_changes_it() {
                 timeout_ms: None,
                 max_retries: None,
                 concurrency_control: None,
+                ..Default::default()
             },
         )
         .await

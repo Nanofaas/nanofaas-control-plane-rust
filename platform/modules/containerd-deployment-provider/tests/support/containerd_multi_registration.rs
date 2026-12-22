@@ -89,6 +89,141 @@ fn socket_fixture_config(directory: &Path) -> Arc<ContainerdConfig> {
     Arc::new(configure_containerd(settings).unwrap())
 }
 
+fn published_attempt(
+    config: &ContainerdConfig,
+    token: u128,
+) -> crate::containerd_recovery::AttemptRecord {
+    use crate::containerd_recovery::AttemptIdentity;
+    let id = format!("replica-{token}");
+    let identity = AttemptIdentity {
+        container_id: id.clone(),
+        snapshot_key: id.clone(),
+        lease_id: id,
+        parent_chain_id: "parent-snapshot".into(),
+        token: u128::to_be_bytes(token),
+    };
+    let mut attempt =
+        crate::containerd_recovery::AttemptRecord::pending(config.location.clone(), identity);
+    attempt.phase = AttemptPhase::Published;
+    attempt
+}
+
+#[tokio::test]
+async fn replacement_keeps_other_replicas_routable() {
+    use crate::containerd_lifecycle::ContainerdDriver;
+    use crate::containerd_recovery::{AttemptsRecord, store};
+    use crate::deployment_result::JournaledScale;
+    use nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE as UPDATE;
+    let directory = std::env::temp_dir().join(format!("cd-roll-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let config = socket_fixture_config(&directory);
+    let provider = ContainerdDriver {
+        config: &config,
+        admission: None,
+    };
+    let spec = serde_json::from_value(
+        json!({"name":"echo", "image":"example/echo:2","executionMode":"DEPLOYMENT"}),
+    )
+    .unwrap();
+    let mut objects = std::collections::BTreeMap::new();
+    let attempts = [
+        (1, published_attempt(&config, 42)),
+        (2, published_attempt(&config, 43)),
+    ]
+    .into();
+    store(
+        &mut objects,
+        &AttemptsRecord::new(AttemptIntent::Desired, attempts),
+        LIMITS.max_bytes,
+    )
+    .unwrap();
+    objects.insert(UPDATE.into(), "drain".into());
+    let first = "http://127.0.0.1:8123/invoke";
+    let mut saved = Vec::new();
+    let result = provider
+        .scale_journaled(
+            JournaledScale {
+                name: "echo",
+                spec: &spec,
+                desired: 2,
+                concurrency: 1,
+                durable_objects: objects.clone(),
+                current_endpoint: Some(first.into()),
+                saved_desired: Some(2),
+                ownership_objects: &[objects],
+                max_bytes: LIMITS.max_bytes,
+            },
+            |_, endpoint| {
+                saved.push(endpoint);
+                std::future::ready(Ok::<_, ()>(()))
+            },
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "fixture has no daemon to remove the second replica"
+    );
+    assert!(!saved.is_empty());
+    assert!(
+        saved
+            .iter()
+            .all(|endpoint| endpoint.as_deref() == Some(first))
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_template_refill_never_restarts_the_drain() {
+    use crate::containerd_lifecycle::{ContainerdDriver, empty_desired_objects};
+    use crate::deployment_result::JournaledScale;
+    use nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE as UPDATE;
+
+    let directory = std::env::temp_dir().join(format!("cd-template-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let config = socket_fixture_config(&directory);
+    let provider = ContainerdDriver {
+        config: &config,
+        admission: None,
+    };
+    let spec = serde_json::from_value(json!({"name":"echo", "image":"example/echo:2",
+        "executionMode":"DEPLOYMENT"}))
+    .unwrap();
+    let mut objects = empty_desired_objects(LIMITS.max_bytes).unwrap();
+    objects.insert(UPDATE.into(), "drain".into());
+    // Simulate process loss after retiring the last old identity. With no
+    // daemon, growth must fail and leave a durable, retryable start phase.
+    for retry in [false, true] {
+        let ownership = [objects.clone()];
+        let mut phases = Vec::new();
+        let result = provider
+            .scale_journaled(
+                JournaledScale {
+                    name: "echo",
+                    spec: &spec,
+                    desired: 1,
+                    concurrency: 1,
+                    durable_objects: objects.clone(),
+                    current_endpoint: None,
+                    saved_desired: Some(1),
+                    ownership_objects: &ownership,
+                    max_bytes: LIMITS.max_bytes,
+                },
+                |next, endpoint| {
+                    assert!(endpoint.is_none());
+                    phases.push(next[UPDATE].clone());
+                    objects = next;
+                    std::future::ready(Ok::<_, ()>(()))
+                },
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(objects[UPDATE], "start");
+        assert!(phases.iter().all(|phase| phase == "start"));
+        assert_eq!(phases.len(), if retry { 1 } else { 2 });
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 #[tokio::test]
 async fn local_http_registration_does_not_connect_to_configured_containerd() {
     use std::{io::ErrorKind, os::unix::net::UnixListener, time::Duration};
@@ -763,7 +898,7 @@ async fn containerd_startup_observation_fault_preserves_catalog_and_extra_attemp
 
     use crate::{
         containerd_cni_attachment::CniAttachmentStore,
-        containerd_recovery::{AttemptIdentity, AttemptsRecord, store},
+        containerd_recovery::{AttemptsRecord, store},
     };
 
     const CONTAINER_GET: &str = "/containerd.services.containers.v1.Containers/Get";
@@ -805,22 +940,7 @@ async fn containerd_startup_observation_fault_preserves_catalog_and_extra_attemp
         fs::create_dir(&directory).unwrap();
         let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
         let config = socket_fixture_config(&directory);
-        let attempt = |token| {
-            let id = format!("replica-{token}");
-            let identity = AttemptIdentity {
-                container_id: id.clone(),
-                snapshot_key: id.clone(),
-                lease_id: id,
-                parent_chain_id: "parent-snapshot".into(),
-                token: u128::to_be_bytes(token),
-            };
-            let mut attempt = crate::containerd_recovery::AttemptRecord::pending(
-                config.location.clone(),
-                identity,
-            );
-            attempt.phase = AttemptPhase::Published;
-            attempt
-        };
+        let attempt = |token| published_attempt(&config, token);
         let first = attempt(42);
         let extra = attempt(43);
         let receipt =

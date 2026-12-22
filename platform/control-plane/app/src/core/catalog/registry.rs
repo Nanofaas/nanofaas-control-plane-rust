@@ -6,6 +6,7 @@ use crate::config::{
 use crate::deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID};
 use crate::java_text::java_is_blank;
 use crate::resolve::{ResolvedFunctionSpec, resolve, validate_timeout};
+use nanofaas_core_api::CONTAINERD_TEMPLATE_UPDATE;
 use nanofaas_protocol::{
     ConcurrencyControlConfig, ExecutionMode, FunctionResponse, FunctionSpec, ScalingConfig,
 };
@@ -52,7 +53,10 @@ fn retained_entry_bytes(entry: &CatalogEntry, response: &FunctionResponse) -> us
 
 fn private_deployment_object(entry: &CatalogEntry, key: &str) -> bool {
     entry.deployment_metadata.deployment_backend.as_deref() == Some(CONTAINERD_BACKEND_ID)
-        && key == CONTAINERD_ATTEMPT_RECORD_KEY
+        && matches!(
+            key,
+            CONTAINERD_ATTEMPT_RECORD_KEY | CONTAINERD_TEMPLATE_UPDATE
+        )
 }
 
 /// Diagnostic cap for resources reported by a partial deprovision.
@@ -479,9 +483,11 @@ pub(crate) enum DispatchLookup {
 /// Only control-plane knobs are mutable; unknown or immutable fields are
 /// rejected by deserialization. A null field preserves the current value and
 /// `concurrencyControl` replaces the whole block rather than merging fields.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct FunctionUpdateRequest {
+    pub(crate) image: Option<String>,
+    pub(crate) env: Option<nanofaas_protocol::FunctionEnv>,
     pub(crate) concurrency: Option<i32>,
     pub(crate) timeout_ms: Option<i32>,
     pub(crate) max_retries: Option<i32>,
@@ -489,6 +495,47 @@ pub(crate) struct FunctionUpdateRequest {
 }
 
 impl FunctionUpdateRequest {
+    pub(crate) fn changes_template(&self) -> bool {
+        self.image.is_some() || self.env.is_some()
+    }
+
+    fn validate_template(&self, current: &FunctionResponse) -> Result<(), RegistryError> {
+        let invalid = |message: &str| RegistryError::InvalidUpdate {
+            message: message.into(),
+        };
+        if self.changes_template() && !current.managed_deployment() {
+            return Err(invalid(
+                "Image and env updates require a managed deployment",
+            ));
+        }
+        if let Some(image) = &self.image
+            && (!image
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                || !image
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._:/@-".contains(&c)))
+        {
+            return Err(invalid("Invalid function image reference"));
+        }
+        if let Some(env) = &self.env {
+            for (key, value) in env {
+                if !key
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    || nanofaas_protocol::RESERVED_ENV.contains(&key.as_str())
+                    || value.contains('\0')
+                {
+                    return Err(invalid("Invalid or reserved function environment entry"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Bean Validation constraints from the Java record (`@Min`, `@Max`).
     pub(crate) fn validation_details(&self) -> Vec<String> {
         let mut details = Vec::new();
@@ -507,6 +554,12 @@ impl FunctionUpdateRequest {
     /// wholesale while retaining the other scaling fields.
     pub(crate) fn apply_to(&self, current: &FunctionSpec) -> FunctionSpec {
         let mut updated = current.clone();
+        if self.image.is_some() {
+            updated.image.clone_from(&self.image);
+        }
+        if self.env.is_some() {
+            updated.env.clone_from(&self.env);
+        }
         if let Some(timeout_ms) = self.timeout_ms {
             updated.timeout_ms = Some(timeout_ms);
         }
@@ -1057,15 +1110,23 @@ impl Registry {
         true
     }
 
-    #[cfg(any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
-    ))]
     pub(crate) fn pending_update(&self, name: &str) -> Option<bool> {
-        self.functions
-            .get(name)
-            .map(|function| function.pending_update)
+        let function = self.functions.get(name)?;
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        if function.pending_update {
+            return Some(true);
+        }
+        let metadata = &function.entry.deployment_metadata;
+        Some(
+            metadata.deployment_backend.as_deref() == Some(CONTAINERD_BACKEND_ID)
+                && metadata
+                    .deployment_objects
+                    .contains_key(CONTAINERD_TEMPLATE_UPDATE),
+        )
     }
 
     #[cfg(any(
@@ -1172,16 +1233,29 @@ impl Registry {
                 },
             });
         }
+        request.validate_template(&existing.response)?;
         let patched = request.apply_to(&existing.entry.spec);
         let resolved = resolve(patched, defaults, max_lifetime).map_err(|error| {
             RegistryError::InvalidUpdate {
                 message: error.message,
             }
         })?;
-        let entry = CatalogEntry {
+        let mut entry = CatalogEntry {
             spec: resolved.to_function_spec(),
             deployment_metadata: existing.entry.deployment_metadata.clone(),
         };
+        let metadata = &mut entry.deployment_metadata;
+        if metadata.deployment_backend.as_deref() == Some(CONTAINERD_BACKEND_ID)
+            && metadata.desired_replicas != Some(0)
+            && (entry.spec.image != existing.entry.spec.image
+                || entry.spec.env != existing.entry.spec.env
+                || entry.spec.timeout_ms != existing.entry.spec.timeout_ms)
+        {
+            // Save the restart fence in the same commit as the desired template.
+            metadata
+                .deployment_objects
+                .insert(CONTAINERD_TEMPLATE_UPDATE.into(), "drain".into());
+        }
         if entry == existing.entry {
             return Ok(UpdateResult {
                 response: existing.response.clone(),
@@ -1550,6 +1624,7 @@ mod tests {
                         "effectiveEndpointUrl": "http://external.invalid/invoke",
                         "deploymentObjects": {
                             "containerdAttemptRecord": "private ownership record",
+                            "containerdTemplateUpdate": "drain",
                             "container": "echo"
                         }
                     }
@@ -1631,6 +1706,94 @@ mod tests {
         assert!(!replacement.pending_update);
         assert_eq!(replacement.pending_scale, None);
         assert_ne!(replacement.generation, generation);
+    }
+
+    #[test]
+    fn containerd_template_is_pending_across_catalog_reload() {
+        let spec = serde_json::from_value(json!({
+            "name":"echo", "image":"old", "timeoutMs":1000, "executionMode":"DEPLOYMENT"
+        }))
+        .unwrap();
+        let mut metadata = DeploymentMetadata::non_managed(
+            Some(ExecutionMode::Deployment),
+            Some("http://managed.invalid/invoke".into()),
+        );
+        metadata.deployment_backend = Some("containerd".into());
+        metadata.desired_replicas = Some(2);
+        let mut registry = Registry::new();
+        registry
+            .register_entry(CatalogEntry::new(spec, Some(metadata)), 1, 1 << 20)
+            .unwrap();
+        let patch = serde_json::from_value(json!({"env":{"NEW":"yes"}})).unwrap();
+        let update = registry
+            .update(
+                "echo",
+                &patch,
+                FunctionDefaults::default(),
+                Duration::from_secs(60),
+                1 << 20,
+            )
+            .unwrap();
+        assert!(update.response.deployment_objects.is_empty());
+        let restored = Registry::restore(registry.catalog_entries(), 1, 1 << 20).unwrap();
+        assert_eq!(restored.pending_update("echo"), Some(true));
+        let owned = &restored.functions["echo"].entry.deployment_metadata;
+        assert_eq!(owned.desired_replicas, Some(2));
+        assert_eq!(
+            owned
+                .deployment_objects
+                .get("containerdTemplateUpdate")
+                .map(String::as_str),
+            Some("drain")
+        );
+        assert!(
+            restored.get("echo").is_none(),
+            "must reconcile before serving"
+        );
+    }
+
+    #[test]
+    fn managed_patch_replaces_the_template_atomically() {
+        let spec = serde_json::from_value(json!({
+            "name":"echo", "image":"old", "timeoutMs":1000, "executionMode":"DEPLOYMENT",
+            "env":{"DROP":"old"}
+        }))
+        .unwrap();
+        let mut metadata = DeploymentMetadata::non_managed(
+            Some(ExecutionMode::Deployment),
+            Some("http://managed.invalid/invoke".into()),
+        );
+        metadata.deployment_backend = Some("k8s".into());
+        let mut registry = Registry::new();
+        registry
+            .register_entry(CatalogEntry::new(spec, Some(metadata)), 1, 1 << 20)
+            .unwrap();
+        let mut patch = |body| {
+            registry.update(
+                "echo",
+                &serde_json::from_value(body).unwrap(),
+                FunctionDefaults::default(),
+                Duration::from_secs(60),
+                1 << 20,
+            )
+        };
+        for invalid in [
+            json!({"image":"bad image"}),
+            json!({"env":{"TIMEOUT_MS":"1"}}),
+            json!({"env":{"BAD-KEY":"x"}}),
+            json!({"env":{"OK":"a\0b"}}),
+        ] {
+            assert!(matches!(
+                patch(invalid),
+                Err(RegistryError::InvalidUpdate { .. })
+            ));
+        }
+        let updated = patch(json!({"image":"repo/app:v2","env":{"KEEP":"v"}})).unwrap();
+        assert_eq!(updated.response.image, "repo/app:v2");
+        assert_eq!(updated.response.env.len(), 1);
+        assert_eq!(updated.response.env["KEEP"], "v");
+        assert!(!patch(json!({"image":null,"env":null})).unwrap().changed);
+        assert!(patch(json!({"env":{}})).unwrap().response.env.is_empty());
     }
 
     #[test]
@@ -1735,6 +1898,7 @@ mod tests {
             concurrency: None,
             max_retries: None,
             concurrency_control: None,
+            ..Default::default()
         };
         let apply = |candidate: &mut Registry, patch: &FunctionUpdateRequest| {
             candidate

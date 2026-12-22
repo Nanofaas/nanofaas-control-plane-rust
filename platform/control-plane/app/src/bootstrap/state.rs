@@ -1033,6 +1033,15 @@ impl AppState {
         Ok(removed)
     }
 
+    pub(crate) fn get_function_status(&self, name: &str) -> Option<(FunctionResponse, bool)> {
+        self.with_registry(|registry| {
+            let response = registry.get(name)?;
+            let pending = registry.pending_update(name)?;
+            Some((response, pending))
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn get_function(&self, name: &str) -> Option<FunctionResponse> {
         self.with_registry(|registry| registry.get(name))
     }
@@ -2237,6 +2246,7 @@ mod tests {
                     timeout_ms: None,
                     max_retries: None,
                     concurrency_control: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -2311,6 +2321,7 @@ mod tests {
                     timeout_ms: None,
                     max_retries: None,
                     concurrency_control: None,
+                    ..Default::default()
                 },
             )
             .await

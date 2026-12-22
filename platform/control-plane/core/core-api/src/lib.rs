@@ -7,4 +7,5 @@ pub mod scheduling;
 pub mod timer;
 
 /// Catalog key retained even when the containerd provider is not installed.
+pub const CONTAINERD_TEMPLATE_UPDATE: &str = "containerdTemplateUpdate";
 pub const CONTAINERD_ATTEMPT_RECORD_KEY: &str = "containerdAttemptRecord";

@@ -24,10 +24,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::container_names::InspectedConfig;
 use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
-use nanofaas_execution_runtime::container_env::inspected_timeout_ms;
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 
 const DOCKER_BASE_URL: &str = "http://localhost";
@@ -220,13 +220,7 @@ struct InspectImageResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct InspectContainerResponse {
-    config: InspectContainerConfig,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct InspectContainerConfig {
-    env: Vec<String>,
+    config: InspectedConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -581,6 +575,13 @@ impl DockerEngineClient {
         &self,
         engine_id: &str,
     ) -> Result<Option<i32>, DockerEngineError> {
+        Ok(self.inspect_config(engine_id).await?.timeout_ms)
+    }
+
+    pub(crate) async fn inspect_config(
+        &self,
+        engine_id: &str,
+    ) -> Result<InspectedConfig, DockerEngineError> {
         let path = self.operation_path(&format!(
             "/containers/{}/json",
             utf8_percent_encode(engine_id, PATH_SEGMENT)
@@ -595,7 +596,7 @@ impl DockerEngineClient {
             || DockerEngineError::InvalidSpec("invalid inspected container timeout".into());
         let config: InspectContainerResponse =
             serde_json::from_slice(&body).map_err(|_| invalid())?;
-        inspected_timeout_ms(&config.config.env).ok_or_else(invalid)
+        Ok(config.config)
     }
 
     /// Force-removes a container by its immutable Engine ID. An already absent

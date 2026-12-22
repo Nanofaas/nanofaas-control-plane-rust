@@ -16,6 +16,7 @@ use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::{KubernetesResourceBuilder, resource_name};
+use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::watcher;
 #[cfg(not(test))]
 use nanofaas_core_api::java_text::java_is_blank;
@@ -38,6 +39,40 @@ const MAX_READY_FALLBACK_AGE: std::time::Duration = std::time::Duration::from_se
 
 fn service_for_spec(spec: &FunctionSpec) -> String {
     resource_name(spec.name.as_deref().unwrap_or_default())
+}
+
+fn routes_match(pods: &[Pod], desired: i32, backends: &[String]) -> bool {
+    let mut addresses = std::collections::HashSet::new();
+    for backend in backends {
+        let Ok(uri) = backend.parse::<hyper::Uri>() else {
+            return false;
+        };
+        let Some(host) = uri.host() else {
+            return false;
+        };
+        addresses.insert(host.trim_matches(['[', ']']).to_owned());
+    }
+    let mut active = 0;
+    for pod in pods
+        .iter()
+        .filter(|pod| pod.metadata.deletion_timestamp.is_none())
+    {
+        let Some(status) = &pod.status else {
+            return false;
+        };
+        let mut found = status
+            .pod_ip
+            .as_ref()
+            .is_some_and(|ip| addresses.remove(ip));
+        for ip in status.pod_ips.iter().flatten() {
+            found |= addresses.remove(&ip.ip);
+        }
+        if !found {
+            return false;
+        }
+        active += 1;
+    }
+    active == desired && addresses.is_empty()
 }
 
 #[derive(Debug)]
@@ -266,18 +301,22 @@ impl ProviderState {
     /// identity recheck after taking the function lock fences a pool removed
     /// while this refresh was waiting.
     fn refresh(&self, service: &str) {
+        self.refresh_and_check(service, |_| true);
+    }
+
+    fn refresh_and_check(&self, service: &str, check: impl FnOnce(&[String]) -> bool) -> bool {
         if self.is_closed() {
-            return;
+            return false;
         }
         let Some(pods) = self.functions().get(service).cloned() else {
-            return;
+            return false;
         };
         let settings = pods
             .settings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if self.is_closed() || !self.is_current(service, &pods) {
-            return;
+            return false;
         }
         let Some(view) = self
             .view
@@ -285,10 +324,11 @@ impl ProviderState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
         else {
-            return;
+            return false;
         };
 
         let backends = view.ready_backends(service);
+        let matches = check(&backends);
         let per_pod = settings.per_pod;
         let global = pool_global_limit(backends.len(), per_pod);
         let count = backends.len();
@@ -306,6 +346,7 @@ impl ProviderState {
         // only zero values, so this cannot fail for this composition.
         let _ = pods.pool.update_limits(global, per_pod as usize);
         pods.backends.store(count, Ordering::Release);
+        matches
     }
 }
 
@@ -455,6 +496,32 @@ impl KubernetesProvider {
             .update_pod_environment(&self.builder, spec)
             .await?;
         Ok(())
+    }
+
+    /// Deployment availability can precede removal of old EndpointSlice routes.
+    pub async fn await_rollout(&self, spec: &FunctionSpec) -> Result<(), ProviderError> {
+        let service = service_for_spec(spec);
+        let name = spec.name.as_deref().unwrap_or_default();
+        let desired = self
+            .resource_manager
+            .await_rollout(&self.builder, spec)
+            .await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let pods = self.resource_manager.function_pods(name).await?;
+                if self
+                    .state
+                    .refresh_and_check(&service, |backends| routes_match(&pods, desired, backends))
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            ResourceOperationError::InvalidResource("Function routes have not converged")
+        })?
     }
 
     pub fn validate_deprovision_target(

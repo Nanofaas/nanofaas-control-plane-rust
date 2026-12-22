@@ -1948,3 +1948,77 @@ async fn corrected_pool_limit_rows_match_actual_admission() {
 
 #[path = "managed_lifecycle.rs"]
 mod managed_lifecycle;
+
+#[tokio::test]
+async fn rollout_waits_for_current_template_status_and_routes() {
+    let fixture = Fixture::start().await;
+    let hold = Arc::new(AtomicUsize::new(0));
+    set_initial_view(
+        &fixture,
+        vec![slice_json(
+            "slice",
+            RESOURCE_NAME,
+            vec![endpoint(&["10.0.0.2"], Some(true))],
+            "1",
+        )],
+        vec![],
+        Some(Arc::clone(&hold)),
+    );
+    let desired = spec(Some(1), Some(30_000));
+    provision_replies(&fixture, &desired);
+    let provider = provider(&fixture);
+    provider.provision(&desired).await.unwrap();
+    let mut rolled = deployment_json(&desired, 1, 1, 2, 2);
+    rolled["status"] =
+        json!({"replicas":1,"updatedReplicas":1,"availableReplicas":1,"observedGeneration":2});
+    for (field, stale) in [
+        ("observedGeneration", 1),
+        ("replicas", 2),
+        ("updatedReplicas", 0),
+        ("availableReplicas", 0),
+    ] {
+        let mut pending = rolled.clone();
+        pending["status"][field] = json!(stale);
+        fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, pending));
+    }
+    for (field, stale) in [("image", json!("old")), ("env", json!([]))] {
+        let mut pending = rolled.clone();
+        pending["spec"]["template"]["spec"]["containers"][0][field] = stale;
+        fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, pending));
+    }
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, rolled));
+    for ip in ["10.0.0.1", "10.0.0.2"] {
+        fixture.push_contains(
+            "GET",
+            "pods?&labelSelector=function%3Decho",
+            Reply::Json(
+                200,
+                json!({
+                    "apiVersion": "v1", "kind": "PodList", "metadata": {},
+                    "items": [{"metadata": {}, "status": {"podIP": ip}}]
+                }),
+            ),
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(5), provider.await_rollout(&desired))
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = fixture.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.method == "GET" && r.path() == DEPLOYMENT_PATH)
+            .count(),
+        8
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.method == "GET" && r.path().starts_with(VALIDATION_PODS))
+            .count(),
+        2
+    );
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}

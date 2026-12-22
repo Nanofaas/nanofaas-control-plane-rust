@@ -137,6 +137,120 @@ async fn ordinary_admission_rotates_and_uses_the_capped_global_limit() {
     }
 }
 
+// Java label encoding for provider_spec(), ignoring reserved environment overrides.
+const ECHO_TEMPLATE: &str = "178388a2e4d17f82daeb1079a2852c9886516aeb454ccc3ec79318433c3687b1";
+
+#[tokio::test]
+async fn docker_template_restart_keeps_matching_replicas() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"[{"Id":"current","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}]"#),
+        ResponseSpec::json(200, json!({"Config":{"Image":"img:latest","Env":["TIMEOUT_MS=1000"],
+            "Labels":{"io.nanofaas.template":ECHO_TEMPLATE}}}).to_string()),
+    ]).await;
+    let runtime = Fixture::start().await;
+    runtime.set_method_reply("GET", "/health", Reply::Status(200));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    provider.reconcile(&spec, 1).await.unwrap();
+    provider.update_spec(&spec, 1, true).await.unwrap();
+    assert!(fake.requests().iter().all(|r| r.method == "GET"));
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_template_rollout_tracks_image_and_effective_environment() {
+    let mut replies = vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"initial"}"#),
+        ResponseSpec::empty(204),
+    ];
+    for id in ["image", "env", "removed"] {
+        replies.extend([
+            pull_response(),
+            ResponseSpec::empty(204),
+            ResponseSpec::json(201, json!({"Id":id}).to_string()),
+            ResponseSpec::empty(204),
+        ]);
+    }
+    let fake = FakeDocker::start(replies).await;
+    let runtime = Fixture::start().await;
+    runtime.set_method_reply("GET", "/health", Reply::Status(200));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let mut spec = provider_spec();
+    provider.provision(&spec, 1).await.unwrap();
+    spec.image = Some("img:v2".to_owned());
+    provider.update_spec(&spec, 1, true).await.unwrap();
+    spec.env = Some(serde_json::from_value(json!({"CUSTOM":"confidential"})).unwrap());
+    provider.update_spec(&spec, 1, true).await.unwrap();
+    spec.env =
+        Some(serde_json::from_value(json!({"WARM":"ignored","CUSTOM":"confidential"})).unwrap());
+    provider.update_spec(&spec, 1, true).await.unwrap();
+    spec.env = None;
+    provider.update_spec(&spec, 1, true).await.unwrap();
+    provider.update_spec(&spec, 1, true).await.unwrap();
+
+    let creates: Vec<Value> = fake
+        .requests()
+        .iter()
+        .filter(|r| r.path.starts_with("/v1.44/containers/create?"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(creates.len(), 4);
+    assert_eq!(creates[0]["Labels"]["io.nanofaas.template"], ECHO_TEMPLATE);
+    assert_eq!(creates[1]["Image"], "img:v2");
+    assert!(
+        creates[2]["Env"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("CUSTOM=confidential"))
+    );
+    assert!(
+        !creates[3]["Env"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("CUSTOM=confidential"))
+    );
+    for body in &creates {
+        assert_eq!(
+            body["Labels"]["io.nanofaas.template"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert!(!body["Labels"].to_string().contains("confidential"));
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn docker_template_restart_replaces_a_stale_replica_despite_matching_timeout() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        ResponseSpec::json(200, r#"[{"Id":"old","Names":["/nanofaas-echo-092c79e8f80e559e-r1"],"State":"running","Ports":[]}]"#),
+        ResponseSpec::json(200, json!({"Config":{"Image":"img:latest","Env":["TIMEOUT_MS=1000"],
+            "Labels":{"io.nanofaas.template":"0".repeat(64)}}}).to_string()),
+        ResponseSpec::empty(204),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"new"}"#),
+        ResponseSpec::empty(204),
+    ]).await;
+    let runtime = Fixture::start().await;
+    runtime.set_method_reply("GET", "/health", Reply::Status(200));
+    let provider = provider_for(&fake, &runtime, false).await;
+    provider.reconcile(&provider_spec(), 1).await.unwrap();
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path.contains("/containers/old"))
+    );
+    assert_eq!(provider.replica_status(1).ready_replicas, 1);
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn scale_and_rollout_apply_capacity_with_the_function_timeout() {
     let fake = FakeDocker::start(vec![

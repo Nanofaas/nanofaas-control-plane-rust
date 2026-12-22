@@ -65,6 +65,15 @@ impl ServerProcess {
 
     pub fn spawn_binary(binary: &std::path::Path, args: &[String], envs: &[(&str, &str)]) -> Self {
         let mut command = isolated_command(binary);
+        // Generic process tests only need the startup version probe. Explicit
+        // provider fixtures still override this default via environment or CLI.
+        #[cfg(feature = "container-deployment-provider")]
+        if binary == std::path::Path::new(BINARY) {
+            command.env(
+                "NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER",
+                super::CONTAINER_VERSION_PROBE,
+            );
+        }
         command
             .args(args)
             .stdout(Stdio::piped())

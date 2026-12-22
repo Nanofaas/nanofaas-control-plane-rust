@@ -212,6 +212,7 @@ async fn durable_supported_and_noop_patches_keep_reference_and_last_delete_retir
         timeout_ms: Some(2_500),
         max_retries: None,
         concurrency_control: None,
+        ..Default::default()
     };
     state
         .update_function("durable_patch", supported)
@@ -234,6 +235,7 @@ async fn durable_supported_and_noop_patches_keep_reference_and_last_delete_retir
         timeout_ms: Some(2_500),
         max_retries: None,
         concurrency_control: None,
+        ..Default::default()
     };
     state
         .update_function("durable_patch", noop)

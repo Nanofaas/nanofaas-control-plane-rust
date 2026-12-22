@@ -203,14 +203,14 @@ fn expect_invalid_resource(error: &ResourceOperationError) {
 }
 
 #[tokio::test]
-async fn missing_deployment_is_noop_without_writes() {
+async fn missing_deployment_fails_without_writes() {
     let fixture = Fixture::start().await;
     fixture.push("GET", DEPLOYMENT_PATH, Reply::Status(404));
 
     manager(fixture.addr)
         .update_pod_environment(&builder(), &spec(2000, "new"))
         .await
-        .expect("missing Deployment is a no-op");
+        .expect_err("missing managed Deployment must leave the update pending");
 
     assert_requests(&fixture.requests(), &[("GET", DEPLOYMENT_PATH)]);
     fixture.shutdown().await;
@@ -687,5 +687,67 @@ async fn root_patch_success_with_non_deployment_body_is_an_error() {
             ("PATCH", DEPLOYMENT_PATH),
         ],
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn changed_image_targets_named_container_at_fresh_index_and_can_be_retried() {
+    let fixture = Fixture::start().await;
+    let desired = spec(2000, "new");
+    let mut before = deployment_state(Some("rv1"), 2, "sidecar", Some(desired_env_json(&desired)));
+    before["spec"]["template"]["spec"]["containers"][0]["image"] = json!("old");
+    let mut fresh = deployment_state(Some("rv2"), 3, "sidecar", Some(old_env()));
+    let containers = fresh["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    containers[0]["image"] = json!("old");
+    containers.swap(0, 1);
+    let mut updated = fresh.clone();
+    updated["spec"]["template"]["spec"]["containers"][1]["image"] = json!("img");
+    updated["spec"]["template"]["spec"]["containers"][1]["env"] = desired_env_json(&desired);
+    for response in [Reply::Status(409), Reply::Json(200, updated)] {
+        fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, before.clone()));
+        fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, fresh.clone()));
+        fixture.push("PATCH", DEPLOYMENT_PATH, response);
+    }
+    let manager = manager(fixture.addr);
+    manager
+        .update_pod_environment(&builder(), &desired)
+        .await
+        .expect_err("conflict");
+    manager
+        .update_pod_environment(&builder(), &desired)
+        .await
+        .expect("retry");
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 6);
+    for request in [&requests[2], &requests[5]] {
+        assert_eq!(
+            assert_patch(request),
+            json!([
+                {"op":"add","path":"/metadata/resourceVersion","value":"rv2"},
+                {"op":"add","path":"/spec/template/spec/containers/1/image","value":"img"},
+                {"op":"add","path":"/spec/template/spec/containers/1/env","value":desired_env_json(&desired)}
+            ])
+        );
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn missing_function_never_patches_a_sidecar() {
+    let fixture = Fixture::start().await;
+    let mut missing = deployment_state(Some("rv1"), 1, "sidecar", Some(old_env()));
+    missing["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    fixture.push("GET", DEPLOYMENT_PATH, Reply::Json(200, missing));
+    let err = manager(fixture.addr)
+        .update_pod_environment(&builder(), &spec(2000, "new"))
+        .await
+        .unwrap_err();
+    expect_invalid_resource(&err);
+    assert_eq!(fixture.requests().len(), 1);
     fixture.shutdown().await;
 }

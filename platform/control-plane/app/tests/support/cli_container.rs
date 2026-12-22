@@ -215,10 +215,14 @@ async fn cli_acknowledged_create_id_is_available_after_start_failure() {
 #[tokio::test]
 async fn cli_acknowledged_id_inspection_reads_only_one_timeout() {
     let fake = FakeCli::new(vec![
-        FakeResponse::ok(r#"["TIMEOUT_MS=1000","TOKEN=secret-from-inspect"]"#),
-        FakeResponse::ok(r#"["TIMEOUT_MS=null"]"#),
-        FakeResponse::ok(r#"["TIMEOUT_MS=1000","TIMEOUT_MS=2000","TOKEN=secret-from-inspect"]"#),
-        FakeResponse::ok(r#"["TOKEN=secret-from-inspect"]"#),
+        FakeResponse::ok(
+            r#"{"Image":"img:latest","Env":["TIMEOUT_MS=1000","TOKEN=secret-from-inspect"]}"#,
+        ),
+        FakeResponse::ok(r#"{"Image":"img:latest","Env":["TIMEOUT_MS=null"]}"#),
+        FakeResponse::ok(
+            r#"{"Image":"img:latest","Env":["TIMEOUT_MS=1000","TIMEOUT_MS=2000","TOKEN=secret-from-inspect"]}"#,
+        ),
+        FakeResponse::ok(r#"{"Image":"img:latest","Env":["TOKEN=secret-from-inspect"]}"#),
     ]);
     let runtime = fake.runtime();
     assert_eq!(
@@ -244,7 +248,7 @@ async fn cli_acknowledged_id_inspection_reads_only_one_timeout() {
             "container",
             "inspect",
             "--format",
-            "{{json .Config.Env}}",
+            "{{json .Config}}",
             "created-id"
         ]));
 }
@@ -271,7 +275,7 @@ async fn cli_lifecycle_rolls_back_start_failure_then_restores_and_deletes_by_id(
         FakeResponse::ok(""),
         FakeResponse::ok(running.clone()),
         FakeResponse::ok("127.0.0.1:18080\n"),
-        FakeResponse::ok(r#"["TIMEOUT_MS=1000"]"#),
+        FakeResponse::ok(r#"{"Image":"img:latest","Env":["TIMEOUT_MS=1000"]}"#),
         FakeResponse::ok(running),
         FakeResponse::ok("127.0.0.1:18080\n"),
         FakeResponse::ok(""),
@@ -323,7 +327,7 @@ async fn cli_lifecycle_rolls_back_start_failure_then_restores_and_deletes_by_id(
             "container",
             "inspect",
             "--format",
-            "{{json .Config.Env}}",
+            "{{json .Config}}",
             "ready-id"
         ]
     );

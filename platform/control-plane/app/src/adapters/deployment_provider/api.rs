@@ -174,6 +174,18 @@ pub(crate) enum RegistrationFailure {
 ))]
 pub(crate) struct LifecycleOperationFailed;
 
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeploymentUpdate {
+    Tuning,
+    Timeout,
+    ConfirmRollout,
+}
+
 /// Lifecycle with compensating cleanup. The caller still owns serialization,
 /// durable catalog writes, and publication of the active generation.
 #[cfg(any(
@@ -198,7 +210,7 @@ pub(crate) trait ManagedLifecycle {
     fn update_spec(
         &self,
         target: DeploymentTarget<'_>,
-        rollout: bool,
+        update: DeploymentUpdate,
     ) -> impl std::future::Future<Output = Result<(), LifecycleOperationFailed>> + Send;
 
     fn recovery_result(&self, spec: &nanofaas_protocol::FunctionSpec) -> ProvisionResult;

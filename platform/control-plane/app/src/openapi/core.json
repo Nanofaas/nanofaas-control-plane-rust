@@ -3,7 +3,7 @@
   "info": {
     "title": "nanofaas Control Plane API (Rust M1 subset)",
     "version": "0.24.0",
-    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency and durable-catalog increments, and the optional asynchronous enqueue operation. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. PATCH accepts only concurrency, timeoutMs, maxRetries and concurrencyControl; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT and replica routes require a managed deployment provider. The asynchronous queue requires its module. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. A GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second) guards only POST :invoke and :enqueue before JSON parsing: a refusal is an empty 429 with Retry-After: 1, while a declared or streamed oversized body remains the outer filter's empty 413. Invocation path matching follows the pinned Spring PathPattern: literal matrix parameters are stripped from each raw segment before percent-decoding, an encoded %3B remains part of the captured name, an empty captured name still matches the mixed capture-plus-literal suffix, and the query string is preserved. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
+    "description": "Versioned subset of the pinned Java openapi/core.yaml at baseline 283e01a81fad40b05ff1f9a0b0586fcbf13e0205. It documents the HTTP operations implemented by the Rust M1 slice plus the M2 callback-completion, bounded-retry, idempotency and durable-catalog increments, and the optional asynchronous enqueue operation. The function catalog is durable by default at build/nanofaas/functions.json (relative to the process working directory), with --catalog-path and NANOFAAS_REGISTRY_PATH overrides; --experimental-in-memory is an explicit volatile test mode that never touches disk. Registration accepts EXTERNAL functions with the Java default maxRetries=3 or any validated non-negative value; retries preserve the execution id and canonical input, honor unmarked 429/503 Retry-After hints, and are bounded by the direct scheduler limit. PATCH accepts concurrency, timeoutMs, maxRetries, concurrencyControl and managed image/env; null preserves, the control block is replaced wholesale and immutable/unknown fields are rejected. A persisted managed record whose provider is unavailable remains a hidden recovery record: get/list hide it, registration and PATCH reserve its name and return 409 FUNCTION_APPLICATION_PENDING, and DELETE must not forget it while its backend is unavailable. Idempotency-Key is scoped by the (function name, key) pair (D11), a deliberate correction of Java's delimiter collision; blank keys follow the unkeyed path and nonblank contents are preserved. DEPLOYMENT and replica routes require a managed deployment provider. The asynchronous queue requires its module. The internal callback route is implemented but is intentionally excluded from this public contract, matching the Java core.yaml. A GLOBAL fixed epoch-second rate limiter (nanofaas.rate.max-per-second) guards only POST :invoke and :enqueue before JSON parsing: a refusal is an empty 429 with Retry-After: 1, while a declared or streamed oversized body remains the outer filter's empty 413. Invocation path matching follows the pinned Spring PathPattern: literal matrix parameters are stripped from each raw segment before percent-decoding, an encoded %3B remains part of the captured name, an empty captured name still matches the mixed capture-plus-literal suffix, and the query string is preserved. This document is served by GET /openapi.yaml; the management listener is intentionally excluded."
   },
   "servers": [
     {
@@ -29,7 +29,7 @@
       "internal callback completion (attempt fencing, retry preparation and terminal selection)",
       "idempotency keys scoped by (function name, key)",
       "durable function catalog with atomic publication and startup restore",
-      "PATCH /v1/functions/{name} for concurrency, timeoutMs, maxRetries and concurrencyControl",
+      "PATCH /v1/functions/{name} for concurrency, timeoutMs, maxRetries, concurrencyControl and managed image/env",
       "unavailable managed recovery records hidden from public get/list and refused with 409 FUNCTION_APPLICATION_PENDING"
     ],
     "unavailableCapabilities": [
@@ -204,6 +204,13 @@
                   "$ref": "#/components/schemas/FunctionResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Nanofaas-Update-Pending": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
             }
           },
           "404": {
@@ -265,7 +272,7 @@
       },
       "patch": {
         "summary": "Partially update a registered function",
-        "description": "Java FunctionUpdateRequest contract: only concurrency (>=1), timeoutMs (>=1), maxRetries (>=0) and a concurrencyControl block are mutable. Unknown or immutable fields are rejected with 400. Null fields preserve the current value. concurrencyControl replaces the whole block without merging and retains the other scaling fields. An equal record with no pending application neither saves nor notifies. The registration incarnation is preserved. An unavailable managed recovery record answers 409 FUNCTION_APPLICATION_PENDING.",
+        "description": "Java FunctionUpdateRequest contract: concurrency (>=1), timeoutMs (>=1), maxRetries (>=0) and a concurrencyControl block are mutable. Managed deployments also accept image and full env replacement. Check X-Nanofaas-Update-Pending on GET and retry the same PATCH after a failed rollout. Unknown or immutable fields are rejected with 400. Null fields preserve the current value. concurrencyControl replaces the whole block without merging and retains the other scaling fields. An equal record with no pending application neither saves nor notifies. The registration incarnation is preserved. An unavailable managed recovery record answers 409 FUNCTION_APPLICATION_PENDING.",
         "operationId": "updateFunction",
         "parameters": [
           {
@@ -865,6 +872,17 @@
                 "$ref": "#/components/schemas/ConcurrencyControlConfig"
               }
             ]
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Complete user environment. Omit to keep or supply {} to clear."
           }
         }
       },
