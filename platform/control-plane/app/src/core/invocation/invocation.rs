@@ -1839,6 +1839,15 @@ impl InvocationShared {
                 // a callback win. Never replace the selected outcome.
                 return AttemptConclusion::Ignored;
             }
+            // Java's in-flight lookup excludes expired entries even before
+            // maintenance runs. Let the existing expiry path notify waiters
+            // and release queued work outside the invocation lock.
+            let now = Instant::now();
+            if lifetime_elapsed(record.admitted_at, now, self.config.max_lifetime) {
+                drop(guard);
+                self.sweep_at(now);
+                return AttemptConclusion::Ignored;
+            }
             #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
             if let Some(OffloadMetadata::ExecutionNode(node)) = &answer.offload_metadata {
                 record.last_execution_node = Some(Arc::clone(node));
@@ -2420,6 +2429,14 @@ impl InvocationShared {
                 return Vec::new();
             };
             if record.completed || record.attempt != expected_attempt {
+                return Vec::new();
+            }
+            // ExecutionStore.concludeQueued performs the same live lookup
+            // as attempt completion before marking a queue-specific failure.
+            let now = Instant::now();
+            if lifetime_elapsed(record.admitted_at, now, self.config.max_lifetime) {
+                drop(inner);
+                self.sweep_at(now);
                 return Vec::new();
             }
             record.completed = true;
@@ -6530,6 +6547,21 @@ mod tests {
     /// concurrency remain owned until the ownership guard drops.
     #[tokio::test]
     async fn administrative_expiry_releases_logical_execution_before_physical_ownership() {
+        assert_administrative_expiry(|shared| {
+            shared.complete_callback("expired", Some(1), &Arc::new(TerminalAnswer::success()))
+        });
+    }
+
+    #[cfg(queue_runtime)]
+    #[tokio::test]
+    async fn queue_timeout_cannot_replace_administrative_expiry_before_sweep() {
+        assert_administrative_expiry(|shared| {
+            let late = TerminalAnswer::timeout("QUEUE_TIMEOUT", "Queue wait exceeded".into());
+            shared.conclude_queued_terminal("expired", 1, &Arc::new(late))
+        });
+    }
+
+    fn assert_administrative_expiry(late_completion: impl FnOnce(&InvocationShared) -> Waiters) {
         let shared = InvocationShared::new(Config {
             experimental_in_memory: true,
             max_lifetime: Duration::from_millis(50),
@@ -6542,7 +6574,7 @@ mod tests {
         let slot = shared.try_concurrency_direct("fn", 4).expect("concurrency");
         let physical_generation = slot.generation().id;
 
-        let (waiter, receiver) = oneshot::channel();
+        let (waiter, mut receiver) = oneshot::channel();
         assert!(shared.publish_live(
             "expired",
             "fn",
@@ -6559,6 +6591,14 @@ mod tests {
             .get_mut("expired")
             .unwrap()
             .admitted_at = Instant::now() - Duration::from_secs(1);
+        // A completion can beat the periodic sweep, but not the lifetime boundary.
+        assert!(late_completion(&shared).is_empty());
+        let answer = receiver.try_recv().expect("expiry must notify the caller");
+        assert_eq!(
+            answer.error.as_ref().unwrap().code.as_deref(),
+            Some("EXECUTION_EXPIRED")
+        );
+        // A later maintenance tick must not settle or release the execution twice.
         shared.sweep();
 
         let settled = shared.snapshot();
@@ -6574,10 +6614,6 @@ mod tests {
         );
         assert_eq!(settled.live, 0);
         assert_eq!(settled.outcomes, 1);
-        assert!(
-            receiver.await.is_ok(),
-            "expiry must notify the waiting caller"
-        );
 
         drop(ownership);
         let input_released = shared.snapshot();
