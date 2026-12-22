@@ -97,6 +97,10 @@ impl InvocationResponse {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct FunctionPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env: Option<FunctionEnv>,
     #[serde(
         deserialize_with = "patch_integer",
         skip_serializing_if = "Option::is_none"
@@ -276,7 +280,9 @@ fn parse_yaml_spec(bytes: &[u8]) -> Result<Value, ()> {
 
 impl FunctionPatch {
     pub(crate) fn is_empty(&self) -> bool {
-        self.concurrency.is_none()
+        self.image.is_none()
+            && self.env.is_none()
+            && self.concurrency.is_none()
             && self.timeout_ms.is_none()
             && self.max_retries.is_none()
             && self.concurrency_control.is_none()
@@ -306,9 +312,10 @@ impl Spec {
             ) || metrics_differ
         });
         current.requested_execution_mode != mode
-            || differs(Some(&current.image), self.image.as_ref())
+            || (!(mode == ExecutionMode::Deployment && current.managed_deployment())
+                && (differs(Some(&current.image), self.image.as_ref())
+                    || differs(Some(&current.env), self.env.as_ref())))
             || differs(Some(&current.command), self.command.as_ref())
-            || differs(Some(&current.env), self.env.as_ref())
             || differs(current.resources.as_ref(), self.resources.as_ref())
             || differs(Some(&current.queue_size), self.queue_size.as_ref())
             || (mode != ExecutionMode::Deployment
@@ -342,7 +349,13 @@ impl Spec {
                     && actual_control != Some(&requested.normalized())
             })
             .cloned();
+        // GET exposes the desired template even if its rollout still needs a retry.
+        let managed = current.managed_deployment()
+            && self.execution_mode.unwrap_or(ExecutionMode::Deployment)
+                == ExecutionMode::Deployment;
         FunctionPatch {
+            image: self.image.clone().filter(|_| managed),
+            env: self.env.clone().filter(|_| managed),
             concurrency: self
                 .concurrency
                 .filter(|&value| value != current.concurrency),
@@ -407,6 +420,25 @@ mod tests {
             "imagePullSecrets": ["secret"]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn managed_apply_replays_explicit_template_even_after_desired_state_is_saved() {
+        let mut current = current_function();
+        current.requested_execution_mode = ExecutionMode::Deployment;
+        current.effective_execution_mode = ExecutionMode::Deployment;
+        current.deployment_backend = Some("k8s".into());
+        let mut desired = Spec::from(current.clone());
+        assert!(!desired.mutable_patch(&current).is_empty());
+        desired.image = Some("img:v2".into());
+        desired.env = Some(FunctionEnv::new());
+        assert!(!desired.has_immutable_differences(&current));
+        assert_eq!(
+            serde_json::to_value(desired.mutable_patch(&current)).unwrap(),
+            json!({"image":"img:v2","env":{}})
+        );
+        current.deployment_backend = None;
+        assert!(desired.has_immutable_differences(&current));
     }
 
     #[test]

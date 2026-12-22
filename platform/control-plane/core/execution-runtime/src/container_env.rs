@@ -1,18 +1,8 @@
 use nanofaas_core_api::java_text::java_is_blank;
 use nanofaas_protocol::{FunctionSpec, RuntimeMode};
 
-pub const TIMEOUT_ENV: &str = "TIMEOUT_MS";
-pub const HANDLER_TIMEOUT_ENV: &str = "NANOFAAS_HANDLER_TIMEOUT";
-pub const LEGACY_CALLBACK_ENV: &str = "CALLBACK_URL";
-
-const RESERVED_ENV: [&str; 6] = [
-    "FUNCTION_NAME",
-    "WARM",
-    TIMEOUT_ENV,
-    "EXECUTION_MODE",
-    "WATCHDOG_CMD",
-    LEGACY_CALLBACK_ENV,
-];
+use nanofaas_protocol::RESERVED_ENV;
+pub use nanofaas_protocol::{HANDLER_TIMEOUT_ENV, LEGACY_CALLBACK_ENV, TIMEOUT_ENV};
 
 /// Distinguishes an explicit runtime `null` from missing or invalid metadata.
 #[cfg(unix)]
