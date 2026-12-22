@@ -861,7 +861,7 @@ async fn binary_docker_cli_restores_only_with_the_identified_adapter() {
             "",
             &running,
             &binding,
-            r#"["TIMEOUT_MS=30000"]"#,
+            r#"{"Image":"img:latest","Env":["TIMEOUT_MS=30000"]}"#,
             &running,
             &binding,
             "",
@@ -2652,6 +2652,8 @@ async fn run_binary_kubernetes_wake(case: KubernetesWakeCase) {
             "metadata": {"name": "fn-invalid-bounds", "namespace": "probe", "generation": 1},
             "spec": {"replicas": 1, "selector": {}, "template": {"spec": {
                 "containers": [{"name": "function", "image": "unused", "env": [
+                    {"name": "FUNCTION_NAME", "value": "invalid-bounds"},
+                    {"name": "WARM", "value": "true"},
                     {"name": "TIMEOUT_MS", "value": "1000"},
                     {"name": "NANOFAAS_HANDLER_TIMEOUT", "value": "1000"}
                 ]}]
