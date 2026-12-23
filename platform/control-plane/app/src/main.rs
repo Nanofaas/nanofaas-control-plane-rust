@@ -1,22 +1,45 @@
 use nanofaas_control_plane::{AppState, bind_listeners, serve_with_shutdown, startup_input};
+use std::path::Path;
+
+const IMAGE_ARGS_MARKER: &str = "@/app/launch-args.json";
 
 #[cfg(composed_modules)]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.startup.rs"));
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        print_usage();
-        return;
-    }
-    if let Err(message) = run(&args) {
+    if let Err(message) = run() {
         eprintln!("error: {message}");
         std::process::exit(1);
     }
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn image_args(args: Vec<String>, path: &Path) -> Result<Vec<String>, String> {
+    if args != [IMAGE_ARGS_MARKER] {
+        return Ok(args);
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("failed to open {}: {error}", path.display()))?;
+    let args: Vec<String> = serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    if args.iter().any(|arg| arg.contains(['\0', '\r', '\n'])) {
+        return Err(format!(
+            "{} contains NUL, CR or LF in an argument",
+            path.display()
+        ));
+    }
+    Ok(args)
+}
+
+fn run() -> Result<(), String> {
+    let args = image_args(
+        std::env::args().skip(1).collect(),
+        Path::new(&IMAGE_ARGS_MARKER[1..]),
+    )?;
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print_usage();
+        return Ok(());
+    }
     let environment = startup_input::Environment::current();
-    let parsed = startup_input::parse(args, &environment)?;
+    let parsed = startup_input::parse(&args, &environment)?;
 
     for property in parsed.removed_callback_properties {
         eprintln!(
@@ -351,5 +374,71 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = interrupt => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_args;
+    use std::{fs, io::Write};
+
+    const MARKER: &str = "@/app/launch-args.json";
+
+    fn with_file(args: Vec<String>, json: &str) -> Result<Vec<String>, String> {
+        let path =
+            std::env::temp_dir().join(format!("nanofaas-args-{}.json", rand::random::<u64>()));
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all(json.as_bytes())
+            .unwrap();
+        let result = image_args(args, &path);
+        fs::remove_file(path).unwrap();
+        result
+    }
+
+    #[test]
+    fn image_args_preserve_argv() {
+        let marker = vec![MARKER.to_owned()];
+        assert_eq!(
+            with_file(marker.clone(), r#"["a b","à","","a\"b"]"#).unwrap(),
+            ["a b", "à", "", "a\"b"]
+        );
+        assert!(with_file(marker.clone(), "[]").unwrap().is_empty());
+        assert_eq!(
+            with_file(marker, r#"["@/app/launch-args.json"]"#).unwrap(),
+            [MARKER]
+        );
+    }
+
+    #[test]
+    fn image_args_only_on_marker() {
+        assert!(with_file(vec![], r#"["--help"]"#).unwrap().is_empty());
+        let missing = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        for args in [
+            vec!["--help"],
+            vec!["@/altro"],
+            vec![MARKER, "--help"],
+            vec![""],
+        ] {
+            let argv = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(image_args(argv, &missing).unwrap(), args);
+        }
+    }
+
+    #[test]
+    fn image_args_reject_invalid_file() {
+        let marker = vec![MARKER.to_owned()];
+        let missing = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        assert!(image_args(marker.clone(), &missing).is_err());
+        for json in [
+            "[",
+            "{}",
+            "[1]",
+            r#"["a\u0000b"]"#,
+            r#"["a\rb"]"#,
+            r#"["a\nb"]"#,
+        ] {
+            assert!(with_file(marker.clone(), json).is_err(), "{json}");
+        }
     }
 }

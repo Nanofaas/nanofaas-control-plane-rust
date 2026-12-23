@@ -517,6 +517,21 @@ cd "${PLATFORM_REPO:?}"
 Per collaudare un plugin locale aggiungere `-PnanofaasPluginDir=/percorso/assoluto`.
 Il rapporto di distribuzione registra la provenienza del server e le immagini.
 
+Con un plugin che usa [packaging/Dockerfile.rust](packaging/Dockerfile.rust),
+`docker inspect` mostra il CMD riservato `["@/app/launch-args.json"]`. Solo
+questo argomento, da solo, fa leggere al server l’array JSON di stringhe
+preparato dal plugin. Se la ricetta omette `controlPlane.args`, il plugin
+imposta API e management su `0.0.0.0:8080` e `0.0.0.0:8081`. Una lista
+esplicita sostituisce entrambi i default. Con `[]` valgono le impostazioni
+di avvio del binario, su loopback in assenza di override.
+
+Gli argomenti di `docker run`, ad esempio `--help`, sostituiscono il CMD.
+Il server non espande altri percorsi né riferimenti annidati. Con il CMD
+riservato, un file mancante o non valido, incluse stringhe con NUL, CR o LF,
+blocca l’avvio prima dell’apertura delle porte. Il binario host senza
+argomenti e lo script `scripts/package-control-plane-image.sh` restano
+indipendenti dal file.
+
 Nel checkout Rust il plugin passa a `xtask` solo i selettori risolti,
 il profilo e le opzioni di build. Il parametro `-PnanofaasPluginDir` ha la
 precedenza sulla versione pubblicata. I comandi Cargo diretti restano
