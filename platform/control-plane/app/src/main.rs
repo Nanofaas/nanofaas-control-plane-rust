@@ -122,6 +122,9 @@ fn print_usage() {
         println!(
             "  --nanofaas.p2p.state-file PATH      Persist membership identity and peer hints (NANOFAAS_P2P_STATEFILE)."
         );
+        println!(
+            "  --nanofaas.p2p.state-record KEY     Store node state in the catalog's record store instead of state-file (NANOFAAS_P2P_STATERECORD)."
+        );
     }
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     {

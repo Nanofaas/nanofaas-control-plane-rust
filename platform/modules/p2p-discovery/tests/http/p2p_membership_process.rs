@@ -328,6 +328,75 @@ async fn departing_measured_peer_removes_its_prometheus_series() {
 }
 
 #[tokio::test]
+async fn state_record_restores_identity_and_never_replaces_unreadable_data() {
+    let (api, management) = free_addr_pair();
+    let dir = TestDirectory::new(api.port());
+    let mut args = membership_args(api, management, free_addr(), "");
+    args.pop();
+    args.retain(|a| a != "--experimental-in-memory");
+    args.extend([
+        "--nanofaas.p2p.admin.enabled=true".into(),
+        "--catalog-path".into(),
+        dir.0.join("catalog").display().to_string(),
+    ]);
+    let record = dir.0.join("catalog.records/p2p-discovery/edge-1.record");
+    let mut first = ServerProcess::spawn(&args, &[("NANOFAAS_P2P_STATERECORD", "edge-1")]);
+    wait_until_ready(management).await;
+    let info = request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await;
+    first.sigterm();
+    assert!(first.wait(Duration::from_secs(5)).await.status.success());
+    let state: serde_json::Value =
+        serde_saphyr::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    assert!(state["nodeId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(state["nodeId"], info.json()["nodeId"]);
+    assert!(state.get("config").is_none());
+
+    args.push("--nanofaas.p2p.state-record=edge-1".into());
+    let mut second = ServerProcess::spawn(&args, &[]);
+    wait_until_ready(management).await;
+    let info = request(api, "GET", "/v1/admin/p2p/information", &[], &[]).await;
+    assert_eq!(state["nodeId"], info.json()["nodeId"]);
+    second.sigterm();
+    assert!(second.wait(Duration::from_secs(5)).await.status.success());
+
+    let corrupt = b"nodeId: [";
+    std::fs::write(&record, corrupt).unwrap();
+    let failed = ServerProcess::spawn(&args, &[])
+        .wait(Duration::from_secs(5))
+        .await;
+    assert!(!failed.status.success());
+    assert_eq!(std::fs::read(&record).unwrap(), corrupt);
+}
+
+#[tokio::test]
+async fn state_record_requires_a_persistent_catalog_and_excludes_state_file() {
+    let (api, management) = free_addr_pair();
+    let dir = TestDirectory::new(api.port());
+    let mut args = membership_args(api, management, free_addr(), "edge");
+    args.push("--nanofaas.p2p.state-record=edge".into());
+    let failed = ServerProcess::spawn(&args, &[])
+        .wait(Duration::from_secs(5))
+        .await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("state-record"));
+    args.retain(|a| a != "--experimental-in-memory");
+    args.extend([
+        "--catalog-path".into(),
+        dir.0.join("catalog").display().to_string(),
+        format!(
+            "--nanofaas.p2p.state-file={}",
+            dir.0.join("p2p.yaml").display()
+        ),
+    ]);
+    let failed = ServerProcess::spawn(&args, &[])
+        .wait(Duration::from_secs(5))
+        .await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("state-file"));
+    assert!(!dir.0.join("p2p.yaml").exists());
+}
+
+#[tokio::test]
 async fn generated_identity_survives_corrupt_state_and_an_idle_restart() {
     let (api, management) = free_addr_pair();
     let dir = TestDirectory::new(api.port());

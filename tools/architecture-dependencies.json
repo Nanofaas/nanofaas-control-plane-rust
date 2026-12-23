@@ -3,7 +3,7 @@
   "workspace_edges": {
     "nanofaas-protocol": [],
     "nanofaas-core-api": [],
-    "nanofaas-core-services": [],
+    "nanofaas-core-services": ["nanofaas-core-api"],
     "nanofaas-forecasting-math": [],
     "nanofaas-execution-runtime": ["nanofaas-core-api", "nanofaas-protocol"],
     "nanofaas-scheduler": ["nanofaas-core-api", "nanofaas-execution-runtime"],

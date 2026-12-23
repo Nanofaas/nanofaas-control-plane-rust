@@ -780,6 +780,8 @@ version = "0.1.0"
 name = "nanofaas-core-services"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "nanofaas-core-api",
  "serde",
  "serde_json",
 ]

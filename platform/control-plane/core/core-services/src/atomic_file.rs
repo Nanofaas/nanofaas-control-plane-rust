@@ -31,6 +31,24 @@ pub fn replace(path: &Path, bytes: &[u8], prefix: &str, suffix: &str) -> Result<
     outcome
 }
 
+/// A successful unlink is visible immediately. Sync the parent before acknowledging it.
+pub fn delete_if_exists(path: &Path) -> Result<bool, ReplaceError> {
+    match fs::remove_file(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(ReplaceError::NotCommitted(e)),
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    test_hooks::fault(test_hooks::FaultPoint::AfterDelete)
+        .map_err(ReplaceError::CommitUncertain)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    sync_directory(parent).map_err(ReplaceError::CommitUncertain)?;
+    Ok(true)
+}
+
 pub fn create_private_dirs(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() || path.exists() {
         return Ok(());
@@ -134,6 +152,7 @@ pub mod test_hooks {
         AfterFileSync = 1,
         AfterRename = 2,
         PanicAfterRename = 3,
+        AfterDelete = 4,
     }
 
     thread_local! {

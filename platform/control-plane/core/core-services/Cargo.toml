@@ -8,9 +8,14 @@ publish.workspace = true
 
 [features]
 bounded-json = ["dep:serde", "dep:serde_json"]
+module-records = ["dep:nanofaas-core-api", "dep:libc"]
 test-support = []
 
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [dependencies]
+nanofaas-core-api = { path = "../core-api", optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

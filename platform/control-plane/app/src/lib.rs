@@ -2,6 +2,7 @@
 pub mod api;
 #[path = "shared/atomic_file.rs"]
 mod atomic_file;
+pub use nanofaas_core_api::persistence;
 #[path = "shared/body_buffer.rs"]
 mod body_buffer;
 #[path = "shared/boot_duration.rs"]
