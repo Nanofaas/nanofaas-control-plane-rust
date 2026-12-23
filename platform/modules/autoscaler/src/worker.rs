@@ -121,6 +121,8 @@ pub trait Backend: Clone + Send + Sync + 'static {
     fn workload(&self, generation: &FunctionGeneration) -> Option<Workload>;
     fn record(&self, target: &Self::Target, decision: ScalingDecision);
     fn counts(&self, name: &str) -> impl Future<Output = Option<(i32, i32)>> + Send;
+    /// Targets still waiting for one of the bounded observation slots.
+    fn waiting(&self, _targets: usize) {}
     fn confirm(&self, target: &Self::Target) -> impl Future<Output = ()> + Send;
     fn apply(
         &self,
@@ -172,13 +174,17 @@ pub async fn evaluate<B: Backend>(
                 (target, status)
             });
         }
+        state.waiting(targets.len());
         let Some(result) = probes.join_next().await else {
             break;
         };
         let (target, status) = match result {
             Ok(observation) => observation,
             Err(error) => {
-                eprintln!("autoscaler replica observation failed: {error}");
+                nanofaas_core_api::log_events::stderr(
+                    nanofaas_core_api::log_events::Level::Warn,
+                    format_args!("autoscaler replica observation failed: {error}"),
+                );
                 continue;
             }
         };

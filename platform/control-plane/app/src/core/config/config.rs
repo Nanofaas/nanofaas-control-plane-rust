@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -718,6 +719,7 @@ pub struct Config {
     /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
     pub metrics_profile: MetricsProfile,
+    pub metrics_export: MetricsExport,
     pub logging: LoggingConfig,
     /// GLOBAL per-epoch-second admission limit for the HTTP invocation routes.
     /// A signed Java `int`; nonpositive values are valid configuration that
@@ -877,6 +879,105 @@ impl MetricsProfile {
     }
 }
 
+/// Spring's switches for the management endpoints and for groups of meters.
+/// They change what is served. Controllers keep reading their own measurements.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct MetricsExport {
+    /// `management.endpoints.web.exposure.include`; empty exposes only health.
+    pub exposure_include: Vec<String>,
+    pub exposure_exclude: Vec<String>,
+    /// `management.endpoint.prometheus.enabled`
+    pub prometheus_enabled: bool,
+    /// `management.prometheus.metrics.export.enabled`
+    pub export_enabled: bool,
+    /// `management.metrics.enable.<meter>`, keyed by Micrometer meter name.
+    pub enable: BTreeMap<String, bool>,
+}
+
+impl Default for MetricsExport {
+    fn default() -> Self {
+        Self {
+            exposure_include: vec!["health".into(), "prometheus".into()],
+            exposure_exclude: Vec::new(),
+            prometheus_enabled: true,
+            export_enabled: true,
+            enable: BTreeMap::new(),
+        }
+    }
+}
+
+/// Families whose Micrometer meter has a dotted name in Java. Only these can be
+/// switched by prefix: the other meters contain underscores, not dots, and
+/// match by their whole name.
+const DOTTED_FAMILIES: &[&str] = &[
+    "application_",
+    "disk_",
+    "http_server_",
+    "logback_",
+    "nanofaas_offload_",
+    "process_",
+    "reactor_netty_",
+    "system_",
+];
+
+impl MetricsExport {
+    fn exposes(&self, endpoint: &str) -> bool {
+        let lists = |list: &[String]| list.iter().any(|id| id == "*" || id == endpoint);
+        let included = if self.exposure_include.is_empty() {
+            endpoint == "health"
+        } else {
+            lists(&self.exposure_include)
+        };
+        included && !lists(&self.exposure_exclude)
+    }
+
+    pub(crate) fn exposes_health(&self) -> bool {
+        self.exposes("health")
+    }
+
+    pub(crate) fn exposes_prometheus(&self) -> bool {
+        self.prometheus_enabled && self.export_enabled && self.exposes("prometheus")
+    }
+
+    /// Micrometer's rule: the most specific setting wins, then `all`.
+    pub(crate) fn allows(&self, family: &str) -> bool {
+        if self.enable.is_empty() {
+            return true;
+        }
+        let configured = if family.starts_with("reactor_netty_http_server_connections")
+            && !family.ends_with("_active")
+        {
+            // The one meter whose name loses a segment on export.
+            self.nearest("reactor.netty.http.server.connections.total")
+        } else if DOTTED_FAMILIES
+            .iter()
+            .any(|group| family.starts_with(group))
+        {
+            self.nearest(&family.replace('_', "."))
+        } else {
+            ["", "_total", "_max", "_seconds", "_seconds_max"]
+                .iter()
+                .filter_map(|suffix| family.strip_suffix(suffix))
+                .find_map(|meter| self.enable.get(meter))
+                .or_else(|| self.enable.get(&format!("{family}_info")))
+        };
+        configured
+            .or_else(|| self.enable.get("all"))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    fn nearest(&self, meter: &str) -> Option<&bool> {
+        let mut name = meter;
+        loop {
+            if let Some(enabled) = self.enable.get(name) {
+                return Some(enabled);
+            }
+            name = name.rsplit_once('.')?.0;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LoggingConfig {
     pub queue_observation: bool,
@@ -941,6 +1042,7 @@ impl Default for Config {
             catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
+            metrics_export: MetricsExport::default(),
             logging: LoggingConfig::default(),
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
             #[cfg(feature = "runtime-config")]
@@ -1624,5 +1726,73 @@ mod containerd_config_tests {
                 message(invalid, Some("/run/operator"), Some("/home/operator")).contains(setting)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod metrics_export_tests {
+    use super::MetricsExport;
+
+    fn export(settings: &[(&str, bool)]) -> MetricsExport {
+        MetricsExport {
+            enable: settings
+                .iter()
+                .map(|(name, enabled)| ((*name).to_owned(), *enabled))
+                .collect(),
+            ..MetricsExport::default()
+        }
+    }
+
+    /// Each case was observed on the Java server.
+    #[test]
+    fn meters_are_switched_by_micrometer_name() {
+        let http = export(&[("http", false)]);
+        assert!(!http.allows("http_server_requests_seconds"));
+        assert!(!http.allows("http_server_requests_seconds_max"));
+        assert!(http.allows("reactor_netty_http_server_connections"));
+
+        let mixed = export(&[
+            ("all", false),
+            ("process.cpu", true),
+            ("execution_store_size", true),
+        ]);
+        assert!(mixed.allows("process_cpu_usage"));
+        assert!(mixed.allows("process_cpu_time_ns_total"));
+        assert!(!mixed.allows("process_uptime_seconds"));
+        assert!(mixed.allows("execution_store_size"));
+        assert!(!mixed.allows("execution_in_flight_records"));
+
+        // An underscore is not a hierarchy separator.
+        let prefix = export(&[("execution", false), ("nanofaas", false)]);
+        assert!(prefix.allows("execution_store_size"));
+        assert!(prefix.allows("nanofaas_http_pool_connections"));
+        assert!(!prefix.allows("nanofaas_offload_total"));
+
+        let suffixed = export(&[("function_latency_ms", false), ("function_e2e", false)]);
+        assert!(!suffixed.allows("function_latency_ms_seconds"));
+        assert!(!suffixed.allows("function_latency_ms_seconds_max"));
+        assert!(suffixed.allows("function_e2e_latency_ms_seconds"));
+
+        let total = export(&[("reactor.netty.http.server.connections.total", false)]);
+        assert!(!total.allows("reactor_netty_http_server_connections"));
+        assert!(total.allows("reactor_netty_http_server_connections_active"));
+    }
+
+    #[test]
+    fn exposure_follows_include_then_exclude() {
+        let expose = |include: &[&str], exclude: &[&str]| {
+            let export = MetricsExport {
+                exposure_include: include.iter().map(|id| (*id).to_owned()).collect(),
+                exposure_exclude: exclude.iter().map(|id| (*id).to_owned()).collect(),
+                ..MetricsExport::default()
+            };
+            (export.exposes_health(), export.exposes_prometheus())
+        };
+        assert_eq!(expose(&["health"], &[]), (true, false));
+        assert_eq!(expose(&["prometheus"], &[]), (false, true));
+        assert_eq!(expose(&["*"], &[]), (true, true));
+        assert_eq!(expose(&["*"], &["prometheus"]), (true, false));
+        assert_eq!(expose(&[], &[]), (true, false));
+        assert_eq!(expose(&["*"], &["*"]), (false, false));
     }
 }

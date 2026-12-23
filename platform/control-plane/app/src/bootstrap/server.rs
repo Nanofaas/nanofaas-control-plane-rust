@@ -1,14 +1,15 @@
 use crate::api::router;
 use crate::config::Config;
+use crate::http_server::{Listener, tag_route};
 #[cfg(not(feature = "p2p-membership-preview"))]
 use crate::management::management_router;
 use crate::state::AppState;
 use axum::Router;
-use axum::body::Body;
-use axum::extract::Request as AxumRequest;
+use hyper::Request;
 use hyper::body::Incoming;
+use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use hyper_util::service::TowerToHyperService;
+use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
@@ -16,7 +17,6 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
-use tower::ServiceExt;
 
 /// Probe connections have their own small, finite pool so API saturation cannot
 /// consume readiness/liveness capacity. Excess sockets are still closed, never
@@ -69,6 +69,11 @@ async fn start_offload_and_membership(
 #[path = "../../../../modules/offload/tests/support/offload_startup.rs"]
 mod offload_startup_tests;
 
+/// `api::router` tags its own routes; routers merged beside it need this.
+fn tagged(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(tag_route))
+}
+
 pub async fn serve_with_shutdown(
     state: AppState,
     api_listener: TcpListener,
@@ -83,6 +88,7 @@ pub async fn serve_with_shutdown(
     let preserve_catalog = offload.is_some();
     #[cfg(not(offload_one_shot))]
     let preserve_catalog = false;
+    crate::process::mark_application_started();
     state.start_background();
     let api_permits = Arc::new(Semaphore::new(state.config().max_connections));
     let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
@@ -91,20 +97,32 @@ pub async fn serve_with_shutdown(
     let application = router(state.clone());
     #[cfg(feature = "p2p-membership-preview")]
     let application = match p2p.as_ref().and_then(|runtime| runtime.admin_routes()) {
-        Some(admin) => application.merge(admin),
+        Some(admin) => application.merge(tagged(admin)),
         #[cfg(feature = "p2p-discovery")]
-        None => application.merge(crate::p2p_membership_runtime::disabled_admin_routes()),
+        None => application.merge(tagged(
+            crate::p2p_membership_runtime::disabled_admin_routes(),
+        )),
         #[cfg(not(feature = "p2p-discovery"))]
         None => application,
     };
     #[cfg(offload_one_shot)]
     let application = match &offload {
-        Some(runtime) => application.merge(runtime.admin_routes()),
+        Some(runtime) => application.merge(tagged(runtime.admin_routes())),
         None => application,
     };
     let application =
         application.method_not_allowed_fallback(crate::api::router_method_not_allowed);
-    let api = run_server(api_listener, application, api_permits, shutdown_rx.clone());
+    let api_metrics = Listener::api(
+        Arc::clone(state.http_metrics()),
+        api_listener.local_addr().ok(),
+    );
+    let api = run_server(
+        api_listener,
+        application,
+        api_permits,
+        api_metrics,
+        shutdown_rx.clone(),
+    );
     #[cfg(not(feature = "p2p-membership-preview"))]
     let management_app = management_router(state.clone());
     #[cfg(feature = "p2p-membership-preview")]
@@ -134,10 +152,12 @@ pub async fn serve_with_shutdown(
     };
     let management = run_server(
         management_listener,
-        management_app,
+        tagged(management_app),
         management_permits,
+        Listener::management(Arc::clone(state.http_metrics())),
         shutdown_rx,
     );
+    crate::process::mark_application_ready();
     tokio::pin!(api);
     tokio::pin!(management);
 
@@ -219,9 +239,9 @@ async fn run_server(
     listener: TcpListener,
     router: Router,
     permits: Arc<Semaphore>,
+    metrics: Listener,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let service = router.map_request(|request: AxumRequest<Incoming>| request.map(Body::new));
     let mut connections: JoinSet<()> = JoinSet::new();
     loop {
         tokio::select! {
@@ -236,8 +256,13 @@ async fn run_server(
                     drop(stream);
                     continue;
                 };
-                let hyper_service = TowerToHyperService::new(service.clone());
+                let (router, metrics) = (router.clone(), metrics.clone());
                 connections.spawn(async move {
+                    let _open = metrics.open();
+                    let hyper_service = service_fn(move |request: Request<Incoming>| {
+                        let served = metrics.clone().serve(router.clone(), request);
+                        async move { Ok::<_, Infallible>(served.await) }
+                    });
                     let io = TokioIo::new(stream);
                     let builder = hyper::server::conn::http1::Builder::new();
                     let _ = builder.serve_connection(io, hyper_service).await;

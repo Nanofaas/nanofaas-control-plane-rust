@@ -33,6 +33,7 @@ use crate::forecast_oracle::OracleForecastStore;
 #[cfg(feature = "forecasting")]
 use crate::forecasting::Forecasting;
 use crate::http_pool::MaintenancePolicy;
+use crate::http_server::HttpServerMetrics;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
@@ -43,6 +44,13 @@ use crate::rate::RateLimiter;
 use crate::registry::{
     DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats, UpdateResult,
 };
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+use crate::replica_reads::{ReadPath, ReplicaReads};
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
@@ -177,6 +185,14 @@ struct AppStateInner {
     /// HTTP invocation request. Retries and callbacks are not HTTP invocations
     /// and never consume its quota.
     rate_limiter: RateLimiter,
+    http_metrics: Arc<HttpServerMetrics>,
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    replica_reads: ReplicaReads,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(feature = "forecasting")]
@@ -485,6 +501,7 @@ impl AppState {
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
         let capacity = Arc::new(CapacityRegistry::with_profile(config.metrics_profile));
+        let http_metrics = Arc::new(HttpServerMetrics::new(&config.metrics_export));
         let restored_available = registry.list();
         for function in &restored_available {
             let id = registry
@@ -619,6 +636,14 @@ impl AppState {
                 queue,
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
+                http_metrics,
+                #[cfg(any(
+                    test,
+                    feature = "k8s-deployment-provider",
+                    feature = "container-deployment-provider",
+                    feature = "containerd-backend"
+                ))]
+                replica_reads: ReplicaReads::default(),
                 #[cfg(feature = "runtime-config")]
                 runtime_config,
                 #[cfg(feature = "forecasting")]
@@ -1002,6 +1027,55 @@ impl AppState {
         Ok(result)
     }
 
+    /// The autoscaler's periodic replica read.
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        )
+    ))]
+    pub(crate) async fn observe_replicas(&self, name: &str) -> Result<(i32, i32), MutationError> {
+        self.replica_counts(name, ReadPath::Periodic).await
+    }
+
+    #[cfg(all(
+        feature = "autoscaler",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        )
+    ))]
+    pub(crate) fn replica_reads_waiting(&self, targets: usize) {
+        self.inner.replica_reads.set_waiting(targets);
+    }
+
+    pub(crate) fn http_metrics(&self) -> &Arc<HttpServerMetrics> {
+        &self.inner.http_metrics
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    pub(crate) fn render_replica_reads(&self, output: &mut String) {
+        self.inner.replica_reads.render(output, |name, generation| {
+            self.with_registry(|registry| registry.generation(name)) == Some(generation)
+        });
+    }
+
+    /// Configured target of every scaling metric, by function.
+    #[cfg(feature = "autoscaler")]
+    pub(crate) fn scaling_targets(&self) -> Vec<(String, Vec<nanofaas_protocol::ScalingMetric>)> {
+        self.with_registry(|registry| registry.scaling_targets())
+    }
+
     pub(crate) async fn remove_function(
         &self,
         name: &str,
@@ -1064,8 +1138,12 @@ impl AppState {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    pub(crate) async fn replica_counts(&self, name: &str) -> Result<(i32, i32), MutationError> {
-        self.replica_counts_matching(name, None).await
+    pub(crate) async fn replica_counts(
+        &self,
+        name: &str,
+        path: ReadPath,
+    ) -> Result<(i32, i32), MutationError> {
+        self.replica_counts_matching(name, None, path).await
     }
 
     #[cfg(any(
@@ -1078,14 +1156,35 @@ impl AppState {
         &self,
         name: &str,
         expected: Option<u64>,
+        path: ReadPath,
     ) -> Result<(i32, i32), MutationError> {
-        let _generation = self.with_registry(|registry| {
+        let generation = self.with_registry(|registry| {
             let record = registry.replica_target(name)?;
             if expected.is_some_and(|id| id != record.generation) {
                 return Err(MutationError::Provider);
             }
             Ok(record.generation)
         })?;
+        if !self.has_managed_provider() {
+            return Err(MutationError::Provider);
+        }
+        let read = self.inner.replica_reads.begin(path);
+        let counts = self.read_replica_counts(name, generation).await?;
+        self.inner.replica_reads.succeed(read, name, generation);
+        Ok(counts)
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    async fn read_replica_counts(
+        &self,
+        name: &str,
+        _generation: u64,
+    ) -> Result<(i32, i32), MutationError> {
         #[cfg(feature = "k8s-deployment-provider")]
         if let Some(provider) = self.inner.invocation.managed_provider.as_ref() {
             let status = provider
@@ -1509,7 +1608,11 @@ impl AppState {
                                     inner: owner.upgrade()?,
                                 };
                                 state
-                                    .replica_counts_matching(&name, Some(generation))
+                                    .replica_counts_matching(
+                                        &name,
+                                        Some(generation),
+                                        ReadPath::Periodic,
+                                    )
                                     .await
                                     .ok()
                                     .map(|(_, ready)| ready)

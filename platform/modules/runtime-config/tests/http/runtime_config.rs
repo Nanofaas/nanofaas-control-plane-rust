@@ -1,5 +1,6 @@
 use common::{HttpResponse, TestServer, request};
 use nanofaas_control_plane::Config;
+use nanofaas_control_plane::config::MetricsProfile;
 use serde_json::{Value, json};
 
 const ADMIN: &str = "/v1/admin/runtime-config";
@@ -25,15 +26,32 @@ async fn enabled() -> TestServer {
     TestServer::start(Config {
         runtime_config_enabled: true,
         experimental_in_memory: true,
+metrics_profile: MetricsProfile::Advanced,
         ..common::direct_default()
     })
     .await
 }
 
 #[tokio::test]
+async fn basic_profile_drops_the_runtime_config_metrics_as_java_does() {
+    let server = TestServer::start(Config {
+        runtime_config_enabled: true,
+        experimental_in_memory: true,
+        ..common::direct_default()
+    })
+    .await;
+    let path = "/actuator/prometheus";
+    let metrics = request(server.management_addr, "GET", path, &[], &[]).await;
+    assert_eq!(metrics.status, 200);
+    assert!(!metrics.text().contains("controlplane_runtime_config_"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn runtime_config_is_opt_in() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
+metrics_profile: MetricsProfile::Advanced,
         ..common::direct_default()
     })
     .await;
@@ -433,6 +451,7 @@ async fn rate_change_reaches_invocation_and_admin_metrics() {
     let server = TestServer::start(Config {
         runtime_config_enabled: true,
         experimental_in_memory: true,
+metrics_profile: MetricsProfile::Advanced,
         rate_max_per_second: 0,
         ..common::direct_default()
     })
@@ -1109,6 +1128,7 @@ async fn forecasting_patches_use_the_shared_revision_and_preserve_unedited_optio
     unconfigured.shutdown().await;
     let mut config = common::direct_default();
     config.experimental_in_memory = true;
+    config.metrics_profile = MetricsProfile::Advanced;
     config.runtime_config_enabled = true;
     config.forecasting.enabled = true;
     config.forecasting.node_id = "edge".into();

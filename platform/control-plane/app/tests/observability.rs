@@ -3,7 +3,7 @@ mod common;
 
 use common::process::isolated_command;
 use common::{TestServer, request};
-use nanofaas_control_plane::{Config, config::MetricsProfile};
+use nanofaas_control_plane::config::{Config, MetricsExport, MetricsProfile};
 use serde_json::Value;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
@@ -346,7 +346,7 @@ async fn scraping_metrics_does_not_perform_retention_maintenance() {
         )
         .await
         .unwrap();
-    let body = to_bytes(metrics.into_body(), 8192).await.unwrap();
+    let body = to_bytes(metrics.into_body(), 64 * 1024).await.unwrap();
     let observed = metric(std::str::from_utf8(&body).unwrap(), "execution_store_size");
     state.begin_shutdown();
     upstream.shutdown().await;
@@ -354,4 +354,205 @@ async fn scraping_metrics_does_not_perform_retention_maintenance() {
         observed, 1,
         "scraping must not evict an expired but still retained outcome"
     );
+}
+
+/// Families and label names follow a Java 0.24.0 scrape of the same requests.
+#[tokio::test]
+async fn http_server_metrics_match_the_java_series() {
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    })
+    .await;
+    for (method, path, status) in [
+        ("GET", "/v1/functions", 200),
+        ("GET", "/v1/functions/none", 404),
+        ("POST", "/v1/functions/none:invoke", 404),
+        ("PUT", "/v1/functions", 405),
+        ("GET", "/nope", 404),
+        ("GET", "/openapi.yaml", 200),
+    ] {
+        let body: &[u8] = if method == "POST" {
+            br#"{"input":1}"#
+        } else {
+            b""
+        };
+        let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+        let response = request(server.api_addr, method, path, &headers, body).await;
+        assert_eq!(response.status, status, "{method} {path}");
+    }
+    let probe = "/actuator/health/readiness";
+    request(server.management_addr, "GET", probe, &[], &[]).await;
+    let scrape = request(
+        server.management_addr,
+        "GET",
+        "/actuator/prometheus",
+        &[],
+        &[],
+    )
+    .await;
+    let text = scrape.text();
+    for (method, outcome, status, uri) in [
+        ("GET", "SUCCESS", 200, "/v1/functions"),
+        ("GET", "CLIENT_ERROR", 404, "/v1/functions/{name}"),
+        ("POST", "CLIENT_ERROR", 404, "/v1/functions/{name}:invoke"),
+        ("PUT", "CLIENT_ERROR", 405, "UNKNOWN"),
+        ("GET", "CLIENT_ERROR", 404, "/**"),
+        ("GET", "SUCCESS", 200, "/**"),
+        ("GET", "SUCCESS", 200, "/actuator/health/{*path}"),
+    ] {
+        let series = format!(
+            "http_server_requests_seconds_count{{error=\"none\",exception=\"none\",method=\"{method}\",outcome=\"{outcome}\",status=\"{status}\",uri=\"{uri}\"}}"
+        );
+        assert_eq!(metric(text, &series), 1, "{series}");
+    }
+    // Only the API listener feeds the connection-level families, as in Java.
+    let address = format!("local_address=\"{}\",uri=\"http\"", server.api_addr);
+    metric(
+        text,
+        &format!("reactor_netty_http_server_connections{{{address}}}"),
+    );
+    assert_eq!(
+        metric(
+            text,
+            &format!("reactor_netty_http_server_connections_active{{{address}}}")
+        ),
+        0
+    );
+    let received = "reactor_netty_http_server_data_received_bytes";
+    assert_eq!(
+        metric(text, &format!("{received}_count{{uri=\"nanofaas\"}}")),
+        6
+    );
+    assert_eq!(
+        metric(text, &format!("{received}_sum{{uri=\"nanofaas\"}}")),
+        11
+    );
+    let responses = "reactor_netty_http_server_response_time_seconds_count";
+    assert_eq!(
+        metric(
+            text,
+            &format!("{responses}{{method=\"GET\",status=\"404\",uri=\"nanofaas\"}}")
+        ),
+        2
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn process_metrics_report_this_process() {
+    let server = TestServer::start(Config {
+        experimental_in_memory: true,
+        metrics_profile: MetricsProfile::Soak,
+        ..Config::default()
+    })
+    .await;
+    let read = || {
+        request(
+            server.management_addr,
+            "GET",
+            "/actuator/prometheus",
+            &[],
+            &[],
+        )
+    };
+    let first = read().await;
+    let spin = Instant::now();
+    while spin.elapsed() < Duration::from_millis(300) {
+        std::hint::black_box(0);
+    }
+    let second = read().await;
+    let value = |text: &str, name: &str| -> f64 {
+        let sample = text
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .find_map(|line| {
+                let (series, value) = line.rsplit_once(' ')?;
+                (series.split('{').next() == Some(name)).then_some(value)
+            });
+        sample
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .parse()
+            .unwrap()
+    };
+    let (first, second) = (first.text(), second.text());
+    assert!(value(second, "process_uptime_seconds") > value(first, "process_uptime_seconds"));
+    let cpu = "process_cpu_time_ns_total";
+    assert!(value(second, cpu) - value(first, cpu) >= 200_000_000.0);
+    let usage = value(second, "process_cpu_usage");
+    assert!(
+        usage > 0.0 && usage <= 1.0,
+        "a fraction of the available CPUs: {usage}"
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let started = value(second, "process_start_time_seconds");
+    assert!((now - started - value(second, "process_uptime_seconds")).abs() < 1.0);
+    for name in [
+        "process_files_open_files",
+        "process_files_max_files",
+        "system_cpu_count",
+        "disk_total_bytes",
+        "disk_free_bytes",
+        "application_started_time_seconds",
+        "application_ready_time_seconds",
+    ] {
+        assert!(value(second, name) > 0.0, "{name}");
+    }
+    assert!(value(second, "system_load_average_1m") >= 0.0);
+    assert_eq!(
+        metric(second, "nanofaas_gc_metrics_source{source=\"unavailable\"}"),
+        1
+    );
+    assert_eq!(metric(second, "execution_expiry_queue_depth"), 0);
+    assert_eq!(metric(second, "function_capacity_retired_generations"), 0);
+    value(second, "logback_events_total");
+    // A Rust process has no JVM or Netty allocator. Their families stay absent.
+    for prefix in [
+        "jvm_",
+        "executor_",
+        "reactor_netty_bytebuf",
+        "reactor_netty_eventloop",
+    ] {
+        assert!(!second.contains(prefix), "fabricated {prefix}");
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn metrics_can_be_switched_off_whole_or_by_group() {
+    async fn scrape(edit: impl FnOnce(&mut MetricsExport)) -> (u16, u16, String) {
+        let mut config = Config {
+            experimental_in_memory: true,
+            ..common::direct_default()
+        };
+        edit(&mut config.metrics_export);
+        let server = TestServer::start(config).await;
+        let api = request(server.api_addr, "GET", "/v1/functions", &[], &[]).await;
+        assert_eq!(api.status, 200);
+        let management = server.management_addr;
+        let health = request(management, "GET", "/actuator/health", &[], &[]).await;
+        let metrics = request(management, "GET", "/actuator/prometheus", &[], &[]).await;
+        let text = metrics.text().to_string();
+        server.shutdown().await;
+        (health.status, metrics.status, text)
+    }
+    let off = scrape(|export| export.prometheus_enabled = false).await;
+    assert_eq!((off.0, off.1), (200, 404));
+    let only_metrics = scrape(|export| export.exposure_include = vec!["prometheus".into()]).await;
+    assert_eq!((only_metrics.0, only_metrics.1), (404, 200));
+    let none = scrape(|export| {
+        export.enable.insert("all".into(), false);
+    })
+    .await;
+    assert_eq!((none.1, none.2.as_str()), (200, ""));
+    let (_, _, partial) = scrape(|export| {
+        export.enable.insert("http".into(), false);
+    })
+    .await;
+    assert!(!partial.contains("http_server_requests_seconds"));
+    assert!(partial.contains("reactor_netty_http_server_connections{"));
+    assert!(partial.contains("process_uptime_seconds "));
 }

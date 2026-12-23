@@ -2361,8 +2361,11 @@ async fn replica_status_and_dispatch_remain_available_during_scale() {
             .any(|request| request.method == "PUT" && request.path() == SCALE_PATH)
     })
     .await;
-    let observed =
-        tokio::time::timeout(Duration::from_secs(2), state.replica_counts(FUNCTION)).await;
+    let observed = tokio::time::timeout(
+        Duration::from_secs(2),
+        state.replica_counts(FUNCTION, crate::replica_reads::ReadPath::Freshness),
+    )
+    .await;
     let admitted = provider.acquire(FUNCTION).is_some_and(|mut lease| {
         let accepted = lease.mark_dispatched();
         lease.release();
@@ -2485,7 +2488,13 @@ async fn autoscaler_skips_an_unreadable_deployment_and_scales_its_healthy_siblin
     // the autoscaler samples the two queue depths from the Java fixture.
     let not_before = std::time::Instant::now() + Duration::from_secs(60);
     for (name, total) in [("fallback", 10), (FUNCTION, 15)] {
-        assert_eq!(state.replica_counts(name).await.unwrap(), (1, 1));
+        assert_eq!(
+            state
+                .replica_counts(name, crate::replica_reads::ReadPath::Freshness)
+                .await
+                .unwrap(),
+            (1, 1)
+        );
         let generation = state
             .invocation()
             .capacity()
@@ -3088,7 +3097,13 @@ async fn managed_body_timeout_and_dispatch_cancellation_release_one_replica_leas
         DEPLOYMENT_PATH,
         Reply::Json(200, deployment_json(&initial, 1, 1, 1, 1)),
     );
-    assert_eq!(state.replica_counts(FUNCTION).await.unwrap(), (1, 1));
+    assert_eq!(
+        state
+            .replica_counts(FUNCTION, crate::replica_reads::ReadPath::Freshness)
+            .await
+            .unwrap(),
+        (1, 1)
+    );
 
     for (index, (id, cancel)) in [("body-timeout", false), ("dispatch-cancel", true)]
         .into_iter()

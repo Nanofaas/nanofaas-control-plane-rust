@@ -15,11 +15,70 @@ configuration-file format accepted on startup.
 outcomes) and `execution_in_flight_records` (live executions). The explicit `soak`
 profile adds `invocation_execution_reservations`,
 `invocation_canonical_input_bytes`, and `execution_waiters_retained`, taken from
-the actual admission counters. Input bytes follow the admission accounting policy;
-they do not measure heap allocations or process RSS. All gauges are aggregate;
-there are no unbounded function-name labels, JVM metrics, or fabricated counters.
+the actual admission counters. It also adds `function_capacity_retired_generations`
+and `execution_expiry_queue_depth`, which is 1 while the expiry pass has retained
+records to examine and 0 otherwise, as in Java. Input bytes follow the admission
+accounting policy; they do not measure heap allocations or process RSS. There are
+no JVM metrics or fabricated counters.
 
-Six local integration tests in `crates/control-plane/tests/observability.rs`
+## Java parity
+
+Both servers were built with the same modules, given the same traffic (an
+`EXTERNAL` function, an autoscaled Docker function and the HTTP error cases) and
+scraped with the `soak` profile. Every Rust family exists in Java with the same
+type and labels. These are the readings whose source differs:
+
+| Family | Rust source |
+| --- | --- |
+| `http_server_requests_seconds` | From the request head to the drop of the response body, on both listeners. A caller that leaves before the response head has status, outcome and URI `UNKNOWN` |
+| `reactor_netty_http_server_*` | The same exchange on the API listener. Byte counts are body bytes |
+| `process_*`, `system_*`, `disk_*` | `getrusage`, `getrlimit`, `getloadavg`, `statvfs`, `/proc` and cgroup v2. CPU use is a fraction of the CPU quota or affinity since the previous scrape |
+| `application_started_time_seconds`, `application_ready_time_seconds` | Time from `main` to initialized state and to accepting requests |
+| `logback_events_total` | Structured events and startup or background diagnostics, by level |
+| `replica_snapshot_*` | Provider reads. `periodic` is the autoscaler and concurrency governor, `freshness` an API request. `rejected` stays 0: targets wait for a probe slot and are never refused |
+| `nanofaas_gc_metrics_source` | `source="unavailable"`, Java's value for a runtime without a usable collector |
+| `gateway_service_target_load` | Registered scaling targets, in the detailed profiles |
+
+These Java families have no Rust counterpart:
+
+| Family | Reason |
+| --- | --- |
+| `jvm_*` | Rust has no JVM, managed heap, collector, class loader or JIT compiler |
+| `nanofaas_jfr_*` | Java Flight Recorder exists only in the JVM |
+| `executor_*` | State of Java's `deploymentWakeUpExecutor` thread pool. Rust wakes deployments with async tasks and has no pool; `deployment_wakeup*` describes the work itself |
+| `reactor_netty_bytebuf_allocator_*` | State of Netty's pooled buffer allocator, which Rust does not use |
+| `reactor_netty_eventloop_pending_tasks` | Tokio reports the local queue depth only in builds with `tokio_unstable`. The stable `global_queue_depth` leaves out tasks woken on the runtime thread, so it would read near zero under load |
+| `system_cpu_usage` outside Linux | Read from `/proc/stat` or the cgroup. Other systems only run development builds |
+
+## Switching metrics off
+
+The Spring settings used with Java have the same effect, from the command line
+or the environment:
+
+| Setting | Effect |
+| --- | --- |
+| `management.endpoint.prometheus.enabled=false` | `/actuator/prometheus` answers 404 |
+| `management.prometheus.metrics.export.enabled=false` | Same |
+| `management.endpoints.web.exposure.include`, `.exclude` | Select `health`, `prometheus` or `*`. An empty include leaves only health |
+| `management.metrics.enable.<meter>=false` | Drops a meter. The most specific setting wins, then `all` |
+
+`<meter>` is the Micrometer name. Dotted meters such as `http.server.requests` or
+`process.cpu.usage` can be switched by prefix (`http`, `process.cpu`). Meters named
+with underscores match only by their whole name, for example
+`--management.metrics.enable[execution_store_size]=false`; an environment name
+cannot express them, because Spring reads each underscore as a dot.
+
+`management.endpoint.prometheus.access` is refused at startup, as in Java, and so
+is a request to expose an endpoint this server does not have. When nothing can
+read the inbound HTTP families, exchanges are not measured. The autoscaler and
+the concurrency governor keep their own measurements whatever is switched off. In
+Java the governor reads the meter registry, so switching off
+`function_latency_ms` or `function_e2e_latency_ms` leaves it without a signal.
+
+On the release build, the added recording costs 0.8 µs of CPU per synchronous
+invocation (34.2 to 35.0 µs) and 1.2 µs on the cheapest `GET` (6.7 to 7.9 µs).
+
+Local integration tests in `platform/control-plane/app/tests/observability.rs`
 passed: dumping with both requested ports occupied, startup validation including
 the persistent default and ambiguous volatile/path rejection, management
 route isolation/basic profile, real upstream-gated invocation counters before

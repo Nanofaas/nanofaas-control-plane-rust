@@ -1,4 +1,4 @@
-use crate::config::MetricsProfile;
+use crate::config::{MetricsExport, MetricsProfile};
 use crate::core_api::WorkloadMetricsSource;
 use crate::prometheus::{emit_timer_family, labeled_header, labeled_sample, render_timer_series};
 use crate::state::AppState;
@@ -26,18 +26,47 @@ where
     F: Fn() -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = String> + Send + 'static,
 {
-    Router::new()
-        .route("/actuator/health", get(readiness))
-        .route("/actuator/health/liveness", get(liveness))
-        .route("/actuator/health/readiness", get(readiness))
-        .route(
+    let export = &state.config().metrics_export;
+    let mut router = Router::new();
+    if export.exposes_health() {
+        router = router
+            .route("/actuator/health", get(readiness))
+            .route("/actuator/health/liveness", get(liveness))
+            .route("/actuator/health/readiness", get(readiness));
+    }
+    if export.exposes_prometheus() {
+        router = router.route(
             "/actuator/prometheus",
             get(move |state| {
                 let metrics = metrics();
                 async move { prometheus(state, metrics.await) }
             }),
-        )
-        .with_state(state)
+        );
+    }
+    router.with_state(state)
+}
+
+/// Drops the families switched off by `management.metrics.enable`.
+fn retain_enabled(text: String, export: &MetricsExport) -> String {
+    if export.enable.is_empty() {
+        return text;
+    }
+    let mut output = String::with_capacity(text.len());
+    let (mut family, mut keep) = ("", true);
+    for line in text.split_inclusive('\n') {
+        let header = line
+            .strip_prefix("# HELP ")
+            .or_else(|| line.strip_prefix("# TYPE "));
+        if let Some(name) = header.and_then(|rest| rest.split_whitespace().next())
+            && name != family
+        {
+            (family, keep) = (name, export.allows(name));
+        }
+        if keep {
+            output.push_str(line);
+        }
+    }
+    output
 }
 
 fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoResponse {
@@ -97,6 +126,17 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
         "Current pending outbound connection acquisitions across destination pools.",
         pool.pending_acquisitions,
     );
+    crate::process::render(&mut output);
+    state.http_metrics().render(&mut output);
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    if state.has_managed_provider() {
+        state.render_replica_reads(&mut output);
+    }
     // Scalar application counters exist in every build, independent of queue
     // modules. Eager zero series are emitted only for lifecycle-owned active
     // registrations; removal hides them immediately.
@@ -137,6 +177,10 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
         )
     ))]
     scaling_metrics(&state, &mut output);
+    #[cfg(feature = "autoscaler")]
+    if state.config().metrics_profile.is_detailed() {
+        target_load_metrics(&state.scaling_targets(), &mut output);
+    }
     #[cfg(queue_runtime)]
     {
         let queue = state.queue().snapshot();
@@ -178,15 +222,18 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
     // binder, engine or sync module, so no gauge/engine/sync family is emitted.
     #[cfg(not(queue_runtime))]
     path_counter_metrics(&state, &mut output);
+    // Java denies the runtime-config meters under basic.
     #[cfg(feature = "runtime-config")]
-    runtime_config_metrics(
-        &mut output,
-        state
-            .runtime_config()
-            .map_or(crate::runtime_config_api::MetricsSnapshot::EMPTY, |admin| {
-                admin.metrics()
-            }),
-    );
+    if state.config().metrics_profile.is_detailed() {
+        runtime_config_metrics(
+            &mut output,
+            state
+                .runtime_config()
+                .map_or(crate::runtime_config_api::MetricsSnapshot::EMPTY, |admin| {
+                    admin.metrics()
+                }),
+        );
+    }
     if state.config().metrics_profile == MetricsProfile::Soak {
         gauge(
             &mut output,
@@ -206,13 +253,28 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
             "Caller waiter reservations still owned.",
             snapshot.waiters_global,
         );
+        // One maintenance pass examines every retained record. Java schedules
+        // the same single pass, and none once nothing is retained.
+        let retained = snapshot.outcomes + snapshot.live + snapshot.idempotency_keys_held;
+        gauge(
+            &mut output,
+            "execution_expiry_queue_depth",
+            "Pending expiry passes with retained records to examine.",
+            retained.min(1),
+        );
+        gauge(
+            &mut output,
+            "function_capacity_retired_generations",
+            "Retired function generations still draining.",
+            state.invocation().capacity().retired_generation_count(),
+        );
     }
     (
         [(
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        output,
+        retain_enabled(output, &state.config().metrics_export),
     )
 }
 
@@ -727,6 +789,41 @@ fn scaling_metrics(state: &AppState, output: &mut String) {
     }
 }
 
+/// Configured scaling targets. An unknown metric type has no series, and an
+/// unparsable target reads as zero, as in Java.
+#[cfg(feature = "autoscaler")]
+fn target_load_metrics(
+    targets: &[(String, Vec<nanofaas_protocol::ScalingMetric>)],
+    output: &mut String,
+) {
+    let mut series = BTreeMap::new();
+    for (function, metrics) in targets {
+        for metric in metrics {
+            let scaling_type = match metric.r#type.as_deref() {
+                Some("queue_depth") => "queue",
+                Some("in_flight") => "capacity",
+                Some("rps") => "rps",
+                Some("cpu") => "cpu",
+                _ => continue,
+            };
+            let target = metric.target.as_deref().and_then(|text| text.parse().ok());
+            series.insert((function, scaling_type), target.unwrap_or(0i32));
+        }
+    }
+    if series.is_empty() {
+        return;
+    }
+    let name = "gateway_service_target_load";
+    labeled_header(output, name, "Configured scaling target.", "gauge");
+    for ((function, scaling_type), target) in series {
+        let labels = [
+            ("function", function.as_str()),
+            ("scaling_type", scaling_type),
+        ];
+        labeled_sample(output, name, &labels, target);
+    }
+}
+
 /// Generation-owned concurrency decisions. Lazy: the families appear only after
 /// the governor's first decision for an active function. BASIC excludes them.
 #[cfg(feature = "concurrency-control")]
@@ -1015,5 +1112,38 @@ mod tests {
             !output.contains("scheduler_switch_total{outcome=\"refused\"}"),
             "a zero outcome cell stays lazy"
         );
+    }
+}
+
+#[cfg(all(test, feature = "autoscaler"))]
+mod target_load_tests {
+    use super::*;
+
+    #[test]
+    fn target_load_follows_the_java_type_and_parse_rules() {
+        let metrics = serde_json::from_value(serde_json::json!([
+            {"type": "queue_depth", "target": "7"},
+            {"type": "in_flight", "target": "3"},
+            {"type": "cpu", "target": "high"},
+            {"type": "memory", "target": "9"},
+        ]))
+        .unwrap();
+        let mut output = String::new();
+        target_load_metrics(&[("echo".into(), metrics)], &mut output);
+        let series: Vec<_> = output
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        assert_eq!(
+            series,
+            [
+                "gateway_service_target_load{function=\"echo\",scaling_type=\"capacity\"} 3",
+                "gateway_service_target_load{function=\"echo\",scaling_type=\"cpu\"} 0",
+                "gateway_service_target_load{function=\"echo\",scaling_type=\"queue\"} 7",
+            ]
+        );
+        output.clear();
+        target_load_metrics(&[], &mut output);
+        assert!(output.is_empty());
     }
 }

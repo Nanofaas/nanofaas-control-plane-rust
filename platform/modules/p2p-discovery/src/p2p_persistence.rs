@@ -90,7 +90,10 @@ pub async fn persist_members<F: Future<Output = io::Result<()>>>(
                 }
                 Err(error) => {
                     if !failing || stopping {
-                        eprintln!("warning: could not persist P2P membership: {error}");
+                        nanofaas_core_api::log_events::stderr(
+                            nanofaas_core_api::log_events::Level::Warn,
+                            format_args!("warning: could not persist P2P membership: {error}"),
+                        );
                     }
                     failing = true;
                 }

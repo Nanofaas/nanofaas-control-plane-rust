@@ -155,6 +155,11 @@ jiff = { version = "=0.2.46", default-features = false, features = ["std"], opti
 # Interpreter for the bundled Holt guest. Validate the module without WAT or memory64.
 wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate", "auto-dispatch"], optional = true }
 
+# getrusage, getrlimit, getloadavg, statvfs and CPU affinity for the process
+# metrics. Already locked through Tokio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Reuse the checked-in probe library rather than copying its transport or OCI
 # document code. The optional edge exists only on Linux and only when the
 # optional `containerd-backend` feature is selected, so `containerd-client`

@@ -152,15 +152,15 @@ per il calcolatore riguarda il sorgente, con i confini descritti nella regola.
 
 | Caso Java | Invariante | Evidenza Rust |
 | --- | --- | --- |
-| `update_ignoresInvalidInputsAndUnknownMetricType` | Input invalido non registra la serie di target | Scostamento. L’exporter Rust espone i gauge delle decisioni, manca gateway_service_target_load. |
-| `update_invalidTargetFallsBackToZero_andSupportsCpuType` | CPU e fallback zero su target invalido | Scostamento della serie. Il gauge Java usa parsing intero, distinto dal rapporto di scaling. |
-| `remove_nullFunctionName_isNoOp` | Rimozione nulla della serie è inerte | Specifico dell’API Java. Al confine Rust resta la serie mancante. |
+| `update_ignoresInvalidInputsAndUnknownMetricType` | Input invalido non registra la serie di target | Equivalente · `target_load_follows_the_java_type_and_parse_rules` verifica che un tipo sconosciuto non registri la serie. |
+| `update_invalidTargetFallsBackToZero_andSupportsCpuType` | CPU e fallback zero su target invalido | Equivalente · la stessa prova verifica il tipo CPU e lo zero per un target non intero. |
+| `remove_nullFunctionName_isNoOp` | Rimozione nulla della serie è inerte | Specifico dell’API Java. In Rust la serie deriva dalle funzioni registrate a ogni scrape. |
 
 ## TargetLoadMetricsTest
 
 | Caso Java | Invariante | Evidenza Rust |
 | --- | --- | --- |
-| `update_registersGaugePerScalingType_andRemoveCleansUp` | Una serie per tipo di scaling segue registrazione e rimozione | Scostamento. I pannelli Helm Java leggono gateway_service_target_load, assente nell’exporter Rust corrente. |
+| `update_registersGaugePerScalingType_andRemoveCleansUp` | Una serie per tipo di scaling segue registrazione e rimozione | Equivalente · la stessa prova verifica una serie per tipo. La rimozione della funzione toglie la serie, perché deriva dal registro. |
 
 ## ArchitectureTest
 

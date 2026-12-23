@@ -615,6 +615,20 @@ impl Registry {
             .filter_map(|record| AutoscaleTarget::read(record))
             .collect()
     }
+    #[cfg(feature = "autoscaler")]
+    pub(crate) fn scaling_targets(&self) -> Vec<(String, Vec<nanofaas_protocol::ScalingMetric>)> {
+        let mut targets: Vec<_> = self
+            .functions
+            .iter()
+            .filter_map(|(name, record)| {
+                let scaling = record.entry.spec.scaling_config.as_ref()?;
+                Some((name.clone(), scaling.metrics.clone()?))
+            })
+            .collect();
+        targets.sort_by(|left, right| left.0.cmp(&right.0));
+        targets
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

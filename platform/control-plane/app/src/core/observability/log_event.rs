@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use crate::config::{LogFormat, LogLevel, LoggingConfig};
 use crate::java_text::java_is_blank;
 use crate::utc_time::format_rfc3339;
+use nanofaas_core_api::log_events::{self, Level};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +74,13 @@ impl<'a> LogEvent<'a> {
         let timestamp = format_rfc3339(SystemTime::now());
         if let Ok(line) = self.encode(config, &timestamp) {
             let _ = writeln!(std::io::stdout().lock(), "{}", single_line(&line));
+            log_events::record(match self.level {
+                LogLevel::Trace => Level::Trace,
+                LogLevel::Debug => Level::Debug,
+                LogLevel::Info => Level::Info,
+                LogLevel::Warn => Level::Warn,
+                LogLevel::Error | LogLevel::Fatal | LogLevel::Off => Level::Error,
+            });
         }
     }
 

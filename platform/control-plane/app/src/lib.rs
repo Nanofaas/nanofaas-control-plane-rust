@@ -124,6 +124,8 @@ mod deployment_result;
 mod execution_runtime_api;
 #[path = "shared/generation.rs"]
 mod generation;
+#[path = "core/observability/http_server.rs"]
+mod http_server;
 #[path = "core/invocation/idempotency.rs"]
 pub(crate) mod idempotency;
 #[path = "core/invocation/invocation.rs"]
@@ -144,12 +146,22 @@ mod managed_deployment;
 pub mod management;
 #[path = "core/http/openapi.rs"]
 pub mod openapi;
+#[path = "core/observability/process.rs"]
+mod process;
 #[path = "shared/prometheus.rs"]
 mod prometheus;
 #[path = "core/invocation/rate.rs"]
 pub(crate) mod rate;
 #[path = "core/catalog/registry.rs"]
 pub mod registry;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+#[path = "core/observability/replica_reads.rs"]
+mod replica_reads;
 #[path = "core/catalog/resolve.rs"]
 pub mod resolve;
 #[path = "core/invocation/retry.rs"]
@@ -173,6 +185,8 @@ pub use api::router;
 pub use config::{Config, ConfigError};
 pub use invocation::InvocationSnapshot;
 pub use management::management_router;
+pub use nanofaas_core_api::log_events;
+pub use process::mark_process_start;
 pub use registry::RegistryStats;
 pub use server::{bind_listeners, serve_with_shutdown};
 pub use state::{AppState, AppStateError};

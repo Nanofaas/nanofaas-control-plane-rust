@@ -80,15 +80,15 @@ impl LogicalEpochService {
                 post(drain_and_release),
             )
             .route(
-                "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/prepare",
+                "/v1/admin/offload/one-shot/sessions/{sessionId}/epochs/{epoch}/prepare",
                 post(prepare),
             )
             .route(
-                "/v1/admin/offload/one-shot/sessions/{session}/epochs/{epoch}/activate",
+                "/v1/admin/offload/one-shot/sessions/{sessionId}/epochs/{epoch}/activate",
                 post(activate),
             )
             .route(
-                "/v1/admin/offload/one-shot/sessions/{session}/start",
+                "/v1/admin/offload/one-shot/sessions/{sessionId}/start",
                 post(start),
             )
             .with_state(Admin {

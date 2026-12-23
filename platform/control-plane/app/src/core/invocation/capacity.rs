@@ -1368,7 +1368,6 @@ impl CapacityRegistry {
     }
 
     /// Number of inactive generations still retained while their slots drain.
-    #[cfg(test)]
     pub(crate) fn retired_generation_count(&self) -> usize {
         let entries = self.inner.entries();
         entries
