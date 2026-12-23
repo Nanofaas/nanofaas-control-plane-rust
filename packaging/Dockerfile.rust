@@ -1,0 +1,5 @@
+FROM scratch
+COPY rootfs/ /
+WORKDIR /data
+ENTRYPOINT ["/bin/nanofaas"]
+CMD ["@/app/launch-args.json"]
