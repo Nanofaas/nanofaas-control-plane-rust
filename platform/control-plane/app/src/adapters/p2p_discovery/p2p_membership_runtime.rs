@@ -94,16 +94,34 @@ impl MembershipRuntime {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         };
 
-        let store = settings
-            .state_file
-            .clone()
-            .map(|path| Arc::new(P2pStateFile::new(path)));
+        let store = match (&settings.state_file, &settings.state_record) {
+            (Some(_), Some(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "choose either nanofaas.p2p.state-file or nanofaas.p2p.state-record",
+                ));
+            }
+            (Some(path), None) => Some(P2pStateFile::new(path.clone())),
+            (None, Some(key)) => Some(P2pStateFile::Record {
+                records: state.module_records().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "nanofaas.p2p.state-record requires a persistent catalog",
+                    )
+                })?,
+                key: key.clone(),
+            }),
+            (None, None) => None,
+        }
+        .map(Arc::new);
         let file = if let Some(store) = store.as_ref().map(Arc::clone) {
             match spawn_blocking(move || store.load())
                 .await
                 .map_err(io::Error::other)?
             {
                 Ok(file) => file,
+                // Never replace an unreadable record with a newly generated identity.
+                Err(error) if settings.state_record.is_some() => return Err(error),
                 Err(error) => {
                     eprintln!(
                         "warning: could not read P2P state, using configured defaults: {error}"

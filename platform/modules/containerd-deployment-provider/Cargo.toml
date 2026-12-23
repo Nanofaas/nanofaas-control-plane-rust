@@ -26,7 +26,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"], optional = tru
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nanofaas-containerd-transport-probe = { path = "../../../tools/containerd-transport-probe", optional = true }
-nanofaas-core-services = { path = "../../control-plane/core/core-services", features = ["bounded-json"], optional = true }
+nanofaas-core-services = { path = "../../control-plane/core/core-services", features = ["bounded-json", "module-records"], optional = true }
 nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", features = ["bounded-command", "container-runtime", "journaled-deployment", "managed-replica-drain"], optional = true }
 nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }

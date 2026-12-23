@@ -59,11 +59,35 @@ pub struct FileState {
     /// `serde_json::Map` keeps explicit null entries: a null override means
     /// "removed" and must survive the round trip.
     #[serde(default, deserialize_with = "default_if_null")]
+    #[serde(serialize_with = "serialize_overrides")]
     pub(crate) overrides: Map<String, Value>,
     #[serde(default, deserialize_with = "default_if_null")]
     pub peer_modes: BTreeMap<String, PeerMode>,
     #[serde(default, deserialize_with = "default_if_null")]
     pub(crate) peers: Vec<KnownPeer>,
+}
+
+// serde_json's arbitrary_precision numbers otherwise become private wrapper objects in YAML.
+fn serialize_overrides<S: serde::Serializer>(
+    overrides: &Map<String, Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(overrides.len()))?;
+    for (key, value) in overrides {
+        match value {
+            Value::Number(n) if n.is_u64() => map.serialize_entry(key, &n.as_u64())?,
+            Value::Number(n) if n.is_i64() => map.serialize_entry(key, &n.as_i64())?,
+            Value::Number(n) => {
+                let ms = n
+                    .as_f64()
+                    .ok_or_else(|| serde::ser::Error::custom("invalid numeric P2P override"))?;
+                map.serialize_entry(key, &ms)?;
+            }
+            _ => map.serialize_entry(key, value)?,
+        }
+    }
+    map.end()
 }
 
 /// Java's compact constructors turn a null list, map or record into its empty
@@ -147,6 +171,22 @@ state:
 
         let back = P2pFile::decode(&file.encode().unwrap()).unwrap();
         assert_eq!(back.state.overrides.get("maxLatencyMs"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn numeric_overrides_are_yaml_scalars_for_java_in_both_formats() {
+        let mut file = P2pFile::decode(JAVA_STYLE).unwrap();
+        file.state
+            .overrides
+            .insert("maxLatencyMs".into(), Value::from(2.5));
+        for yaml in [
+            file.encode().unwrap(),
+            serde_saphyr::to_string(&file.state).unwrap(),
+        ] {
+            assert!(yaml.contains("maxNeighbors: 6"), "{yaml}");
+            assert!(yaml.contains("maxLatencyMs: 2.5"), "{yaml}");
+            assert!(!yaml.contains("$serde_json"));
+        }
     }
 
     #[test]

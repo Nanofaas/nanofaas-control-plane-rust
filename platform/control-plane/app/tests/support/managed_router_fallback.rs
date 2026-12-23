@@ -33,6 +33,10 @@ async fn managed_dispatch_does_not_fall_back_to_an_explicit_endpoint() {
     )
     .await
     .unwrap();
+    assert!(
+        state.module_records().is_none(),
+        "a provider must not enable storage in memory-only mode"
+    );
     let backend = Backend::start(Mode::Normal).await;
     let endpoint = backend.url("/invoke");
 

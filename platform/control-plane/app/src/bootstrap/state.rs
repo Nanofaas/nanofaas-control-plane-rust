@@ -36,6 +36,7 @@ use crate::http_pool::MaintenancePolicy;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
+use crate::persistence::ModuleRecordStore;
 #[cfg(queue_runtime)]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
@@ -44,6 +45,7 @@ use crate::registry::{
 };
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
+use nanofaas_core_services::module_records::FileModuleRecordStore;
 use nanofaas_protocol::FunctionResponse;
 use std::fmt;
 #[cfg(any(test, feature = "forecasting"))]
@@ -163,6 +165,7 @@ struct AppStateInner {
     #[cfg(feature = "concurrency-control")]
     shutdown_started: AtomicBool,
     catalog: Option<Arc<CatalogCoordinator>>,
+    module_records: Option<Arc<dyn ModuleRecordStore>>,
     /// The async-queue module's single engine and worker. Admission and
     /// shutdown own its lifetime; the invocation store keeps only a weak edge.
     #[cfg(queue_runtime)]
@@ -597,6 +600,10 @@ impl AppState {
         });
         Ok(Self {
             inner: Arc::new(AppStateInner {
+                module_records: (!config.experimental_in_memory).then(|| {
+                    Arc::new(FileModuleRecordStore::new(&config.catalog_path))
+                        as Arc<dyn ModuleRecordStore>
+                }),
                 config,
                 registry,
                 invocation,
@@ -825,6 +832,11 @@ impl AppState {
         let containerd = false;
 
         kubernetes || docker || containerd
+    }
+
+    /// One shared blocking store per persistent control plane. Absent in memory-only mode.
+    pub fn module_records(&self) -> Option<Arc<dyn ModuleRecordStore>> {
+        self.inner.module_records.clone()
     }
 
     pub fn config(&self) -> &Config {

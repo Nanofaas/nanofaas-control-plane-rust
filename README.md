@@ -258,6 +258,59 @@ senza moduli continua a rispondere 501 a `:enqueue`. Vedere
 [retry M2 Task 2b](docs/testing/retry-progress.md) e
 [idempotenza M2 Task 3b](docs/testing/idempotency-progress.md).
 
+### Persistenza per i moduli
+
+Il contratto `nanofaas_core_api::persistence::ModuleRecordStore` è disponibile
+anche da `nanofaas_control_plane::persistence`. In fase di composizione si passa
+al modulo il valore `Arc<dyn ModuleRecordStore>` ottenuto da
+`AppState::module_records()`. Lo stato del control plane condivide un solo archivio.
+Con `--experimental-in-memory` restituisce `None`. Le operazioni sono bloccanti.
+Da un task asincrono usare `tokio::task::spawn_blocking`.
+
+```rust
+use nanofaas_core_api::persistence::{ModuleRecordStore, RecordStoreError};
+
+fn example(records: &dyn ModuleRecordStore, snapshot: &[u8]) -> Result<(), RecordStoreError> {
+    records.put("chain", "run-42", snapshot)?;
+    let saved = records.get("chain", "run-42")?;
+    let keys = records.list("chain")?;
+    let removed = records.delete("chain", "run-42")?;
+    Ok(())
+}
+```
+
+Come in Java, il primo salvataggio crea `<percorso-catalogo>.records/<namespace>/<chiave>.record`.
+Il valore è una sequenza di byte, anche vuota. Ogni modulo usa un namespace fisso
+con al massimo 1.024 record da 1 MiB ciascuno. A quota piena si possono ancora
+sostituire le chiavi esistenti. I nomi iniziano con una lettera ASCII minuscola
+o una cifra e ammettono anche `-` e `_`. Il namespace ha al massimo 64 caratteri.
+La chiave ammette anche il punto e arriva a 128 caratteri. `list` ordina le chiavi.
+Per una chiave assente `get` restituisce `None` e `delete` restituisce `false`.
+
+`Io` segnala errori di validazione, capacità o accesso. `NotCommitted` indica
+che il valore precedente è intatto. Con `CommitUncertain` la modifica è visibile
+ma la sincronizzazione della directory è fallita. Rileggere la chiave prima
+di decidere se ripetere l'operazione. L'atomicità vale per una singola chiave.
+Riservare il volume a un solo control plane e includere la directory nel backup.
+I namespace separano i dati di moduli fidati. L'API è interna, senza route HTTP.
+
+Con P2P attivo, `--nanofaas.p2p.state-record=edge-1` (oppure
+`NANOFAAS_P2P_STATERECORD=edge-1`) conserva l'identità, i peer e le impostazioni
+runtime nel namespace `p2p-discovery`. Come in Java, il record contiene solo lo
+stato YAML del nodo. Usare una chiave stabile per nodo e un catalogo persistente.
+Un record illeggibile blocca l'avvio per non sovrascrivere l'identità.
+Per mantenere il documento YAML con le sezioni `config` e `state` usare invece
+`--nanofaas.p2p.state-file`. Le due opzioni si escludono. Senza entrambe lo
+stato P2P resta in memoria. Cambiare opzione non trasferisce i dati.
+
+Il provider containerd usa lo stesso contratto con un archivio dedicato alle
+ricevute CNI. La directory `nanofaas.containerd.cni-cache-directory` è già
+registrata nel catalogo per il recupero. Restano invariati i file `<token>.json`,
+il limite di 4 KiB per ricevuta e il controllo del proprietario prima di aggiornare
+o rimuovere una ricevuta. Il catalogo controlla il numero dei tentativi, senza
+applicare la quota della directory `.records` alla cache CNI. Includere anche
+questa directory nel backup.
+
 ## Checkpoint di configurazione M2
 
 Gli stati dei task in questa sezione si riferiscono al relativo checkpoint.

@@ -135,7 +135,7 @@
     "/v1/admin/p2p/peers/{id}": {
       "put": {
         "summary": "Set how a peer is treated (AUTO, FORCE_ACTIVE, EXCLUDED)",
-        "description": "Available only when `nanofaas.p2p.enabled=true` and `nanofaas.p2p.admin.enabled=true`.\nThe peer does not need to be known yet. `AUTO` removes a previous runtime mode.\nWhen a `state-file` is configured, the change is written to it (asynchronously, shortly after the response).\n",
+        "description": "Available only when `nanofaas.p2p.enabled=true` and `nanofaas.p2p.admin.enabled=true`.\nThe peer does not need to be known yet. `AUTO` removes a previous runtime mode.\nWith `state-record` or `state-file` configured, the node saves the change asynchronously after the response.\n",
         "operationId": "setP2pPeerMode",
         "parameters": [
           {
@@ -215,7 +215,7 @@
       },
       "patch": {
         "summary": "Override neighbor-selection settings at runtime",
-        "description": "Available only when `nanofaas.p2p.enabled=true` and `nanofaas.p2p.admin.enabled=true`.\nA key set to `null` means \"not applied\" (for example `maxLatencyMs: null` removes the latency threshold).\nOverrides win over the state file's `config` section and over `application.yml`, and, when a `state-file` is configured, are written to it (asynchronously, shortly after the response).\n",
+        "description": "Available only when `nanofaas.p2p.enabled=true` and `nanofaas.p2p.admin.enabled=true`.\nA key set to `null` means \"not applied\" (for example `maxLatencyMs: null` removes the latency threshold).\nOverrides win over the state file's `config` section and over `application.yml`. With `state-record` or `state-file` configured, the node saves the overrides asynchronously after the response.\n",
         "operationId": "patchP2pConfig",
         "requestBody": {
           "required": true,

@@ -134,6 +134,8 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
     #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
     #[cfg(feature = "p2p-membership-preview")]
+    ("nanofaas.p2p.state-record", "NANOFAAS_P2P_STATERECORD"),
+    #[cfg(feature = "p2p-membership-preview")]
     ("nanofaas.p2p.invocation-uri", "NANOFAAS_P2P_INVOCATIONURI"),
     #[cfg(feature = "p2p-membership-preview")]
     (
@@ -710,6 +712,12 @@ const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
     },
     #[cfg(not(feature = "p2p-membership-preview"))]
     UnsupportedInput {
+        property: "nanofaas.p2p.state-record",
+        env: "NANOFAAS_P2P_STATERECORD",
+        area: "the p2p-discovery module",
+    },
+    #[cfg(not(feature = "p2p-membership-preview"))]
+    UnsupportedInput {
         property: "nanofaas.p2p.admin.enabled",
         env: "NANOFAAS_P2P_ADMIN_ENABLED",
         area: "the p2p-discovery module",
@@ -1264,6 +1272,11 @@ fn apply_canonical_value(
         "nanofaas.p2p.state-file" => {
             state.config.p2p_membership.state_file =
                 (!java_is_blank(value)).then(|| PathBuf::from(value));
+        }
+        #[cfg(feature = "p2p-membership-preview")]
+        "nanofaas.p2p.state-record" => {
+            state.config.p2p_membership.state_record =
+                (!java_is_blank(value)).then(|| value.to_owned());
         }
         #[cfg(feature = "p2p-membership-preview")]
         "nanofaas.p2p.admin.enabled" => {

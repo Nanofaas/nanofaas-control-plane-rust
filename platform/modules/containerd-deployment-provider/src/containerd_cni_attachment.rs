@@ -4,18 +4,14 @@
 //! state directory. Create the receipt before ADD. Keep it until the task,
 //! CNI chain and namespace have been released. Only the ADD result can change.
 
-use std::{
-    fmt,
-    fs::{self, File},
-    io::{self, Read},
-    path::{Path, PathBuf},
-};
+use std::{fmt, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use nanofaas_core_services::atomic_file::{self, ReplaceError};
+use nanofaas_core_api::persistence::{ModuleRecordStore, RecordStoreError};
 use nanofaas_core_services::bounded_json::{JsonEncodeError, serialize_json_bounded};
+use nanofaas_core_services::module_records::FileModuleRecordStore;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,15 +39,21 @@ pub enum CniAttachmentError {
     CommitUncertain(io::Error),
 }
 
+const SPACE: &str = "containerd-deployment-provider";
+
 pub struct CniAttachmentStore {
-    state_directory: PathBuf,
+    records: FileModuleRecordStore,
     max_bytes: usize,
 }
 
 impl CniAttachmentStore {
     pub fn new(state_directory: impl Into<PathBuf>, max_bytes: usize) -> Self {
         Self {
-            state_directory: state_directory.into(),
+            records: FileModuleRecordStore::json_directory(
+                state_directory.into(),
+                SPACE,
+                max_bytes,
+            ),
             max_bytes,
         }
     }
@@ -63,27 +65,27 @@ impl CniAttachmentStore {
         container_id: &str,
         conflist: Value,
     ) -> Result<(), CniAttachmentError> {
-        let path = self.record_path(token)?;
+        validate_token(token)?;
         if namespace.trim().is_empty() || container_id.trim().is_empty() || !conflist.is_object() {
             return Err(CniAttachmentError::InvalidInput(
                 "requires a namespace, a container ID and a conflist object",
             ));
         }
-        match fs::symlink_metadata(&path) {
-            Ok(_) => return Err(CniAttachmentError::AlreadyExists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(CniAttachmentError::Io(error)),
+        match self.get(token) {
+            Ok(None) => {}
+            Ok(Some(_))
+            | Err(CniAttachmentError::InvalidContents | CniAttachmentError::TooLarge { .. }) => {
+                return Err(CniAttachmentError::AlreadyExists);
+            }
+            Err(error) => return Err(error),
         }
-        self.save(
-            &path,
-            &CniAttachmentRecord {
-                token: token.to_owned(),
-                namespace: namespace.to_owned(),
-                container_id: container_id.to_owned(),
-                conflist,
-                add_result: None,
-            },
-        )
+        self.save(&CniAttachmentRecord {
+            token: token.to_owned(),
+            namespace: namespace.to_owned(),
+            container_id: container_id.to_owned(),
+            conflist,
+            add_result: None,
+        })
     }
 
     pub fn read_owned(
@@ -92,82 +94,8 @@ impl CniAttachmentStore {
         namespace: &str,
         container_id: &str,
     ) -> Result<CniAttachmentRecord, CniAttachmentError> {
-        let path = self.record_path(token)?;
-        self.read_matching(&path, token, namespace, container_id)
-    }
-
-    pub fn update_result(
-        &self,
-        token: &str,
-        namespace: &str,
-        container_id: &str,
-        add_result: Value,
-    ) -> Result<(), CniAttachmentError> {
-        if !add_result.is_object() {
-            return Err(CniAttachmentError::InvalidInput(
-                "ADD result must be an object",
-            ));
-        }
-        let path = self.record_path(token)?;
-        let mut record = self.read_matching(&path, token, namespace, container_id)?;
-        record.add_result = Some(add_result);
-        self.save(&path, &record)
-    }
-
-    pub fn remove(
-        &self,
-        token: &str,
-        namespace: &str,
-        container_id: &str,
-    ) -> Result<(), CniAttachmentError> {
-        let path = self.record_path(token)?;
-        self.read_matching(&path, token, namespace, container_id)?;
-        fs::remove_file(path).map_err(CniAttachmentError::NotCommitted)?;
-        atomic_file::sync_directory(&self.state_directory)
-            .map_err(CniAttachmentError::CommitUncertain)
-    }
-
-    fn record_path(&self, token: &str) -> Result<PathBuf, CniAttachmentError> {
-        if token.len() != 32
-            || !token
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(CniAttachmentError::InvalidToken);
-        }
-        Ok(self.state_directory.join(format!("{token}.json")))
-    }
-
-    fn read_matching(
-        &self,
-        path: &Path,
-        token: &str,
-        namespace: &str,
-        container_id: &str,
-    ) -> Result<CniAttachmentRecord, CniAttachmentError> {
-        let metadata = fs::symlink_metadata(path).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                CniAttachmentError::Missing
-            } else {
-                CniAttachmentError::Io(error)
-            }
-        })?;
-        if !metadata.is_file() {
-            return Err(CniAttachmentError::InvalidContents);
-        }
-
-        let mut bytes = Vec::new();
-        File::open(path)
-            .and_then(|file| {
-                file.take(self.max_bytes.saturating_add(1) as u64)
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(CniAttachmentError::Io)?;
-        if bytes.len() > self.max_bytes {
-            return Err(CniAttachmentError::TooLarge {
-                limit: self.max_bytes,
-            });
-        }
+        validate_token(token)?;
+        let bytes = self.get(token)?.ok_or(CniAttachmentError::Missing)?;
         let record: CniAttachmentRecord =
             serde_json::from_slice(&bytes).map_err(|_| CniAttachmentError::InvalidContents)?;
         if record.token != token
@@ -187,18 +115,79 @@ impl CniAttachmentStore {
         Ok(record)
     }
 
-    fn save(&self, path: &Path, record: &CniAttachmentRecord) -> Result<(), CniAttachmentError> {
+    pub fn update_result(
+        &self,
+        token: &str,
+        namespace: &str,
+        container_id: &str,
+        add_result: Value,
+    ) -> Result<(), CniAttachmentError> {
+        if !add_result.is_object() {
+            return Err(CniAttachmentError::InvalidInput(
+                "ADD result must be an object",
+            ));
+        }
+        let mut record = self.read_owned(token, namespace, container_id)?;
+        record.add_result = Some(add_result);
+        self.save(&record)
+    }
+
+    pub fn remove(
+        &self,
+        token: &str,
+        namespace: &str,
+        container_id: &str,
+    ) -> Result<(), CniAttachmentError> {
+        self.read_owned(token, namespace, container_id)?;
+        if !self.records.delete(SPACE, token)? {
+            return Err(CniAttachmentError::Missing);
+        }
+        Ok(())
+    }
+
+    fn get(&self, token: &str) -> Result<Option<Vec<u8>>, CniAttachmentError> {
+        self.records.get(SPACE, token).map_err(|error| match error {
+            RecordStoreError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                CniAttachmentError::TooLarge {
+                    limit: self.max_bytes,
+                }
+            }
+            RecordStoreError::Io(e) if e.kind() == io::ErrorKind::InvalidData => {
+                CniAttachmentError::InvalidContents
+            }
+            other => other.into(),
+        })
+    }
+
+    fn save(&self, record: &CniAttachmentRecord) -> Result<(), CniAttachmentError> {
         let bytes =
             serialize_json_bounded(record, self.max_bytes).map_err(|error| match error {
                 JsonEncodeError::TooLarge { limit } => CniAttachmentError::TooLarge { limit },
                 JsonEncodeError::Serialize(error) => CniAttachmentError::Serialize(error),
             })?;
-        atomic_file::replace(path, &bytes, ".cni-attachment-", ".json.tmp").map_err(|error| {
-            match error {
-                ReplaceError::NotCommitted(error) => CniAttachmentError::NotCommitted(error),
-                ReplaceError::CommitUncertain(error) => CniAttachmentError::CommitUncertain(error),
-            }
-        })
+        self.records.put(SPACE, &record.token, &bytes)?;
+        Ok(())
+    }
+}
+
+fn validate_token(token: &str) -> Result<(), CniAttachmentError> {
+    if token.len() != 32
+        || !token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(CniAttachmentError::InvalidToken);
+    }
+    Ok(())
+}
+
+impl From<RecordStoreError> for CniAttachmentError {
+    fn from(error: RecordStoreError) -> Self {
+        match error {
+            RecordStoreError::Io(e) => Self::Io(e),
+            RecordStoreError::NotCommitted(e) => Self::NotCommitted(e),
+            RecordStoreError::CommitUncertain(e) => Self::CommitUncertain(e),
+        }
     }
 }
 
@@ -240,6 +229,7 @@ mod tests {
     use nanofaas_core_services::atomic_file::test_hooks::{FaultPoint, arm};
     use serde_json::json;
     use std::{
+        fs,
         os::unix::fs::symlink,
         sync::atomic::{AtomicU64, Ordering},
     };
@@ -415,6 +405,30 @@ mod tests {
             store.read_owned(TOKEN, NAMESPACE, CONTAINER),
             Err(CniAttachmentError::TooLarge { limit: 64 })
         ));
+    }
+
+    #[test]
+    fn recovers_a_legacy_receipt_and_reports_an_uncertain_delete() {
+        let fixture = Fixture::new();
+        let original = json!({
+            "token": TOKEN, "namespace": NAMESPACE, "container_id": CONTAINER,
+            "conflist": conflist(),
+        });
+        fs::write(fixture.record_path(), original.to_string()).unwrap();
+        let store = fixture.store();
+        store
+            .update_result(TOKEN, NAMESPACE, CONTAINER, json!({}))
+            .unwrap();
+        let updated: Value =
+            serde_json::from_slice(&fs::read(fixture.record_path()).unwrap()).unwrap();
+        assert_eq!(updated["add_result"], json!({}));
+        assert_eq!(updated["conflist"], original["conflist"]);
+        arm(FaultPoint::AfterDelete);
+        assert!(matches!(
+            store.remove(TOKEN, NAMESPACE, CONTAINER),
+            Err(CniAttachmentError::CommitUncertain(_))
+        ));
+        assert!(!fixture.record_path().exists());
     }
 
     #[test]

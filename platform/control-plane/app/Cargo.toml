@@ -91,7 +91,7 @@ serde_json.workspace = true
 
 [dependencies]
 nanofaas-execution-runtime = { path = "../core/execution-runtime" }
-nanofaas-core-services = { path = "../core/core-services", features = ["bounded-json"] }
+nanofaas-core-services = { path = "../core/core-services", features = ["bounded-json", "module-records"] }
 nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
 nanofaas-scheduler = { path = "../../libs/scheduler", optional = true }
 nanofaas-core-api = { path = "../core/core-api" }
