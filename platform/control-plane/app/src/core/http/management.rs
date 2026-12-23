@@ -46,22 +46,30 @@ where
     router.with_state(state)
 }
 
-/// Drops the families switched off by `management.metrics.enable`.
+/// Drops the families switched off by `management.metrics.enable`. Timers write
+/// all their headers before the samples of each function, so a sample is matched
+/// by its own name and not by the header above it.
 fn retain_enabled(text: String, export: &MetricsExport) -> String {
     if export.enable.is_empty() {
         return text;
     }
+    let mut families = BTreeMap::new();
     let mut output = String::with_capacity(text.len());
-    let (mut family, mut keep) = ("", true);
     for line in text.split_inclusive('\n') {
         let header = line
             .strip_prefix("# HELP ")
             .or_else(|| line.strip_prefix("# TYPE "));
-        if let Some(name) = header.and_then(|rest| rest.split_whitespace().next())
-            && name != family
-        {
-            (family, keep) = (name, export.allows(name));
-        }
+        let keep = if let Some(name) = header.and_then(|rest| rest.split_whitespace().next()) {
+            *families.entry(name).or_insert_with(|| export.allows(name))
+        } else {
+            let name = line.split(['{', ' ']).next().unwrap_or(line);
+            ["", "_bucket", "_sum", "_count"]
+                .iter()
+                .filter_map(|suffix| name.strip_suffix(suffix))
+                .find_map(|family| families.get(family))
+                .copied()
+                .unwrap_or(true)
+        };
         if keep {
             output.push_str(line);
         }
