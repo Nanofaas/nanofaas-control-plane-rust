@@ -599,7 +599,12 @@ impl Owner {
         if self.lifecycle.activate_v1(clock) {
             self.legacy_replay = None;
             if let Err(error) = self.lifecycle.retire_previous(self.state.as_ref()).await {
-                eprintln!("one-shot retirement remains pending after V1 publication: {error:?}");
+                nanofaas_core_api::log_events::stderr(
+                    nanofaas_core_api::log_events::Level::Warn,
+                    format_args!(
+                        "one-shot retirement remains pending after V1 publication: {error:?}"
+                    ),
+                );
             }
             return None;
         }

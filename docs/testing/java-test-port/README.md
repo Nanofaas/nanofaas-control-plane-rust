@@ -695,7 +695,8 @@ Nella copia pulita Java con Gradle e JDK 25 già disponibili:
 - Nel confronto dei contratti sono emerse la serie
   `gateway_service_target_load` usata dai pannelli Helm Java e le
   due proprietà dei default globali min/max, assenti dall'implementazione
-  Rust esaminata. Le lacune sono registrate nella scheda.
+  Rust esaminata. Le lacune sono registrate nella scheda. La serie
+  `gateway_service_target_load` è stata poi aggiunta.
 - Per runtime-config, il gruppo successivo, sono passati in locale
   35 casi Java, incluse due regole ArchUnit.
 

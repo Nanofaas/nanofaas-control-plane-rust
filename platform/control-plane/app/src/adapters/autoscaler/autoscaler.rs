@@ -71,7 +71,10 @@ impl Backend for Host {
         });
     }
     async fn counts(&self, name: &str) -> Option<(i32, i32)> {
-        self.0.replica_counts(name).await.ok()
+        self.0.observe_replicas(name).await.ok()
+    }
+    fn waiting(&self, targets: usize) {
+        self.0.replica_reads_waiting(targets);
     }
     async fn confirm(&self, target: &AutoscaleTarget) {
         if let (Some(catalog), Some(wake)) = (&self.0.inner.catalog, target.pending_wake_up()) {

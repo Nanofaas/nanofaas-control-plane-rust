@@ -3,6 +3,7 @@ pub mod forwarding;
 pub mod generation;
 pub mod java_number;
 pub mod java_text;
+pub mod log_events;
 pub mod persistence;
 pub mod scheduling;
 pub mod timer;

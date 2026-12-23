@@ -123,8 +123,11 @@ impl MembershipRuntime {
                 // Never replace an unreadable record with a newly generated identity.
                 Err(error) if settings.state_record.is_some() => return Err(error),
                 Err(error) => {
-                    eprintln!(
-                        "warning: could not read P2P state, using configured defaults: {error}"
+                    nanofaas_core_api::log_events::stderr(
+                        nanofaas_core_api::log_events::Level::Warn,
+                        format_args!(
+                            "warning: could not read P2P state, using configured defaults: {error}"
+                        ),
                     );
                     P2pFile::default()
                 }
@@ -151,10 +154,20 @@ impl MembershipRuntime {
         )
         .map_err(|error| io::Error::other(format!("invalid P2P startup settings: {error:?}")))?;
         if let Some(error) = resolved.file_limits_error {
-            eprintln!("warning: invalid P2P file limits, using configured defaults: {error:?}");
+            nanofaas_core_api::log_events::stderr(
+                nanofaas_core_api::log_events::Level::Warn,
+                format_args!(
+                    "warning: invalid P2P file limits, using configured defaults: {error:?}"
+                ),
+            );
         }
         if let Some(error) = resolved.overrides_error {
-            eprintln!("warning: invalid saved P2P overrides, using configured settings: {error:?}");
+            nanofaas_core_api::log_events::stderr(
+                nanofaas_core_api::log_events::Level::Warn,
+                format_args!(
+                    "warning: invalid saved P2P overrides, using configured settings: {error:?}"
+                ),
+            );
         }
         let id = resolved.node_id;
         let local = Member {
@@ -268,7 +281,10 @@ impl MembershipRuntime {
             let mut dirty = false;
             if changed_id {
                 if let Err(error) = save_snapshot(Arc::clone(&store), state.clone()).await {
-                    eprintln!("warning: could not save the P2P node identity: {error}");
+                    nanofaas_core_api::log_events::stderr(
+                        nanofaas_core_api::log_events::Level::Warn,
+                        format_args!("warning: could not save the P2P node identity: {error}"),
+                    );
                     dirty = true;
                 }
             }

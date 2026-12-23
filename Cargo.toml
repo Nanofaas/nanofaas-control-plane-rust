@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 # Ordered function environments only; existing sorted maps stay BTreeMap.
 indexmap = { version = "2.14.2", features = ["serde"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "signal", "macros", "io-util"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 http-body-util = "0.1"

@@ -64,6 +64,22 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
     ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
+    (
+        "management.endpoints.web.exposure.include",
+        "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+    ),
+    (
+        "management.endpoints.web.exposure.exclude",
+        "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_EXCLUDE",
+    ),
+    (
+        "management.endpoint.prometheus.enabled",
+        "MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED",
+    ),
+    (
+        "management.prometheus.metrics.export.enabled",
+        "MANAGEMENT_PROMETHEUS_METRICS_EXPORT_ENABLED",
+    ),
     ("nanofaas.log.format", "NANOFAAS_LOG_FORMAT"),
     ("nanofaas.queue-observation", "NANOFAAS_QUEUE_OBSERVATION"),
     ("nanofaas.log.level", "NANOFAAS_LOG_LEVEL"),
@@ -585,9 +601,10 @@ struct UnsupportedInput {
 
 const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
     UnsupportedInput {
-        property: "management.endpoints.web.exposure.include",
-        env: "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
-        area: "the fixed management router (health, liveness, readiness, prometheus)",
+        // Java refuses it too: the application already sets `enabled`.
+        property: "management.endpoint.prometheus.access",
+        env: "MANAGEMENT_ENDPOINT_PROMETHEUS_ACCESS",
+        area: "use management.endpoint.prometheus.enabled",
     },
     UnsupportedInput {
         property: "nanofaas.registry.restore-retry-interval",
@@ -1038,6 +1055,11 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
         if let Some((property, _)) = REMOVED_CALLBACK_INPUTS.iter().find(|(key, _)| *key == name) {
             required_value(args, &mut index, inline, name)?;
             removed_callback_properties.insert(*property);
+        } else if let Some(meter) = meter_switch(name) {
+            let value = required_value(args, &mut index, inline, name)?;
+            let enabled = parse_spring_bool(&format!("--{name}"), value)?;
+            let switches = &mut state.config.metrics_export.enable;
+            switches.insert(meter.to_owned(), enabled);
         } else if let Some(property) = supported_property(name) {
             let value = required_value(args, &mut index, inline, name)?;
             apply_canonical_value(property, value, &format!("--{name}"), &mut state)?;
@@ -1101,6 +1123,7 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
 
     reject_unsupported_environment(environment)?;
     apply_environment(&mut state, environment)?;
+    apply_meter_environment(&mut state, environment)?;
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
     finalize_containerd(&mut state, environment)?;
     finalize(&mut state)?;
@@ -1121,6 +1144,51 @@ fn supported_property(name: &str) -> Option<&'static str> {
     supported_inputs()
         .find(|(property, _)| *property == name)
         .map(|(property, _)| property)
+}
+
+/// The meter of `management.metrics.enable.<meter>` or `...enable[<meter>]`.
+fn meter_switch(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("management.metrics.enable")?;
+    rest.strip_prefix('.')
+        .or_else(|| rest.strip_prefix('[')?.strip_suffix(']'))
+        .filter(|meter| !meter.is_empty())
+}
+
+/// An environment name holds no dots, so Spring reads each underscore as one.
+/// Meters with an underscore in their name need the command line, as in Java.
+fn apply_meter_environment(
+    state: &mut ParseState,
+    environment: &Environment,
+) -> Result<(), String> {
+    for (key, value) in environment.iter() {
+        let Some(meter) = key.strip_prefix("MANAGEMENT_METRICS_ENABLE_") else {
+            continue;
+        };
+        let meter = meter.to_ascii_lowercase().replace('_', ".");
+        let switches = &mut state.config.metrics_export.enable;
+        if !switches.contains_key(&meter) {
+            switches.insert(meter, parse_spring_bool(key, value)?);
+        }
+    }
+    Ok(())
+}
+
+/// Endpoint ids. One this server lacks can be excluded, but not requested.
+fn parse_endpoint_ids(source: &str, value: &str, requested: bool) -> Result<Vec<String>, String> {
+    let ids: Vec<String> = value
+        .split(',')
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    match ids
+        .iter()
+        .find(|id| requested && !matches!(id.as_str(), "*" | "health" | "prometheus"))
+    {
+        Some(id) => Err(format!(
+            "{source}: this server has no {id} endpoint, only health and prometheus"
+        )),
+        None => Ok(ids),
+    }
 }
 
 fn unsupported_property(name: &str) -> Option<&'static UnsupportedInput> {
@@ -1184,6 +1252,19 @@ fn apply_canonical_value(
         }
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
+        }
+        "management.endpoints.web.exposure.include" => {
+            state.config.metrics_export.exposure_include = parse_endpoint_ids(source, value, true)?;
+        }
+        "management.endpoints.web.exposure.exclude" => {
+            state.config.metrics_export.exposure_exclude =
+                parse_endpoint_ids(source, value, false)?;
+        }
+        "management.endpoint.prometheus.enabled" => {
+            state.config.metrics_export.prometheus_enabled = parse_spring_bool(source, value)?;
+        }
+        "management.prometheus.metrics.export.enabled" => {
+            state.config.metrics_export.export_enabled = parse_spring_bool(source, value)?;
         }
         "nanofaas.log.format" => {
             state.config.logging.format = match value {
@@ -2363,6 +2444,57 @@ mod tests {
         let config = inputs.config.normalized();
         config.validate().expect("valid effective configuration");
         config
+    }
+
+    #[test]
+    fn metric_switches_bind_like_spring() {
+        let env = [
+            (
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                "health, prometheus",
+            ),
+            ("MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED", "off"),
+            ("MANAGEMENT_METRICS_ENABLE_PROCESS_CPU", "false"),
+            ("MANAGEMENT_METRICS_ENABLE_ALL", "false"),
+        ];
+        let args = [
+            "--management.metrics.enable.all=true",
+            "--management.metrics.enable[execution_store_size]=false",
+            "--management.prometheus.metrics.export.enabled",
+            "false",
+            "--management.endpoints.web.exposure.exclude=info",
+        ];
+        let export = parse_ok(&args, &env).metrics_export;
+        assert_eq!(export.exposure_include, ["health", "prometheus"]);
+        assert_eq!(export.exposure_exclude, ["info"]);
+        assert!(!export.prometheus_enabled && !export.export_enabled);
+        let switches: Vec<_> = export
+            .enable
+            .iter()
+            .map(|(k, v)| (k.as_str(), *v))
+            .collect();
+        assert_eq!(
+            switches,
+            [
+                ("all", true),
+                ("execution_store_size", false),
+                ("process.cpu", false)
+            ]
+        );
+        for (env, expected) in [
+            (("MANAGEMENT_METRICS_ENABLE_HTTP", "maybe"), "boolean"),
+            (
+                ("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "info"),
+                "no info endpoint",
+            ),
+            (
+                ("MANAGEMENT_ENDPOINT_PROMETHEUS_ACCESS", "none"),
+                "prometheus.enabled",
+            ),
+        ] {
+            let error = parse_err(&[], &[env]);
+            assert!(error.contains(expected), "{env:?}: {error}");
+        }
     }
 
     fn parse_err(args: &[&str], env: &[(&str, &str)]) -> String {

@@ -335,9 +335,12 @@ impl KubernetesResourceManager {
         if let Err(error) = pods.delete(&name, &params).await
             && !matches!(&error, kube::Error::Api(error) if error.code == 404)
         {
-            eprintln!(
-                "Failed to delete image validation pod {}/{}: {error}",
-                namespace, name
+            nanofaas_core_api::log_events::stderr(
+                nanofaas_core_api::log_events::Level::Warn,
+                format_args!(
+                    "Failed to delete image validation pod {}/{}: {error}",
+                    namespace, name
+                ),
             );
         }
         result

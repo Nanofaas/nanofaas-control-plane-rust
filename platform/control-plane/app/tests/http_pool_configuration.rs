@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::process::isolated_command;
+use common::process::{isolated_command, spawn_isolated};
 
 #[path = "support/http_pool_fixture.rs"]
 mod http_pool_fixture;
@@ -21,14 +21,15 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = isolated_command(BINARY)
-        .envs(environment.iter().copied())
-        .args(args)
-        .arg("--dump-config")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn configuration dump");
+    let mut child = spawn_isolated(
+        isolated_command(BINARY)
+            .envs(environment.iter().copied())
+            .args(args)
+            .arg("--dump-config")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .expect("spawn configuration dump");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if child.try_wait().expect("poll configuration dump").is_some() {

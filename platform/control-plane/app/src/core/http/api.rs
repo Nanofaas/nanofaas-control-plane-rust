@@ -4,6 +4,7 @@ use crate::config::LogLevel;
 use crate::delivery_body_cache::{DeliveryBodyKey, DeliveryViewKey};
 #[cfg(any(test, feature = "k8s-deployment-provider"))]
 use crate::deployment_result::ImageValidationError;
+use crate::http_server::{RouteTemplate, tag_route};
 use crate::invocation::{
     AdmissionError, DispatchInput, ExecutionStatusSnapshot, IngressInvocation, KeyedLookup,
     TerminalAnswer, TerminalState, TimeoutHeaderError, archived_status_code, caller_timeout_ms,
@@ -15,6 +16,13 @@ use crate::log_event::{LogEvent, single_line};
 use crate::registry::{
     DispatchLookup, DispatchSpec, FunctionUpdateRequest, RegistryError, removal_pending_message,
 };
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+use crate::replica_reads::ReadPath;
 use crate::resolve::{resolve, validate_spec};
 use crate::state::AppState;
 use axum::Json;
@@ -75,9 +83,9 @@ pub fn router(state: AppState) -> Router {
                 .post(function_post)
                 .layer(DefaultBodyLimit::max(body_limit)),
         )
-        .route("/v1/executions/{execution_id}", get(get_execution))
+        .route("/v1/executions/{executionId}", get(get_execution))
         .route(
-            "/v1/internal/executions/{execution_id}",
+            "/v1/internal/executions/{executionId}",
             post(complete_execution),
         )
         .route("/openapi.yaml", get(crate::openapi::serve));
@@ -128,6 +136,7 @@ pub fn router(state: AppState) -> Router {
     let router = router
         .fallback(router_not_found)
         .method_not_allowed_fallback(router_method_not_allowed)
+        .layer(axum::middleware::from_fn(tag_route))
         .with_state(state);
     // Spring's `PathContainer` strips literal matrix parameters from every raw
     // path segment before percent-decoding and pattern matching. Axum routes on
@@ -342,7 +351,12 @@ async fn get_replica_status(State(state): State<AppState>, Path(name): Path<Stri
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    match tokio::time::timeout(Duration::from_secs(5), state.replica_counts(&name)).await {
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        state.replica_counts(&name, ReadPath::Freshness),
+    )
+    .await
+    {
         Ok(Ok((desired, ready))) => Json(serde_json::json!({
             "name": name,
             "desiredReplicas": desired,
@@ -509,13 +523,25 @@ async fn function_post(
     };
     let request = match ingress_and_rate_gate(&state, request).await {
         Ok(request) => request,
-        Err(response) => return *response,
+        Err(mut response) => {
+            // Java's filters refuse before a route is matched.
+            response
+                .extensions_mut()
+                .insert(RouteTemplate::Named("UNKNOWN"));
+            return *response;
+        }
     };
-    if invoke_request {
-        invoke(state, function_name.to_string(), request).await
+    let (mut response, template) = if invoke_request {
+        let response = invoke(state, function_name.to_string(), request).await;
+        (response, "/v1/functions/{name}:invoke")
     } else {
-        enqueue(state, function_name.to_string(), request).await
-    }
+        let response = enqueue(state, function_name.to_string(), request).await;
+        (response, "/v1/functions/{name}:enqueue")
+    };
+    response
+        .extensions_mut()
+        .insert(RouteTemplate::Named(template));
+    response
 }
 
 /// Applies the outer ingress/rate filters before body parsing or controller

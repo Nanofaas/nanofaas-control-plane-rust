@@ -1,3 +1,4 @@
+use nanofaas_control_plane::log_events::{self, Level};
 use nanofaas_control_plane::{AppState, bind_listeners, serve_with_shutdown, startup_input};
 use std::path::Path;
 
@@ -6,6 +7,7 @@ const IMAGE_ARGS_MARKER: &str = "@/app/launch-args.json";
 #[cfg(composed_modules)]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.startup.rs"));
 fn main() {
+    nanofaas_control_plane::mark_process_start();
     if let Err(message) = run() {
         eprintln!("error: {message}");
         std::process::exit(1);
@@ -42,8 +44,11 @@ fn run() -> Result<(), String> {
     let parsed = startup_input::parse(&args, &environment)?;
 
     for property in parsed.removed_callback_properties {
-        eprintln!(
-            "warning: {property} is set but no longer has an effect. Warm functions answer over HTTP. Remove this setting."
+        log_events::stderr(
+            Level::Warn,
+            format_args!(
+                "warning: {property} is set but no longer has an effect. Warm functions answer over HTTP. Remove this setting."
+            ),
         );
     }
     let config = parsed.config.normalized();
@@ -69,14 +74,14 @@ fn run() -> Result<(), String> {
             .await
             .map_err(|error| error.to_string())?;
         if config.experimental_in_memory {
-            eprintln!(
+            log_events::stderr(Level::Warn, format_args!(
                 "warning: experimental in-memory registry: functions are volatile and lost on restart"
-            );
+            ));
         } else {
-            eprintln!(
+            log_events::stderr(Level::Info, format_args!(
                 "persistent function catalog: {}",
                 config.catalog_path.display()
-            );
+            ));
         }
         let (api_listener, management_listener) = bind_listeners(&config)
             .await
@@ -167,6 +172,21 @@ fn print_usage() {
     println!("  --nanofaas.registry.path PATH      Catalog file (NANOFAAS_REGISTRY_PATH).");
     println!(
         "  --nanofaas.metrics.profile P       basic, advanced or soak (NANOFAAS_METRICS_PROFILE)."
+    );
+    println!(
+        "  --management.endpoint.prometheus.enabled BOOL   Serve /actuator/prometheus (MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED; default true)."
+    );
+    println!(
+        "  --management.prometheus.metrics.export.enabled BOOL   Same effect (MANAGEMENT_PROMETHEUS_METRICS_EXPORT_ENABLED)."
+    );
+    println!(
+        "  --management.endpoints.web.exposure.include IDS   Endpoints to serve: health, prometheus or * (MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE)."
+    );
+    println!(
+        "  --management.endpoints.web.exposure.exclude IDS   Endpoints to hide (MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_EXCLUDE)."
+    );
+    println!(
+        "  --management.metrics.enable.METER BOOL   Export a meter or dotted group such as http, process.cpu or all (MANAGEMENT_METRICS_ENABLE_*)."
     );
     println!(
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
