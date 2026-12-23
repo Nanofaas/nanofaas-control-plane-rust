@@ -1,7 +1,8 @@
 //! Static OpenAPI document for the HTTP API listener.
 //!
-//! The document is a versioned subset of the pinned Java `openapi/core.yaml`,
-//! composed at build time from the core and the selected module fragments.
+//! Java's `openapi/core.yaml` and module fragments are the authoritative contract.
+//! The Rust copies are composed at build time from the core and the selected
+//! modules; `scripts/verify-cli-api.py` lists every accepted difference.
 //! It is embedded as bytes: the server has no runtime YAML parser. Build
 //! composition writes exactly one final document for the current selection.
 //!

@@ -91,6 +91,39 @@ class CliReferenceTest(unittest.TestCase):
                 probe.main()
                 self.assertEqual(run.call_args.args[0].expected_java_sha, expected)
 
+    def test_document_drift_outside_the_listed_differences_fails(self):
+        source = SCRIPT.resolve().parents[1] / "platform/control-plane/app/src/openapi/core.json"
+        rust = json.loads(source.read_text())
+        java = json.loads(source.read_text())
+        properties = java["components"]["schemas"]
+        for schema in ("InvocationResponse", "ExecutionStatus"):
+            properties[schema]["properties"]["headers"]["description"] = "Java text"
+        probe.verify_document("core", java, rust)
+
+        def change(document, path, value):
+            for key in path[:-1]:
+                document = document[key]
+            if value is None:
+                del document[path[-1]]
+            else:
+                document[path[-1]] = value
+
+        spec = ["components", "schemas", "FunctionSpec"]
+        for path, value in [
+            ([*spec, "required"], ["name"]),
+            ([*spec, "properties", "image", "type"], "integer"),
+            ([*spec, "properties", "queueSize", "description"], "Another promise"),
+            ([*spec, "properties", "queueSize", "description"], None),
+            (["x-unreviewed"], {"a": 1}),
+        ]:
+            with self.subTest(path=path, value=value):
+                changed = json.loads(json.dumps(rust))
+                change(changed, path, value)
+                with self.assertRaisesRegex(AssertionError, "OpenAPI drift at /" + path[0]):
+                    probe.verify_document("core", java, changed)
+        with self.assertRaisesRegex(AssertionError, "no longer differ"):
+            probe.verify_document("core", rust, rust)
+
     def test_provider_replicas_route_placement(self):
         replicas = "/v1/functions/{name}/replicas"
         provider = "container-deployment-provider"

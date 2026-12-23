@@ -62,7 +62,8 @@ and the lifetime attempt budget. The CLI accepts the matching
 `--retry-*-ms`/`--retry-max-outstanding` flags and `--dump-config` reports them.
 Full Spring environment binding remains Task 5. The retry capability refusal was
 removed; LOCAL/DEPLOYMENT, idempotency, public enqueue and module refusals remain.
-The OpenAPI document is at `x-nanofaas-m2.increment = 2b`.
+The OpenAPI document was then at `x-nanofaas-m2.increment = 2b`, a field since
+removed.
 
 ## Evidence actually run
 

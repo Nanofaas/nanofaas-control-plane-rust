@@ -11,7 +11,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Replica count",
+            "description": "Desired and ready replicas reported by the deployment backend",
             "content": {
               "application/json": {
                 "schema": {
@@ -21,7 +21,7 @@
             }
           },
           "400": {
-            "description": "Function is not in DEPLOYMENT mode",
+            "description": "The function does not use a managed deployment backend",
             "content": {
               "application/json": {
                 "schema": {
@@ -61,7 +61,7 @@
             }
           },
           "503": {
-            "description": "Catalog unavailable or mutation admission exhausted",
+            "description": "The deployment backend could not report replica status",
             "content": {
               "application/json": {
                 "schema": {
@@ -92,7 +92,7 @@
         },
         "responses": {
           "200": {
-            "description": "Replica count",
+            "description": "Desired replica count accepted",
             "content": {
               "application/json": {
                 "schema": {
@@ -102,7 +102,7 @@
             }
           },
           "400": {
-            "description": "Invalid replica count or function is not in DEPLOYMENT mode",
+            "description": "Invalid replica count or unmanaged function",
             "content": {
               "application/json": {
                 "schema": {
@@ -142,7 +142,7 @@
             }
           },
           "503": {
-            "description": "Catalog unavailable or mutation admission exhausted",
+            "description": "The deployment backend could not set the replica count",
             "content": {
               "application/json": {
                 "schema": {
@@ -216,10 +216,9 @@
     {
       "operationId": "registerFunction",
       "patch": {
-        "description": "Registers EXTERNAL or a managed DEPLOYMENT function. Omission selects DEPLOYMENT. The registration is made visible after provider provisioning and the catalog commit.",
         "responses": {
           "503": {
-            "description": "The catalog or registry cannot accept the operation, a configured provider is unavailable during its registration probe (SERVICE_UNAVAILABLE), or the configured provider reported an image registry failure (IMAGE_REGISTRY_UNAVAILABLE)."
+            "description": "Catalog, deployment provider or image registry unavailable."
           },
           "500": {
             "description": "The deployment provider could not provision the function",

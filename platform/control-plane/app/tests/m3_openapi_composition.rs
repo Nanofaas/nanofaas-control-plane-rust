@@ -657,22 +657,25 @@ fn embedded_one_shot_operations_follow_the_runtime_profile() {
     }
 
     let responses = &document["paths"]["/v1/functions/{name}:invoke"]["post"]["responses"];
-    assert_eq!(
-        responses["200"]["headers"]
-            .get("X-NanoFaaS-Execution-Node")
-            .is_some(),
-        one_shot
-    );
-    if one_shot || cfg!(feature = "ordinary-offload-preview") {
+    let forwards = one_shot || cfg!(feature = "ordinary-offload-preview");
+    for header in [
+        "X-NanoFaaS-Execution-Node",
+        "X-NanoFaaS-Offloaded",
+        "X-NanoFaaS-Terminal-Execution-Id",
+    ] {
         assert_eq!(
-            responses["504"]["content"]["application/json"]["schema"]["$ref"],
-            "#/components/schemas/InvocationResponse"
+            responses["200"]["headers"].get(header).is_some(),
+            forwards,
+            "{header}"
         );
     }
-    if !one_shot && cfg!(feature = "ordinary-offload-preview") {
+    if forwards {
         assert_eq!(
-            responses["200"]["headers"]["X-NanoFaaS-Offloaded"]["$ref"],
-            "#/components/headers/OffloadTarget"
+            responses["504"]["content"]["application/json"]["schema"],
+            serde_json::json!({"oneOf": [
+                {"$ref": "#/components/schemas/OffloadFailure"},
+                {"$ref": "#/components/schemas/InvocationResponse"}
+            ]})
         );
     }
 }

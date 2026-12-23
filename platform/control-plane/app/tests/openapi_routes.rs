@@ -65,24 +65,10 @@ fn composed_document_describes_provider_and_retry_errors_for_enabled_modules() {
         serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT).unwrap();
     let paths = &document["paths"];
     let register = &paths["/v1/functions"]["post"]["responses"];
-    let managed = cfg!(any(
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider",
-        feature = "containerd-deployment-provider"
-    ));
     assert!(register.get("501").is_none());
     assert_eq!(
         register["503"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/ApiError"
-    );
-    let unavailable = register["503"]["description"].as_str().unwrap();
-    assert!(unavailable.contains("SERVICE_UNAVAILABLE"));
-    assert_eq!(unavailable.contains("IMAGE_REGISTRY_UNAVAILABLE"), managed);
-    let scale_conflict =
-        paths["/v1/functions/{name}/replicas"]["put"]["responses"]["409"]["description"].as_str();
-    assert_eq!(
-        scale_conflict.is_some_and(|text| text.contains("REPLICA_CONTROL_OWNED")),
-        managed
     );
     let headers = &paths["/v1/functions/{name}:invoke"]["post"]["responses"]["408"]["headers"];
     assert!(headers["X-Execution-Id"].is_object());
@@ -90,6 +76,18 @@ fn composed_document_describes_provider_and_retry_errors_for_enabled_modules() {
         headers["X-NanoFaaS-Execution-Node"].is_object(),
         cfg!(offload_one_shot)
     );
+    // Every forwarded failure can carry the remote refusal body.
+    let forwards = cfg!(any(offload_one_shot, feature = "ordinary-offload-preview"));
+    let failure = json!({"$ref": "#/components/schemas/OffloadFailure"});
+    for status in ["429", "502", "503", "504"] {
+        let schema = &paths["/v1/functions/{name}:invoke"]["post"]["responses"][status]["content"]
+            ["application/json"]["schema"];
+        let declared = schema["oneOf"]
+            .as_array()
+            .is_some_and(|options| options.contains(&failure));
+        assert_eq!(declared, forwards, "{status}");
+        assert!(schema.get("$ref").is_none() || schema.get("oneOf").is_none());
+    }
 }
 
 #[cfg(all(feature = "build-metadata", feature = "runtime-config"))]
@@ -110,7 +108,7 @@ async fn enabled_build_metadata_and_runtime_config_routes_are_documented() {
 }
 
 #[tokio::test]
-async fn served_document_is_the_versioned_m1_subset() {
+async fn served_document_lists_exactly_the_compiled_operations() {
     let server = TestServer::start(experimental_config()).await;
     let (response, document) = fetch_document(&server).await;
 
@@ -124,72 +122,14 @@ async fn served_document_is_the_versioned_m1_subset() {
 
     assert_eq!(document["openapi"], "3.0.3");
     assert_eq!(document["info"]["version"], "0.24.0");
-    let description = document["info"]["description"]
-        .as_str()
-        .expect("description");
-    assert!(description.contains("durable"), "{description}");
+    assert_eq!(document["info"]["title"], "nanofaas Control Plane API");
     assert!(
-        description.contains("--experimental-in-memory"),
-        "{description}"
-    );
-    assert!(document["x-nanofaas-m1"].is_object());
-    assert_eq!(
-        document["x-nanofaas-m1"]["baseline"],
-        "283e01a81fad40b05ff1f9a0b0586fcbf13e0205"
-    );
-    assert_eq!(document["x-nanofaas-m1"]["milestone"], "M1");
-    // M2 Task 5b3c2 is distinguished from the remaining M2 work.
-    assert_eq!(document["x-nanofaas-m2"]["increment"], "5b3c2");
-    assert!(
-        document["x-nanofaas-m2"]["implemented"]
-            .as_array()
-            .expect("implemented")
-            .iter()
-            .any(|value| value
-                .as_str()
-                .is_some_and(|text| text.contains("physical reader cap"))),
-        "the physical reader cap must be listed as implemented"
-    );
-    assert!(
-        document["x-nanofaas-m2"]["implemented"]
-            .as_array()
-            .expect("implemented")
-            .iter()
-            .any(|value| value
-                .as_str()
-                .is_some_and(|text| text.contains("GLOBAL fixed epoch-second rate limiter"))),
-        "the global rate limiter must be listed as implemented"
-    );
-    assert!(
-        document["x-nanofaas-m2"]["implemented"]
-            .as_array()
-            .expect("implemented")
-            .iter()
-            .any(|value| value
-                .as_str()
-                .is_some_and(|text| text.contains("terminal GET execution-status envelopes"))),
-        "terminal status delivery sharing must be listed as implemented"
-    );
-    let supported = document["x-nanofaas-m1"]["supportedCapabilities"]
-        .as_array()
-        .expect("supportedCapabilities");
-    assert!(
-        supported
-            .iter()
-            .any(|value| value.as_str().is_some_and(|text| text.contains("callback"))),
-        "callback completion must be listed as supported"
-    );
-    assert!(
-        supported
-            .iter()
-            .any(|value| value.as_str().is_some_and(|text| text.contains("retry"))),
-        "retry scheduling must be listed as supported in 2b"
-    );
-    assert!(
-        supported.iter().any(|value| value
-            .as_str()
-            .is_some_and(|text| text.contains("idempotency"))),
-        "idempotency keys must be listed as supported in 3b"
+        document
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with("x-")),
+        "the public contract carries no build or progress metadata"
     );
     for internal in ["LOCAL", "ECHO"] {
         assert!(
@@ -197,52 +137,6 @@ async fn served_document_is_the_versioned_m1_subset() {
             "{internal} leaked into public OpenAPI"
         );
     }
-    let unavailable = document["x-nanofaas-m1"]["unavailableCapabilities"]
-        .as_array()
-        .expect("unavailableCapabilities");
-    assert!(
-        !unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("LOCAL execution")),
-        "the LOCAL execution refusal must no longer be advertised"
-    );
-    assert!(
-        unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("DEPLOYMENT execution")),
-        "the historical M1 capability list records the DEPLOYMENT refusal"
-    );
-    assert!(
-        !unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("retry scheduling")),
-        "the retry refusal must no longer be advertised"
-    );
-    assert!(
-        !unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("callback mutation")),
-        "the callback refusal must no longer be advertised"
-    );
-    assert!(
-        !unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("idempotency")),
-        "the idempotency refusal must no longer be advertised"
-    );
-    assert!(
-        !unavailable
-            .iter()
-            .any(|value| value.as_str() == Some("PATCH /v1/functions/{name}")),
-        "the PATCH refusal must no longer be advertised"
-    );
-    assert!(
-        supported.iter().any(|value| value
-            .as_str()
-            .is_some_and(|text| text.contains("durable function catalog"))),
-        "durable catalog integration must be listed as supported"
-    );
-
     #[cfg(feature = "build-metadata")]
     let expected = {
         let mut expected = base_public_operations();
@@ -343,20 +237,14 @@ async fn served_document_is_the_versioned_m1_subset() {
         "PATCH must be documented"
     );
 
-    let headers_description = document["components"]["schemas"]["InvocationResponse"]["properties"]
-        ["headers"]["description"]
-        .as_str()
-        .expect("InvocationResponse.headers description");
-    assert!(headers_description.contains("D10"), "{headers_description}");
-    assert!(
-        headers_description.contains("lowercase"),
-        "{headers_description}"
-    );
-    let status_headers_description = document["components"]["schemas"]["ExecutionStatus"]["properties"]
-        ["headers"]["description"]
-        .as_str()
-        .expect("ExecutionStatus.headers description");
-    assert!(status_headers_description.contains("D10"));
+    // Java keeps the handler's casing, so the difference must be stated.
+    for schema in ["InvocationResponse", "ExecutionStatus"] {
+        let description =
+            document["components"]["schemas"][schema]["properties"]["headers"]["description"]
+                .as_str()
+                .expect("headers description");
+        assert!(description.contains("lowercase"), "{schema}: {description}");
+    }
 
     for schema in [
         "ApiError",
@@ -505,10 +393,10 @@ async fn real_route_presence_and_absence_match_the_document() {
         )
         .await
         .status,
+        // This server configures no containerd provider, so it has no such route.
         if cfg!(any(
             feature = "k8s-deployment-provider",
-            feature = "container-deployment-provider",
-            feature = "containerd-deployment-provider"
+            feature = "container-deployment-provider"
         )) {
             400
         } else {

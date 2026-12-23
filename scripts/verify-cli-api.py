@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib.util
 import json
 import shlex
@@ -13,7 +14,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-JAVA_COMMIT = "6fb3d15935efa40c34a29b4792ccb052280d67a7"
+JAVA_COMMIT = "26805734010e7d3fb2001acb6c00f153e9a0b181"
 
 
 def verify_reference(actual: str, expected: str) -> None:
@@ -135,6 +136,87 @@ def verify_routes(recipe: str, java_routes: set[tuple[str, str]], rust_routes: s
         )
 
 
+# The Java contract is authoritative. Each entry is one place where the Rust server
+# differs on purpose; anything else that differs fails.
+_HEADER_CASE = "Rust lowercases header names (decision D10)"
+_RUST_BUILD = "describes the Rust build"
+_METADATA = "/components/schemas/BuildMetadataResponse/properties"
+RUST_DIFFERENCES = {
+    "core": {
+        "/components/schemas/InvocationResponse/properties/headers/description": _HEADER_CASE,
+        "/components/schemas/ExecutionStatus/properties/headers/description": _HEADER_CASE,
+    },
+    "build-metadata": {
+        "/paths/~1modules~1build-metadata/get/description": _RUST_BUILD,
+        f"{_METADATA}/runtime/description": _RUST_BUILD,
+        **{f"{_METADATA}/build/properties/{name}/description": _RUST_BUILD
+           for name in ("type", "variant", "optimization", "baseImages")},
+        **{f"{_METADATA}/runtime/properties/{name}/description": _RUST_BUILD
+           for name in ("architecture", "kernelVersion", "javaVersion", "vm", "garbageCollectors")},
+    },
+    "offload-one-shot": {
+        "/x-nanofaas-overlays/0/patch/responses/408":
+            "Java also sends the execution node on 408 but does not document it",
+    },
+}
+JAVA_FRAGMENTS = {"managed-deployment-provider": "deployment-provider", "offload-one-shot": "offload",
+                  "ordinary-offload": "offload"}
+_ABSENT = object()
+
+
+def document_differences(java, rust, path: str = "") -> dict[str, tuple]:
+    """Every JSON pointer whose type, value or presence differs."""
+    if isinstance(java, dict) and isinstance(rust, dict):
+        java = {str(key): value for key, value in java.items()}
+        found = {}
+        for key in [*java, *(key for key in rust if key not in java)]:
+            pointer = f"{path}/{key.replace('~', '~0').replace('/', '~1')}"
+            found |= document_differences(java.get(key, _ABSENT), rust.get(key, _ABSENT), pointer)
+        return found
+    if isinstance(java, list) and isinstance(rust, list) and len(java) == len(rust):
+        found = {}
+        for index, pair in enumerate(zip(java, rust)):
+            found |= document_differences(*pair, f"{path}/{index}")
+        return found
+    return {} if type(java) is type(rust) and java == rust else {path: (java, rust)}
+
+
+def forwarding_only(fragment: dict) -> dict:
+    """The filter in Java's offload/build.gradle for builds without one-shot."""
+    fragment = copy.deepcopy(fragment)
+    fragment["paths"] = {path: item for path, item in fragment["paths"].items()
+                         if not path.startswith("/v1/admin/offload/one-shot/")}
+    if not fragment["paths"]:
+        del fragment["paths"]
+    schemas = fragment["components"]["schemas"]
+    for name in [name for name in schemas if name.startswith("OneShot")]:
+        del schemas[name]
+    for overlay in fragment["x-nanofaas-overlays"]:
+        if overlay["patch"].get("description", "").startswith("With one-shot routing,"):
+            del overlay["patch"]["description"]
+    return fragment
+
+
+def verify_document(name: str, java: dict, rust: dict) -> None:
+    found, allowed = document_differences(java, rust), RUST_DIFFERENCES.get(name, {})
+    for pointer in found:
+        print(f"OpenAPI {name}{pointer}: {allowed.get(pointer, 'UNEXPECTED')}")
+    for pointer in found.keys() - allowed.keys():
+        values = ["<absent>" if value is _ABSENT else repr(value)[:300] for value in found[pointer]]
+        raise AssertionError(f"{name}: OpenAPI drift at {pointer}: Java {values[0]}; Rust {values[1]}")
+    if stale := allowed.keys() - found.keys():
+        raise AssertionError(f"{name}: these no longer differ from Java, remove them: {sorted(stale)}")
+
+
+def verify_documents(java: dict[str, dict], rust: dict[str, dict]) -> None:
+    for name, document in rust.items():
+        source = java[JAVA_FRAGMENTS.get(name, name)]
+        verify_document(name, forwarding_only(source) if name == "ordinary-offload" else source, document)
+    if missing := java.keys() - {JAVA_FRAGMENTS.get(name, name) for name in rust}:
+        raise AssertionError(f"Rust has no OpenAPI fragment for {sorted(missing)}")
+    print(f"verified {len(rust)} OpenAPI fragments against Java")
+
+
 def run(args: argparse.Namespace) -> None:
     oracle = load_oracle(args.java_root.resolve(), args.expected_java_sha)
     try:
@@ -152,6 +234,7 @@ def run(args: argparse.Namespace) -> None:
         verify_routes(recipe, java_profile_routes[recipe], routes_for_recipe(root, modules))
     fragments = route_documents(root, selected)
     verify_routes("all profiles", java_routes, oracle.route_keys(fragments))
+    verify_documents(documents, fragments)
     try:
         oracle.verify_route_matrix(documents)
     except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:

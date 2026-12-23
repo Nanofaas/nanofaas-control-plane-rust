@@ -165,7 +165,7 @@ jobs:
     name: Rust CLI API parity
     uses: ./.github/workflows/cli-api.yml
     with:
-      java-sha: 6fb3d15935efa40c34a29b4792ccb052280d67a7
+      java-sha: 26805734010e7d3fb2001acb6c00f153e9a0b181
 
   providers:
     needs: plan
@@ -199,6 +199,7 @@ jobs:
           --features "$NANOFAAS_CI_FEATURES" --no-fail-fast --lib
           --test m3_async_queue --test m3_sync_queue --test p2p_membership_process
           --test offload_runtime_process
+          --test openapi_routes --test m3_openapi_composition
       - name: Check Docker tests without one-shot offload
         if: matrix.provider == 'Docker'
         run: >-

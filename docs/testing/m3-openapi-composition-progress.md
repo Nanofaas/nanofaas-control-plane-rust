@@ -5,6 +5,25 @@ does not deliver the async queue module, enable any new module feature, or
 change runtime invocation behavior. `IMPLEMENTED_MODULES` still contains only
 `build-metadata`; default features remain empty.
 
+## Authority
+
+The Java contract (`openapi/core.yaml` and each module's `openapi.yaml`) is
+authoritative. The Rust fragments carry the same operations, schemas and
+descriptions. `scripts/verify-cli-api.py` compares every fragment with the pinned
+Java checkout in the Rust CLI API parity job, prints each difference and fails
+unless it is one of these, listed there by exact path:
+
+| Difference | Reason |
+| --- | --- |
+| `InvocationResponse.headers`, `ExecutionStatus.headers` descriptions | Rust lowercases header names (D10) |
+| Descriptions in `build-metadata` | They describe the Rust build and the fields that are null without a JVM |
+| `X-NanoFaaS-Execution-Node` on 408, one-shot builds | Both servers send it; only Rust documents it |
+
+A listed difference that disappears also fails, so the list stays exact. The
+served document no longer carries `x-nanofaas-m1` and `x-nanofaas-m2`: they
+described port milestones and had become false. Decisions D10 to D12 are in
+[contract-decisions.md](contract-decisions.md).
+
 ## What changed
 
 - `crates/control-plane/build_support/openapi_composition.rs` is a build-only
