@@ -2,21 +2,22 @@
 //! Real-process checks for the canonical input-reader cap.
 mod common;
 
-use common::process::isolated_command;
 use common::process::{BINARY, ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
+use common::process::{isolated_command, spawn_isolated};
 use common::{FakeUpstream, FakeUpstreamConfig, request};
 use serde_json::{Value, json};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 fn dump(args: &[&str], envs: &[(&str, &str)]) -> Output {
-    let mut child = isolated_command(BINARY)
-        .envs(envs.iter().copied())
-        .args(args)
-        .arg("--dump-config")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn_isolated(
+        isolated_command(BINARY)
+            .envs(envs.iter().copied())
+            .args(args)
+            .arg("--dump-config")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if child.try_wait().unwrap().is_some() {

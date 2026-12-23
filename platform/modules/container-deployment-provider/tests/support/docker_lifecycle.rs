@@ -1636,13 +1636,25 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     state.remove_function("echo").await.unwrap();
     state.register_function(replacement).await.unwrap();
     assert!(catalog.wake_up(&old, deadline()).await.is_err());
-    assert_eq!(state.replica_counts("echo").await.unwrap(), (0, 0));
+    assert_eq!(
+        state
+            .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
     assert_eq!(fake.requests().len(), 2);
 
     let current = generation_of(&state, "echo");
     state.scale_function("echo", 2).await.unwrap();
     catalog.wake_up(&current, deadline()).await.unwrap();
-    assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
+    assert_eq!(
+        state
+            .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
+            .await
+            .unwrap(),
+        (2, 2)
+    );
     assert_eq!(fake.requests().len(), 7);
 
     let invocation = state.invocation();
@@ -1693,7 +1705,13 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     );
     let admitted = arrived_during_save.unwrap();
     task.await.unwrap().unwrap();
-    assert_eq!(state.replica_counts("echo").await.unwrap(), (0, 0));
+    assert_eq!(
+        state
+            .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
     assert!(
         capacity.try_acquire_direct("echo", 2).is_some(),
         "accepted work can now dispatch through wake-up"
@@ -1765,12 +1783,23 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
             .unwrap();
     state.register_function(function).await.unwrap();
     state.scale_function("echo", 2).await.unwrap();
-    assert_eq!(state.replica_counts("echo").await.unwrap(), (2, 2));
+    assert_eq!(
+        state
+            .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
+            .await
+            .unwrap(),
+        (2, 2)
+    );
     state.start_background();
 
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if state.replica_counts("echo").await.unwrap() == (1, 1) {
+            if state
+                .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
+                .await
+                .unwrap()
+                == (1, 1)
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2262,6 +2291,9 @@ async fn docker_one_shot_installs_the_plan_before_opening_admission() {
             .is_err()
     );
 
+    // Readiness uses real sockets. A paused clock jumps to the probe deadline
+    // whenever the runtime is idle, before the answers arrive.
+    tokio::time::resume();
     installed_runtime(&runtime, "process-a");
     installed_runtime(&runtime, "process-b");
     let successor = state

@@ -5,7 +5,7 @@
 //! Independent startup-input and real-process checks for M2 Task 5b3a.
 mod common;
 
-use common::process::isolated_command;
+use common::process::{isolated_command, spawn_isolated};
 
 use common::process::{ServerProcess, free_addr_pair, volatile_args, wait_until_ready};
 use common::request;
@@ -14,14 +14,15 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
-        .envs(environment.iter().copied())
-        .args(args)
-        .arg("--dump-config")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn_isolated(
+        isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
+            .envs(environment.iter().copied())
+            .args(args)
+            .arg("--dump-config")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if child.try_wait().unwrap().is_some() {

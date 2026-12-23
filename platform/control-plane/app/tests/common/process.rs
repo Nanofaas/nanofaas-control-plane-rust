@@ -81,7 +81,7 @@ impl ServerProcess {
         for (key, value) in envs {
             command.env(key, value);
         }
-        let mut process = command.spawn().expect("spawn server process");
+        let mut process = spawn_isolated(&mut command).expect("spawn server process");
         // A server can generate more than a pipe buffer before the test stops it.
         let stdout = drain(process.stdout.take().expect("piped stdout"));
         let stderr = drain(process.stderr.take().expect("piped stderr"));
@@ -157,6 +157,19 @@ impl Drop for ServerProcess {
     }
 }
 
+/// Held while a probe listener is open and while a child is being created.
+/// Without it a child started by a concurrent test can inherit the probe
+/// socket (macOS sets close-on-exec only after `socket`), keeping the port
+/// taken after `free_addr` has returned it.
+static PROBE_OR_SPAWN: Mutex<()> = Mutex::new(());
+
+pub fn spawn_isolated(command: &mut Command) -> io::Result<Child> {
+    let _guard = PROBE_OR_SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    command.spawn()
+}
+
 fn handed_out_addrs() -> &'static Mutex<HashSet<SocketAddr>> {
     static ADDRS: OnceLock<Mutex<HashSet<SocketAddr>>> = OnceLock::new();
     ADDRS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -167,6 +180,9 @@ fn handed_out_addrs() -> &'static Mutex<HashSet<SocketAddr>> {
 /// so concurrent callers cannot receive the same port. This only prevents
 /// reuse within this process; it does not reserve against unrelated processes.
 pub fn free_addr() -> SocketAddr {
+    let _guard = PROBE_OR_SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     loop {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
         let addr = listener.local_addr().expect("ephemeral address");

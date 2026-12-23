@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::process::isolated_command;
+use common::process::{isolated_command, spawn_isolated};
 
 use common::process::{
     ServerProcess, assert_port_closed, free_addr_pair, persistent_args, volatile_args,
@@ -27,14 +27,15 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(10);
 
 fn dump(args: &[&str], environment: &[(&str, &str)]) -> Output {
-    let mut child = isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
-        .envs(environment.iter().copied())
-        .args(args)
-        .arg("--dump-config")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn_isolated(
+        isolated_command(env!("CARGO_BIN_EXE_nanofaas-control-plane"))
+            .envs(environment.iter().copied())
+            .args(args)
+            .arg("--dump-config")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if child.try_wait().unwrap().is_some() {
