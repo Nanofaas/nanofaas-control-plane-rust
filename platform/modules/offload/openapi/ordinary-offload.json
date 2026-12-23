@@ -1,12 +1,4 @@
 {
-  "components": {
-    "headers": {
-      "OffloadTarget": {
-        "description": "Remote target URL on a fresh forwarded response. An archived idempotent replay omits this header.",
-        "schema": { "type": "string" }
-      }
-    }
-  },
   "x-nanofaas-overlays": [
     {
       "operationId": "invokeFunctionSync",
@@ -14,27 +6,137 @@
         "responses": {
           "200": {
             "headers": {
-              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
+              "X-NanoFaaS-Terminal-Execution-Id": {
+                "description": "Execution ID assigned by the terminal control plane when an invocation\nwas offloaded and a valid remote response was received. Allows matching\nphysical runtime release proof on the destination, including handler\nerrors. X-Execution-Id continues to identify the origin execution.\nAbsent when no valid remote execution ID is available; its presence\nalone does not prove that a handler started or physically completed.\n",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-NanoFaaS-Execution-Node": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Trusted node attribution after execution, preserved on idempotent replay; absent when execution was not attributed."
+              },
+              "X-NanoFaaS-Offloaded": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Present and set to the remote target URL when this invocation was proxied to a remote nanofaas instance."
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InvocationQuotaError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    }
+                  ],
+                  "$ref": null
+                }
+              }
             }
           },
           "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The invocation was offloaded to a remote instance and that instance failed. There is no local fallback.",
             "headers": {
-              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
+              "X-NanoFaaS-Offloaded": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Present and set to the remote target URL when this invocation was proxied to a remote nanofaas instance."
+              }
             }
           },
           "504": {
-            "description": "The forwarded invocation exceeded the remote execution budget.",
-            "headers": {
-              "X-NanoFaaS-Offloaded": { "$ref": "#/components/headers/OffloadTarget" }
-            },
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/InvocationResponse" }
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ],
+                  "$ref": null
+                }
+              }
+            },
+            "description": "The invocation was offloaded to a remote instance and that instance timed out.",
+            "headers": {
+              "X-NanoFaaS-Offloaded": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Present and set to the remote target URL when this invocation was proxied to a remote nanofaas instance."
               }
             }
           }
         }
       }
     }
-  ]
+  ],
+  "components": {
+    "schemas": {
+      "OffloadFailure": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "OFFLOAD_FAILED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
 }

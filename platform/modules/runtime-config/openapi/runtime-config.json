@@ -56,7 +56,7 @@
             }
           },
           "404": {
-            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "description": "Namespace or admin runtime-config API not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -102,7 +102,7 @@
             }
           },
           "400": {
-            "description": "INVALID_RUNTIME_CONFIG_REQUEST. Missing required fields or malformed request body.",
+            "description": "Invalid JSON or request body is missing `expectedRevision` or `values`",
             "content": {
               "application/json": {
                 "schema": {
@@ -112,7 +112,7 @@
             }
           },
           "404": {
-            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "description": "Namespace or admin runtime-config API not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -142,7 +142,7 @@
             }
           },
           "503": {
-            "description": "The admin queue is full or the change failed before commit. No new revision was published.",
+            "description": "The change did not commit: it was refused at or before its commit point (a prepare/apply failure, or the admin request queue was full) and no new revision was published. For the `scheduler` namespace that is the whole story — a switch is not a partial update, so a refused one simply leaves the previous strategy active and there is nothing to roll back. Retry is safe.",
             "content": {
               "application/json": {
                 "schema": {
@@ -178,7 +178,7 @@
             "description": "Patch is valid"
           },
           "400": {
-            "description": "INVALID_RUNTIME_CONFIG_REQUEST. Missing required fields or malformed request body.",
+            "description": "Invalid runtime-config body",
             "content": {
               "application/json": {
                 "schema": {
@@ -188,7 +188,7 @@
             }
           },
           "404": {
-            "description": "RUNTIME_CONFIG_NAMESPACE_NOT_FOUND when the admin API is enabled.",
+            "description": "Namespace or admin runtime-config API not found",
             "content": {
               "application/json": {
                 "schema": {

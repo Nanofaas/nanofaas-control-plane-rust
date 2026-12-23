@@ -7,6 +7,12 @@
         "responses": {
           "200": {
             "headers": {
+              "X-NanoFaaS-Terminal-Execution-Id": {
+                "description": "Execution ID assigned by the terminal control plane when an invocation\nwas offloaded and a valid remote response was received. Allows matching\nphysical runtime release proof on the destination, including handler\nerrors. X-Execution-Id continues to identify the origin execution.\nAbsent when no valid remote execution ID is available; its presence\nalone does not prove that a handler started or physically completed.\n",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "X-NanoFaaS-Execution-Node": {
                 "schema": {
                   "type": "string"
@@ -21,15 +27,57 @@
               }
             }
           },
-          "408": {
-            "headers": {
-              "X-NanoFaaS-Execution-Node": {
-                "schema": { "type": "string" },
-                "description": "Present when the control plane has confirmed an execution node and the attribution is still available. During a retry this can identify an earlier attempt."
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InvocationQuotaError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    }
+                  ],
+                  "$ref": null
+                }
               }
             }
           },
           "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ]
+                }
+              }
+            },
             "description": "The invocation was offloaded to a remote instance and that instance failed. There is no local fallback.",
             "headers": {
               "X-NanoFaaS-Offloaded": {
@@ -41,11 +89,19 @@
             }
           },
           "504": {
-            "description": "The forwarded invocation exceeded the remote execution budget.",
+            "description": "The invocation was offloaded to a remote instance and that instance timed out.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvocationResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OffloadFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvocationResponse"
+                    }
+                  ],
+                  "$ref": null
                 }
               }
             },
@@ -55,6 +111,16 @@
                   "type": "string"
                 },
                 "description": "Present and set to the remote target URL when this invocation was proxied to a remote nanofaas instance."
+              }
+            }
+          },
+          "408": {
+            "headers": {
+              "X-NanoFaaS-Execution-Node": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Present when the control plane has confirmed an execution node and the attribution is still available. During a retry this can identify an earlier attempt."
               }
             }
           }
@@ -550,6 +616,24 @@
   },
   "components": {
     "schemas": {
+      "OffloadFailure": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "OFFLOAD_FAILED"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
       "OneShotServiceProfile": {
         "type": "object",
         "additionalProperties": false,
