@@ -178,6 +178,54 @@ fn count_of_bucket_lines(text: &str, family: &str) -> usize {
         .count()
 }
 
+/// Every timer header precedes the samples, which are grouped by function. A
+/// filter that follows the line above a sample would keep the disabled timer and
+/// lose the enabled ones.
+#[tokio::test]
+async fn a_disabled_timer_leaves_the_export_without_taking_the_others() {
+    let timers = [
+        "function_latency_ms",
+        "function_e2e_latency_ms",
+        "function_completion_latency_ms",
+    ];
+    for disabled in timers {
+        let mut config = Config {
+            experimental_in_memory: true,
+            metrics_profile: MetricsProfile::Advanced,
+            ..direct_default()
+        };
+        config
+            .metrics_export
+            .enable
+            .insert(disabled.to_owned(), false);
+        let server = TestServer::start(config).await;
+        assert_eq!(
+            register_local(&server, "switched", 2, 8, 0).await.status,
+            201
+        );
+        assert_eq!(invoke(&server, "switched", None).await.status, 200);
+        wait_drained(&server).await;
+
+        let text = metrics_text(&server).await;
+        for timer in timers {
+            let family = format!("{timer}_seconds");
+            assert_eq!(
+                text.contains(&format!("# TYPE {family} histogram")),
+                timer != disabled,
+                "header of {timer} with {disabled} disabled"
+            );
+            for part in ["bucket", "sum", "count", "max"] {
+                assert_eq!(
+                    text.contains(&format!("\n{family}_{part}{{")),
+                    timer != disabled,
+                    "{part} samples of {timer} with {disabled} disabled"
+                );
+            }
+        }
+        assert!(text.contains("\nexecution_store_size "));
+    }
+}
+
 #[tokio::test]
 async fn basic_profile_exports_latency_and_e2e_summaries_only() {
     let server = TestServer::start(Config {
