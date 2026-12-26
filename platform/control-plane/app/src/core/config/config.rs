@@ -902,20 +902,6 @@ impl Default for MetricsExport {
     }
 }
 
-/// Families whose Micrometer meter has a dotted name in Java. Only these can be
-/// switched by prefix: the other meters contain underscores, not dots, and
-/// match by their whole name.
-const DOTTED_FAMILIES: &[&str] = &[
-    "application_",
-    "disk_",
-    "http_server_",
-    "logback_",
-    "nanofaas_offload_",
-    "process_",
-    "reactor_netty_",
-    "system_",
-];
-
 impl MetricsExport {
     fn exposes(&self, endpoint: &str) -> bool {
         let lists = |list: &[String]| list.iter().any(|id| id == "*" || id == endpoint);
@@ -933,44 +919,6 @@ impl MetricsExport {
 
     pub(crate) fn exposes_prometheus(&self) -> bool {
         self.prometheus_enabled && self.export_enabled && self.exposes("prometheus")
-    }
-
-    /// Micrometer's rule: the most specific setting wins, then `all`.
-    pub(crate) fn allows(&self, family: &str) -> bool {
-        if self.enable.is_empty() {
-            return true;
-        }
-        let configured = if family.starts_with("reactor_netty_http_server_connections")
-            && !family.ends_with("_active")
-        {
-            // The one meter whose name loses a segment on export.
-            self.nearest("reactor.netty.http.server.connections.total")
-        } else if DOTTED_FAMILIES
-            .iter()
-            .any(|group| family.starts_with(group))
-        {
-            self.nearest(&family.replace('_', "."))
-        } else {
-            ["", "_total", "_max", "_seconds", "_seconds_max"]
-                .iter()
-                .filter_map(|suffix| family.strip_suffix(suffix))
-                .find_map(|meter| self.enable.get(meter))
-                .or_else(|| self.enable.get(&format!("{family}_info")))
-        };
-        configured
-            .or_else(|| self.enable.get("all"))
-            .copied()
-            .unwrap_or(true)
-    }
-
-    fn nearest(&self, meter: &str) -> Option<&bool> {
-        let mut name = meter;
-        loop {
-            if let Some(enabled) = self.enable.get(name) {
-                return Some(enabled);
-            }
-            name = name.rsplit_once('.')?.0;
-        }
     }
 }
 
@@ -1736,51 +1684,6 @@ mod containerd_config_tests {
 #[cfg(test)]
 mod metrics_export_tests {
     use super::MetricsExport;
-
-    fn export(settings: &[(&str, bool)]) -> MetricsExport {
-        MetricsExport {
-            enable: settings
-                .iter()
-                .map(|(name, enabled)| ((*name).to_owned(), *enabled))
-                .collect(),
-            ..MetricsExport::default()
-        }
-    }
-
-    /// Each case was observed on the Java server.
-    #[test]
-    fn meters_are_switched_by_micrometer_name() {
-        let http = export(&[("http", false)]);
-        assert!(!http.allows("http_server_requests_seconds"));
-        assert!(!http.allows("http_server_requests_seconds_max"));
-        assert!(http.allows("reactor_netty_http_server_connections"));
-
-        let mixed = export(&[
-            ("all", false),
-            ("process.cpu", true),
-            ("execution_store_size", true),
-        ]);
-        assert!(mixed.allows("process_cpu_usage"));
-        assert!(mixed.allows("process_cpu_time_ns_total"));
-        assert!(!mixed.allows("process_uptime_seconds"));
-        assert!(mixed.allows("execution_store_size"));
-        assert!(!mixed.allows("execution_in_flight_records"));
-
-        // An underscore is not a hierarchy separator.
-        let prefix = export(&[("execution", false), ("nanofaas", false)]);
-        assert!(prefix.allows("execution_store_size"));
-        assert!(prefix.allows("nanofaas_http_pool_connections"));
-        assert!(!prefix.allows("nanofaas_offload_total"));
-
-        let suffixed = export(&[("function_latency_ms", false), ("function_e2e", false)]);
-        assert!(!suffixed.allows("function_latency_ms_seconds"));
-        assert!(!suffixed.allows("function_latency_ms_seconds_max"));
-        assert!(suffixed.allows("function_e2e_latency_ms_seconds"));
-
-        let total = export(&[("reactor.netty.http.server.connections.total", false)]);
-        assert!(!total.allows("reactor_netty_http_server_connections"));
-        assert!(total.allows("reactor_netty_http_server_connections_active"));
-    }
 
     #[test]
     fn exposure_follows_include_then_exclude() {

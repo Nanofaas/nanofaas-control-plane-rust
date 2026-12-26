@@ -4,7 +4,7 @@ use crate::catalog::CatalogEntry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
-use crate::concurrency_governor::ConcurrencyGovernor;
+use crate::concurrency_governor::{ConcurrencyGovernor, ControllerMetrics};
 use crate::config::{Config, ConfigError};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
@@ -65,6 +65,10 @@ use crate::registry::{
 ))]
 use crate::replica_reads::{ReadPath, ReplicaMetrics, ReplicaReads};
 use crate::resolve::ResolvedFunctionSpec;
+#[cfg(feature = "runtime-config")]
+use crate::runtime_config::RuntimeConfigMetrics;
+#[cfg(feature = "autoscaler")]
+use crate::scaling_metrics::ScalingMetrics;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
 use nanofaas_protocol::FunctionResponse;
@@ -654,6 +658,7 @@ impl AppState {
                 forecast.clone(),
             )
         });
+        #[allow(unused_mut)] // only a build with a provider adds more
         let mut metric_sources: Vec<Arc<dyn MetricSource>> = vec![
             Arc::new(ProcessMetrics(config.metrics_profile)),
             Arc::clone(&http_metrics) as _,
@@ -669,6 +674,15 @@ impl AppState {
                 queue: Arc::clone(&queue),
                 max_depth: config.sync_queue.max_depth,
             }),
+            #[cfg(feature = "autoscaler")]
+            Arc::new(ScalingMetrics {
+                capacity: Arc::clone(&capacity),
+                registry: Arc::clone(&registry),
+            }),
+            #[cfg(feature = "concurrency-control")]
+            Arc::new(ControllerMetrics(Arc::clone(&capacity))),
+            #[cfg(feature = "runtime-config")]
+            Arc::new(RuntimeConfigMetrics(runtime_config.clone())),
         ];
         #[cfg(any(
             test,
@@ -1129,12 +1143,6 @@ impl AppState {
 
     pub(crate) fn metric_sources(&self) -> &[Arc<dyn MetricSource>] {
         &self.inner.metric_sources
-    }
-
-    /// Configured target of every scaling metric, by function.
-    #[cfg(feature = "autoscaler")]
-    pub(crate) fn scaling_targets(&self) -> Vec<(String, Vec<nanofaas_protocol::ScalingMetric>)> {
-        self.with_registry(|registry| registry.scaling_targets())
     }
 
     pub(crate) async fn remove_function(

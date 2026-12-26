@@ -11,11 +11,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::{Map, Value};
 #[cfg(offload_one_shot)]
+use nanofaas_core_api::metrics::Family;
+use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_blocking};
 
+use crate::prometheus::{Collecting, Exposition, MetricSource};
 use crate::{
     AppState,
     generation::format_uuid_v4,
@@ -558,37 +560,33 @@ mod three_nodes_tests;
 #[path = "../../../../../modules/p2p-discovery/tests/support/p2p_membership_runtime.rs"]
 mod tests;
 
-pub(crate) async fn render_peer_metrics(output: &mut String, reader: &PeerMetricsReader) {
-    use crate::prometheus::{labeled_header, labeled_sample};
-    use std::time::Duration;
+pub(crate) struct PeerMetrics(pub(crate) PeerMetricsReader);
 
-    let Ok(peers) = tokio::time::timeout(Duration::from_secs(1), reader.snapshot()).await else {
-        return;
-    };
-
-    labeled_header(output, "p2p_peers", "Known P2P peers.", "gauge");
-    labeled_sample(output, "p2p_peers", &[], peers.len());
-    labeled_header(output, "p2p_peers_active", "Active P2P peers.", "gauge");
-    labeled_sample(
-        output,
-        "p2p_peers_active",
-        &[],
-        peers.iter().filter(|peer| peer.active).count(),
-    );
-    if !peers.is_empty() {
-        labeled_header(
-            output,
-            "p2p_peer_rtt_ms",
-            "Peer round-trip time in milliseconds.",
-            "gauge",
-        );
-        for peer in peers {
-            labeled_sample(
-                output,
-                "p2p_peer_rtt_ms",
-                &[("peer", &peer.id)],
-                peer.rtt_ms.unwrap_or(f64::NAN),
-            );
+impl MetricSource for PeerMetrics {
+    fn families(&self) -> &'static [Family] {
+        const {
+            &[
+                Family::gauge("p2p_peers", "Known P2P peers."),
+                Family::gauge("p2p_peers_active", "Active P2P peers."),
+                Family::gauge("p2p_peer_rtt_ms", "Peer round-trip time in milliseconds."),
+            ]
         }
+    }
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        Box::pin(async move {
+            let snapshot =
+                tokio::time::timeout(std::time::Duration::from_secs(1), self.0.snapshot());
+            let Ok(peers) = snapshot.await else {
+                return;
+            };
+            let active = peers.iter().filter(|peer| peer.active).count();
+            out.sample("p2p_peers", &[], peers.len());
+            out.sample("p2p_peers_active", &[], active);
+            for peer in &peers {
+                let rtt = peer.rtt_ms.unwrap_or(f64::NAN);
+                out.sample("p2p_peer_rtt_ms", &[("peer", &peer.id)], rtt);
+            }
+        })
     }
 }

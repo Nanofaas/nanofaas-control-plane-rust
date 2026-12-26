@@ -4,14 +4,16 @@ use std::{io, sync::Arc, time::Duration};
 
 use crate::{
     AppState,
-    offload_epoch_lifecycle::PeerContact,
+    offload_epoch_lifecycle::{PeerContact, metrics::OneShotMetrics},
     offload_invocation::OffloadIngress,
     offload_p2p_ingress::{AuctionReplies, INITIATION_TOPIC, ScheduleReplies},
     offload_round_inbox::EpochTopic,
     offload_runtime_core::{OffloadStartup as Startup, RuntimeSettings},
     p2p_api::{ApplicationPeers, ApplicationRequests, ApplicationRoute, PeerSelection},
     p2p_membership_sync::Member,
+    prometheus::{Collecting, Exposition, MetricSource, collected},
 };
+use nanofaas_core_api::metrics::Family;
 
 pub(crate) type OffloadRuntime = crate::offload_runtime_core::OffloadRuntime;
 
@@ -139,55 +141,64 @@ fn contact(endpoint: &crate::p2p_api::Endpoint) -> PeerContact {
     }
 }
 
-pub(crate) fn render_one_shot_metrics(
-    output: &mut String,
-    snapshot: crate::offload_epoch_lifecycle::metrics::OneShotMetricsSnapshot,
-) {
-    use crate::prometheus::{
-        emit_timer_family, labeled_header, labeled_sample, render_timer_series,
-    };
+/// Java creates each of these on its first event, so a missing one is absent.
+pub(crate) struct OneShotSource(pub(crate) OneShotMetrics);
 
-    const EPOCHS: &str = "nanofaas_oneshot_epochs_total";
-    const AUCTION: &str = "nanofaas_oneshot_auction_seconds";
-    if snapshot.epochs.iter().any(|(_, count)| *count != 0) {
-        labeled_header(
-            output,
-            EPOCHS,
-            "Completed one-shot preparation phases.",
-            "counter",
-        );
-        for (status, count) in snapshot.epochs.into_iter().filter(|(_, count)| *count != 0) {
-            labeled_sample(output, EPOCHS, &[("status", status)], count);
+impl MetricSource for OneShotSource {
+    fn families(&self) -> &'static [Family] {
+        const {
+            &[
+                Family::counter(
+                    "nanofaas_oneshot_epochs_total",
+                    "Completed one-shot preparation phases.",
+                ),
+                Family::summary(
+                    "nanofaas_oneshot_auction_seconds",
+                    "One-shot auction duration in seconds.",
+                ),
+                Family::summary(
+                    "nanofaas_oneshot_operational_seconds",
+                    "Completed one-shot preparation duration in seconds.",
+                ),
+                Family::summary(
+                    "nanofaas_oneshot_solver_seconds",
+                    "One-shot solver duration in seconds.",
+                ),
+            ]
         }
     }
-    if snapshot.auctions.iter().any(|(_, timer)| timer.is_some()) {
-        emit_timer_family(
-            output,
-            AUCTION,
-            "One-shot auction duration in seconds.",
-            false,
-        );
-        for (status, timer) in snapshot.auctions {
-            if let Some(timer) = timer {
-                render_timer_series(output, AUCTION, &[("status", status)], &timer, false);
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        let snapshot = self.0.snapshot();
+        for (status, count) in snapshot.epochs {
+            if count != 0 {
+                out.sample(
+                    "nanofaas_oneshot_epochs_total",
+                    &[("status", status)],
+                    count,
+                );
             }
         }
-    }
-    for (name, help, timer) in [
-        (
-            "nanofaas_oneshot_operational_seconds",
-            "Completed one-shot preparation duration in seconds.",
-            snapshot.operational,
-        ),
-        (
-            "nanofaas_oneshot_solver_seconds",
-            "One-shot solver duration in seconds.",
-            snapshot.solver,
-        ),
-    ] {
-        if let Some(timer) = timer {
-            emit_timer_family(output, name, help, false);
-            render_timer_series(output, name, &[], &timer, false);
+        for (status, timer) in &snapshot.auctions {
+            if let Some(timer) = timer {
+                out.timer(
+                    "nanofaas_oneshot_auction_seconds",
+                    &[("status", status)],
+                    timer,
+                );
+            }
         }
+        for (name, timer) in [
+            (
+                "nanofaas_oneshot_operational_seconds",
+                &snapshot.operational,
+            ),
+            ("nanofaas_oneshot_solver_seconds", &snapshot.solver),
+        ] {
+            if let Some(timer) = timer {
+                out.timer(name, &[], timer);
+            }
+        }
+        collected()
     }
 }

@@ -4079,19 +4079,17 @@ async fn offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch() {
         .await
         .unwrap();
         let metrics = service.metrics_reader();
-        let scrape =
-            crate::management::management_router_with_metrics(management_state, move || {
-                let mut output = String::new();
-                crate::offload_runtime::render_one_shot_metrics(&mut output, metrics.snapshot());
-                std::future::ready(output)
-            })
-            .oneshot(
-                Request::get("/actuator/prometheus")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let scrape = crate::management::management_router_with(
+            management_state,
+            vec![Arc::new(crate::offload_runtime::OneShotSource(metrics))],
+        )
+        .oneshot(
+            Request::get("/actuator/prometheus")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         let body = to_bytes(scrape.into_body(), 128 * 1024).await.unwrap();
         let scrape = std::str::from_utf8(&body).unwrap();
         for (sample, value) in [

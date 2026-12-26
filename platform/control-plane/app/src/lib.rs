@@ -168,6 +168,9 @@ mod replica_reads;
 pub mod resolve;
 #[path = "core/invocation/retry.rs"]
 pub mod retry;
+#[cfg(feature = "autoscaler")]
+#[path = "adapters/autoscaler/scaling_metrics.rs"]
+mod scaling_metrics;
 #[path = "bootstrap/server.rs"]
 pub mod server;
 #[path = "shared/spring_number.rs"]

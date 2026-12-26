@@ -46,6 +46,31 @@ const EXECUTIONS: &[Family] = &[
         "nanofaas_http_pool_pending_acquisitions",
         "Current pending outbound connection acquisitions across destination pools.",
     ),
+    Family::gauge(
+        "invocation_execution_reservations",
+        "Execution admission reservations still owned.",
+    )
+    .level(Level::Soak),
+    Family::gauge(
+        "invocation_canonical_input_bytes",
+        "Accounted retained input bytes, not total process memory.",
+    )
+    .level(Level::Soak),
+    Family::gauge(
+        "execution_waiters_retained",
+        "Caller waiter reservations still owned.",
+    )
+    .level(Level::Soak),
+    Family::gauge(
+        "execution_expiry_queue_depth",
+        "Pending expiry passes with retained records to examine.",
+    )
+    .level(Level::Soak),
+    Family::gauge(
+        "function_capacity_retired_generations",
+        "Retired function generations still draining.",
+    )
+    .level(Level::Soak),
 ];
 
 impl MetricSource for ExecutionMetrics {
@@ -76,6 +101,27 @@ impl MetricSource for ExecutionMetrics {
             (
                 "nanofaas_http_pool_pending_acquisitions",
                 pool.pending_acquisitions,
+            ),
+        ] {
+            out.sample(name, &[], value);
+        }
+        // One maintenance pass examines every retained record. Java schedules
+        // the same single pass, and none once nothing is retained.
+        let retained = executions.outcomes + executions.live + executions.idempotency_keys_held;
+        for (name, value) in [
+            (
+                "invocation_execution_reservations",
+                executions.executions_global,
+            ),
+            (
+                "invocation_canonical_input_bytes",
+                executions.input_bytes_global,
+            ),
+            ("execution_waiters_retained", executions.waiters_global),
+            ("execution_expiry_queue_depth", retained.min(1)),
+            (
+                "function_capacity_retired_generations",
+                self.0.capacity().retired_generation_count(),
             ),
         ] {
             out.sample(name, &[], value);
