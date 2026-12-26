@@ -18,6 +18,8 @@
 //! the engine gate and outside the invocation lock. They release the queued
 //! reader first, then settle a still-current attempt once.
 
+#[cfg(feature = "sync-queue")]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -25,9 +27,9 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
-#[cfg(feature = "sync-queue")]
-use crate::capacity::SyncQueueMetric;
 use crate::capacity::{CapacityRegistry, DispatchLease};
+#[cfg(feature = "sync-queue")]
+use crate::capacity::{SyncQueueFunctionSnapshot, SyncQueueMetric};
 #[cfg(feature = "sync-queue")]
 use crate::config::AdmissionProfile;
 use crate::config::{Config, LogLevel, LoggingConfig, MetricsProfile};
@@ -905,6 +907,21 @@ impl QueueRuntime {
         } else {
             0
         }
+    }
+
+    /// Reservations of each function under SYNC_QUEUE, none elsewhere.
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn sync_depths(&self) -> HashMap<String, usize> {
+        if self.profile == AdmissionProfile::SyncQueue {
+            self.reserved_counts()
+        } else {
+            HashMap::new()
+        }
+    }
+
+    #[cfg(feature = "sync-queue")]
+    pub(crate) fn sync_functions(&self) -> BTreeMap<String, SyncQueueFunctionSnapshot> {
+        self.capacity.sync_metric_snapshot()
     }
 
     /// Lazy switch-outcome counts: committed, noop, refused.

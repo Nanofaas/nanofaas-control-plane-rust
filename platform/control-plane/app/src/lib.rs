@@ -907,6 +907,9 @@ mod scheduler_worker_tests;
 #[cfg(queue_runtime)]
 #[path = "adapters/scheduler/queue.rs"]
 pub(crate) mod queue;
+#[cfg(queue_runtime)]
+#[path = "adapters/scheduler/queue_metrics.rs"]
+mod queue_metrics;
 
 #[cfg(all(not(composed_modules), feature = "sync-queue"))]
 #[path = "../../../modules/sync-queue/api/mod.rs"]

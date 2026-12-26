@@ -35,13 +35,13 @@ use crate::forecasting::Forecasting;
 use crate::http_pool::MaintenancePolicy;
 use crate::http_server::HttpServerMetrics;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
-use crate::invocation_metrics::ExecutionMetrics;
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
 use crate::invocation_metrics::WakeUpMetrics;
+use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
 use crate::persistence::ModuleRecordStore;
@@ -49,6 +49,10 @@ use crate::process::ProcessMetrics;
 use crate::prometheus::MetricSource;
 #[cfg(queue_runtime)]
 use crate::queue::{QueueRuntime, QueueSnapshot};
+#[cfg(queue_runtime)]
+use crate::queue_metrics::QueueMetrics;
+#[cfg(feature = "sync-queue")]
+use crate::queue_metrics::SyncQueueMetrics;
 use crate::rate::RateLimiter;
 use crate::registry::{
     DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats, UpdateResult,
@@ -654,6 +658,17 @@ impl AppState {
             Arc::new(ProcessMetrics(config.metrics_profile)),
             Arc::clone(&http_metrics) as _,
             Arc::new(ExecutionMetrics(Arc::clone(&invocation))),
+            Arc::new(FunctionMetrics(Arc::clone(&capacity))),
+            #[cfg(queue_runtime)]
+            Arc::new(QueueMetrics {
+                queue: Arc::clone(&queue),
+                workload: Arc::clone(&capacity),
+            }),
+            #[cfg(feature = "sync-queue")]
+            Arc::new(SyncQueueMetrics {
+                queue: Arc::clone(&queue),
+                max_depth: config.sync_queue.max_depth,
+            }),
         ];
         #[cfg(any(
             test,
@@ -1504,6 +1519,7 @@ impl AppState {
         None
     }
 
+    #[cfg(feature = "p2p-membership-preview")]
     pub(crate) fn workload_metrics(&self) -> &impl crate::core_api::WorkloadMetricsSource {
         self.inner.invocation.capacity().as_ref()
     }

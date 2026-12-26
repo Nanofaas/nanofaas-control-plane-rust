@@ -1,8 +1,12 @@
-//! Metrics of the core: executions, the outbound connection pool and wake-ups.
+//! Metrics of the core: executions, the outbound connection pool, the calls of each
+//! function and wake-ups.
 
+use crate::capacity::CapacityRegistry;
+use crate::core_api::WorkloadMetricsSource;
 use crate::invocation::InvocationShared;
 use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
-use nanofaas_core_api::metrics::Family;
+use crate::timer::{TimerOutcome, TimerPath};
+use nanofaas_core_api::metrics::{Family, Level};
 use std::sync::Arc;
 
 pub(crate) struct ExecutionMetrics(pub(crate) Arc<InvocationShared>);
@@ -80,12 +84,199 @@ impl MetricSource for ExecutionMetrics {
     }
 }
 
+/// The calls of every active function. A removed function disappears at once.
+pub(crate) struct FunctionMetrics(pub(crate) Arc<CapacityRegistry>);
+
+const FUNCTIONS: &[Family] = &[
+    Family::counter(
+        "function_enqueue_total",
+        "Successful queue publications, fresh and retry.",
+    ),
+    Family::counter(
+        "function_queue_rejected_total",
+        "Queue publication refusals, fresh and retry.",
+    ),
+    Family::counter(
+        "function_dispatch_total",
+        "Physical attempts submitted after a successful begin.",
+    ),
+    Family::counter(
+        "function_retry_total",
+        "Retries prepared for publication under the current generation.",
+    ),
+    Family::counter(
+        "function_timeout_total",
+        "Caller waiters whose own budget elapsed.",
+    ),
+    Family::counter(
+        "function_success_total",
+        "Active conclusions whose selected answer succeeded.",
+    ),
+    Family::counter(
+        "function_error_total",
+        "Active conclusions whose selected answer failed.",
+    ),
+    Family::counter(
+        "function_cold_start_total",
+        "Active attempt conclusions that reported a cold start.",
+    ),
+    Family::counter(
+        "function_warm_start_total",
+        "Active attempt conclusions that reported a warm start.",
+    ),
+    Family::counter(
+        "function_admitted_total",
+        "Fresh admissions, counted once per execution.",
+    ),
+    Family::counter(
+        "function_refused_total",
+        "Queue admission refusals, counted per refused request.",
+    ),
+    Family::counter(
+        "function_replayed_total",
+        "Keyed replay observations, counted once per request.",
+    ),
+    Family::counter(
+        "nanofaas_offload_total",
+        "Subscribed remote offload attempts.",
+    )
+    .meter("nanofaas.offload"),
+    Family::counter(
+        "nanofaas_offload_failure_total",
+        "Remote offload gateway failures.",
+    )
+    .meter("nanofaas.offload.failure"),
+    timer(
+        "function_latency_ms",
+        "function_latency_ms_seconds",
+        "Final attempt service latency in seconds.",
+    ),
+    timer(
+        "function_e2e_latency_ms",
+        "function_e2e_latency_ms_seconds",
+        "Admission to terminal outcome latency in seconds.",
+    ),
+    timer(
+        "function_init_duration_ms",
+        "function_init_duration_ms_seconds",
+        "Cold-start initialization duration in seconds.",
+    )
+    .level(Level::Advanced),
+    timer(
+        "function_queue_wait_ms",
+        "function_queue_wait_ms_seconds",
+        "Attempt queue wait in seconds.",
+    )
+    .level(Level::Advanced),
+    timer(
+        "function_completion_latency_ms",
+        "function_completion_latency_ms_seconds",
+        "Terminal latency by path and outcome in seconds.",
+    )
+    .level(Level::Advanced),
+];
+
+const fn timer(meter: &'static str, name: &'static str, help: &'static str) -> Family {
+    Family::summary(name, help)
+        .meter(meter)
+        .histogram_from(Level::Advanced)
+}
+
+impl MetricSource for FunctionMetrics {
+    fn families(&self) -> &'static [Family] {
+        FUNCTIONS
+    }
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        for (function, counters) in &self.0.application_metric_snapshot() {
+            for (name, count) in [
+                ("function_enqueue_total", counters.enqueue),
+                ("function_queue_rejected_total", counters.queue_rejected),
+                ("function_dispatch_total", counters.dispatch),
+                ("function_retry_total", counters.retry),
+                ("function_timeout_total", counters.timeout),
+                ("function_success_total", counters.success),
+                ("function_error_total", counters.error),
+                ("function_cold_start_total", counters.cold_start),
+                ("function_warm_start_total", counters.warm_start),
+            ] {
+                out.sample(name, &[("function", function)], count);
+            }
+            #[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+            offloads(out, function, &counters.offload);
+        }
+        for (function, snapshot) in &self.0.queue_metric_snapshot() {
+            if !snapshot.lifecycle_owned {
+                continue;
+            }
+            let counters = snapshot.counters;
+            for (path, index) in [("async", 1usize), ("sync", 0usize)] {
+                let labels = [("function", function.as_str()), ("path", path)];
+                out.sample("function_admitted_total", &labels, counters.admitted[index]);
+                out.sample("function_refused_total", &labels, counters.refused[index]);
+                out.sample("function_replayed_total", &labels, counters.replayed[index]);
+            }
+        }
+        // Each function is copied under its own lock, never under the registry's.
+        for function in &self.0.timer_function_names() {
+            if let Some(timers) = self.0.function_timer_snapshot(function) {
+                let labels = [("function", function.as_str())];
+                out.timer("function_latency_ms_seconds", &labels, &timers.latency);
+                out.timer("function_e2e_latency_ms_seconds", &labels, &timers.e2e);
+                let Some(detailed) = &timers.detailed else {
+                    continue;
+                };
+                out.timer("function_init_duration_ms_seconds", &labels, &detailed.init);
+                out.timer(
+                    "function_queue_wait_ms_seconds",
+                    &labels,
+                    &detailed.queue_wait,
+                );
+                for path in [TimerPath::Sync, TimerPath::Async] {
+                    for outcome in [
+                        TimerOutcome::Success,
+                        TimerOutcome::Error,
+                        TimerOutcome::Timeout,
+                    ] {
+                        out.timer(
+                            "function_completion_latency_ms_seconds",
+                            &[
+                                ("function", function),
+                                ("path", path.label()),
+                                ("outcome", outcome.label()),
+                            ],
+                            &detailed.completion[path.index()][outcome.index()],
+                        );
+                    }
+                }
+            }
+        }
+        collected()
+    }
+}
+
+/// Java creates each of these counters on its first event, so a zero is absent.
+#[cfg(any(offload_profiles, feature = "ordinary-offload-preview"))]
+fn offloads(out: &mut Exposition, function: &str, offload: &crate::capacity::OffloadCounters) {
+    for trigger in crate::offload_api::OffloadTrigger::ALL {
+        let attempts = offload.attempts[trigger as usize];
+        if attempts != 0 {
+            let labels = [("function", function), ("trigger", trigger.label())];
+            out.sample("nanofaas_offload_total", &labels, attempts);
+        }
+    }
+    if offload.failures != 0 {
+        let labels = [("function", function)];
+        out.sample("nanofaas_offload_failure_total", &labels, offload.failures);
+    }
+}
+
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider"
 ))]
-pub(crate) struct WakeUpMetrics(pub(crate) Arc<crate::capacity::CapacityRegistry>);
+pub(crate) struct WakeUpMetrics(pub(crate) Arc<CapacityRegistry>);
 
 #[cfg(any(
     test,
