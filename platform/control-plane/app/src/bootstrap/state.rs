@@ -1332,6 +1332,41 @@ impl AppState {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
+    pub(crate) async fn set_function_cpu(
+        &self,
+        name: &str,
+        limit: serde_json::Number,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .set_cpu(name, limit)
+            .await
+    }
+
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    pub(crate) async fn cpu_status(
+        &self,
+        name: &str,
+    ) -> Result<(serde_json::Number, crate::deployment_result::CpuStatus), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .cpu_status(name)
+            .await
+    }
+
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     pub(crate) async fn scale_function(
         &self,
         name: &str,

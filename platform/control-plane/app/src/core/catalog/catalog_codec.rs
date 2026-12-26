@@ -255,6 +255,7 @@ struct RawDeploymentMetadata {
     effective_endpoint_url: Option<String>,
     deployment_objects: Option<BTreeMap<String, String>>,
     desired_replicas: Option<i32>,
+    desired_cpu: Option<serde_json::Number>,
 }
 
 impl RawEntry {
@@ -265,8 +266,9 @@ impl RawEntry {
         })?;
         let metadata = match self.deployment_metadata {
             None => None,
-            Some(raw) => Some(
-                DeploymentMetadata::new(
+            Some(raw) => Some(DeploymentMetadata {
+                desired_cpu: raw.desired_cpu,
+                ..DeploymentMetadata::new(
                     raw.requested_execution_mode,
                     raw.effective_execution_mode,
                     raw.deployment_backend,
@@ -278,8 +280,8 @@ impl RawEntry {
                 .map_err(|reason| CatalogLoadError::InvalidMetadata {
                     name: spec.name.clone().unwrap_or_default(),
                     reason,
-                })?,
-            ),
+                })?
+            }),
         };
         Ok(CatalogEntry::new(spec, metadata))
     }
@@ -340,7 +342,30 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), ValidationFailure> {
             details,
         });
     }
-    validate_metadata(name, &entry.deployment_metadata)
+    validate_metadata(name, &entry.deployment_metadata)?;
+    validate_desired_cpu(entry).map_err(|reason| ValidationFailure::InvalidMetadata {
+        name: name.to_string(),
+        reason,
+    })
+}
+
+fn validate_desired_cpu(entry: &CatalogEntry) -> Result<(), &'static str> {
+    let Some(_limit) = &entry.deployment_metadata.desired_cpu else {
+        return Ok(());
+    };
+    if entry.deployment_metadata.effective_execution_mode != Some(ExecutionMode::Deployment) {
+        return Err("desiredCpu is only valid for DEPLOYMENT mode");
+    }
+    // A build without managed providers keeps the value and never applies it.
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    nanofaas_execution_runtime::cpu_quantity::with_cpu_limit(entry.spec.resources.as_ref(), _limit)
+        .map_err(|_| "desiredCpu does not fit the declared resources")?;
+    Ok(())
 }
 
 fn validate_metadata(name: &str, metadata: &DeploymentMetadata) -> Result<(), ValidationFailure> {

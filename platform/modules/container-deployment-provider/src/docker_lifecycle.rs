@@ -22,7 +22,8 @@ use nanofaas_execution_runtime::container_one_shot::{OneShotLease, enabled_for};
 
 use nanofaas_execution_runtime::container_ports::HostPortAllocator;
 use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
-use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus};
+use nanofaas_execution_runtime::cpu_quantity::check_container_limit;
+use nanofaas_execution_runtime::deployment::{CpuStatus, ProvisionResult, ReplicaStatus};
 
 use super::docker_engine::DockerEngineClient;
 
@@ -477,6 +478,26 @@ impl DockerLifecycle {
             DockerProviderError::InvalidSpec("function has no Docker deployment".to_owned())
         })?;
         provider.update_spec(spec, desired_replicas, rollout).await
+    }
+
+    /// Refuse a CPU limit the runtime can never apply.
+    pub async fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
+        let host = self.runtime.host_cpus().await;
+        check_container_limit(limit, host.map(|cpus| (cpus, BACKEND_ID)))
+    }
+
+    pub async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
+        self.deployed(spec)?.set_cpu(spec).await
+    }
+
+    pub fn cpu_status(&self, spec: &FunctionSpec) -> Result<CpuStatus, DockerProviderError> {
+        Ok(self.deployed(spec)?.cpu_status(spec))
+    }
+
+    fn deployed(&self, spec: &FunctionSpec) -> Result<Arc<DockerProvider>, DockerProviderError> {
+        let function = function_name(spec)?;
+        self.existing(function)
+            .ok_or_else(|| DockerProviderError::NotDeployed(function.to_owned()))
     }
 
     pub fn pause_one_shot_admission(&self, function: &str) -> Option<AdmissionPause> {

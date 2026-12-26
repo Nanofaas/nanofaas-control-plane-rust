@@ -8,6 +8,9 @@ use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
 
+#[path = "docker_cpu.rs"]
+mod cpu;
+
 fn spec(function: &str, one_shot: bool) -> FunctionSpec {
     serde_json::from_value(json!({
         "name": function,

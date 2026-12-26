@@ -100,12 +100,19 @@ pub fn router(state: AppState) -> Router {
         feature = "containerd-backend"
     ))]
     let router = if state.has_managed_provider() {
-        router.route(
-            "/v1/functions/{name}/replicas",
-            get(get_replica_status)
-                .put(set_replicas)
-                .layer(DefaultBodyLimit::max(body_limit)),
-        )
+        router
+            .route(
+                "/v1/functions/{name}/replicas",
+                get(get_replica_status)
+                    .put(set_replicas)
+                    .layer(DefaultBodyLimit::max(body_limit)),
+            )
+            .route(
+                "/v1/functions/{name}/cpu",
+                get(get_cpu)
+                    .put(set_cpu)
+                    .layer(DefaultBodyLimit::max(body_limit)),
+            )
     } else {
         router
     };
@@ -426,6 +433,83 @@ async fn set_replicas(
                 LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
             }
             Json(serde_json::json!({"function": name, "replicas": replicas})).into_response()
+        }
+        Err(error) => mutation_error_response(error),
+    }
+}
+
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+async fn get_cpu(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    match tokio::time::timeout(Duration::from_secs(5), state.cpu_status(&name)).await {
+        Ok(Ok((limit, status))) => Json(serde_json::json!({
+            "function": name,
+            "limit": limit,
+            "replicas": status.replicas,
+            "appliedReplicas": status.applied_replicas
+        }))
+        .into_response(),
+        Ok(Err(error)) => mutation_error_response(error),
+        Err(_) => internal_error(),
+    }
+}
+
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CpuRequest {
+    limit: Option<serde_json::Number>,
+}
+
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+async fn set_cpu(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    payload: Result<Json<CpuRequest>, JsonRejection>,
+) -> Response {
+    if state.catalog_failed() {
+        return catalog_fail_closed();
+    }
+    let Json(request) = match payload {
+        Ok(request) => request,
+        Err(rejection) => return rejection_response(rejection),
+    };
+    let Some(limit) = request.limit else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ValidationError {
+                error: "VALIDATION_ERROR".into(),
+                message: "Request validation failed".into(),
+                details: vec!["limit: must not be null".into()],
+            }),
+        )
+            .into_response();
+    };
+    match state.set_function_cpu(&name, limit.clone()).await {
+        Ok(()) => {
+            let logging = &state.config().logging;
+            if logging.level <= LogLevel::Info {
+                let message = format!(
+                    "Set CPU limit for function {} to {limit}",
+                    single_line(&name)
+                );
+                LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
+            }
+            Json(serde_json::json!({"function": name, "limit": limit})).into_response()
         }
         Err(error) => mutation_error_response(error),
     }

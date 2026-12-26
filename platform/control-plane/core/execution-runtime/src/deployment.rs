@@ -25,6 +25,13 @@ pub struct ReplicaStatus {
     pub ready_replicas: i32,
 }
 
+/// Replicas of a function, and how many already run with its CPU limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuStatus {
+    pub replicas: i32,
+    pub applied_replicas: i32,
+}
+
 /// Registration outcome independent of the provider transport and wire format.
 #[derive(Debug)]
 pub enum ImageValidationError {
