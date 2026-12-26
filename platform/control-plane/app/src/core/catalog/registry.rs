@@ -1023,6 +1023,20 @@ impl Registry {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
+    pub(crate) fn stage_cpu(&mut self, name: &str, limit: serde_json::Number) {
+        let record = self
+            .functions
+            .get_mut(name)
+            .expect("validated managed target");
+        Arc::make_mut(record).entry.deployment_metadata.desired_cpu = Some(limit);
+    }
+
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
     pub(crate) fn stage_scale(&mut self, name: &str, replicas: i32, source: ScaleSource) {
         let record = self
             .functions

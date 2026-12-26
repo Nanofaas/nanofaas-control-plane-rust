@@ -48,7 +48,7 @@ use super::container_names::{
 };
 use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
-use nanofaas_execution_runtime::cpu_quantity::millicores as shared_millicores;
+use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores as shared_millicores};
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
 
@@ -403,6 +403,24 @@ impl CliContainerRuntime {
         Ok(None)
     }
 
+    /// Moves a running container to the CPU of `resources` without restarting it.
+    pub async fn update_cpu(&self, id: &str, resources: &ResourceSpec) -> Result<(), CliError> {
+        validate_container_id(id)?;
+        let mut args = vec![OsString::from("update")];
+        args.extend(cpu_args(Some(resources))?);
+        args.push(OsString::from(id));
+        self.run_success("update", args).await?;
+        Ok(())
+    }
+
+    /// The CPUs of the engine's host, or `None` when it does not say, as Podman.
+    pub async fn host_cpus(&self) -> Option<u32> {
+        let args = ["info", "--format", "{{.NCPU}}"].map(OsString::from);
+        let output = self.run_success("info", args.into()).await.ok()?;
+        let cpus = std::str::from_utf8(&output.stdout).ok()?.trim();
+        cpus.parse().ok().filter(|cpus| *cpus > 0)
+    }
+
     /// Immutable-ID cleanup matching the tested Engine contract and avoiding
     /// name-only teardown. Absence is proven only by a successful, untruncated
     /// ID inventory.
@@ -636,16 +654,7 @@ fn create_argv(spec: &CliRunSpec, binding: SocketAddr) -> Result<Vec<OsString>, 
         .resources
         .as_ref()
         .and_then(|spec| spec.limits.as_ref());
-    if let Some(cpu) = requests.and_then(|quantity| quantity.cpu.as_ref()) {
-        let milli = cpu_millicores(cpu)?;
-        args.push(OsString::from("--cpu-shares"));
-        args.push(OsString::from(cpu_shares(milli)?.to_string()));
-    }
-    if let Some(cpu) = limits.and_then(|quantity| quantity.cpu.as_ref()) {
-        let milli = cpu_millicores(cpu)?;
-        args.push(OsString::from("--cpus"));
-        args.push(OsString::from(format_cpus(milli)?));
-    }
+    args.extend(cpu_args(spec.resources.as_ref())?);
     let memory_limit = limits.and_then(|quantity| quantity.memory_mib);
     let memory_reservation = match (
         requests.and_then(|quantity| quantity.memory_mib),
@@ -683,6 +692,25 @@ fn create_argv(spec: &CliRunSpec, binding: SocketAddr) -> Result<Vec<OsString>, 
     args.push(OsString::from(spec.image.as_str()));
     for argument in &spec.command {
         args.push(OsString::from(argument.as_str()));
+    }
+    Ok(args)
+}
+
+/// The CPU flags `create` and `update` share.
+fn cpu_args(resources: Option<&ResourceSpec>) -> Result<Vec<OsString>, CliError> {
+    let mut args = Vec::new();
+    let request = resources
+        .and_then(|resources| resources.requests.as_ref())
+        .and_then(|quantity| quantity.cpu.as_ref());
+    if let Some(cpu) = request {
+        args.push(OsString::from("--cpu-shares"));
+        args.push(OsString::from(
+            cpu_shares(cpu_millicores(cpu)?)?.to_string(),
+        ));
+    }
+    if let Some(cpu) = cpu_limit(resources) {
+        args.push(OsString::from("--cpus"));
+        args.push(OsString::from(format_cpus(cpu_millicores(cpu)?)?));
     }
     Ok(args)
 }

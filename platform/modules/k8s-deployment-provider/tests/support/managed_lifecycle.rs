@@ -673,6 +673,7 @@ async fn delete_of_restored_foreign_backend_never_calls_kubernetes() {
     .unwrap();
     const FUNCTION_PATH: &str = "/v1/functions/echo";
     const REPLICA_PATH: &str = "/v1/functions/echo/replicas";
+    const CPU_PATH: &str = "/v1/functions/echo/cpu";
     let router = crate::api::router(state.clone());
     let list = router
         .clone()
@@ -685,6 +686,14 @@ async fn delete_of_restored_foreign_backend_never_calls_kubernetes() {
     for (method, path, body, status, code) in [
         ("GET", FUNCTION_PATH, "", 404, "FUNCTION_NOT_FOUND"),
         ("GET", REPLICA_PATH, "", 409, "FUNCTION_APPLICATION_PENDING"),
+        ("GET", CPU_PATH, "", 409, "FUNCTION_APPLICATION_PENDING"),
+        (
+            "PUT",
+            CPU_PATH,
+            r#"{"limit":2}"#,
+            409,
+            "FUNCTION_APPLICATION_PENDING",
+        ),
         (
             "PUT",
             REPLICA_PATH,

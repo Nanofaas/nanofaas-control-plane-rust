@@ -1,7 +1,7 @@
 //! Selects the lifecycle used by the catalog for Kubernetes and Docker.
 
 use crate::deployment_result::{
-    DeploymentTarget, DeploymentUpdate, LifecycleOperationFailed, ManagedLifecycle,
+    CpuStatus, DeploymentTarget, DeploymentUpdate, LifecycleOperationFailed, ManagedLifecycle,
     ProvisionFailure, ProvisionResult, RegistrationFailure,
 };
 #[cfg(all(unix, feature = "container-deployment-provider"))]
@@ -74,6 +74,39 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         }
     }
 
+    async fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "k8s-deployment-provider")]
+            Self::Kubernetes(_) => {
+                let _ = limit;
+                Ok(())
+            }
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
+            Self::Docker(provider) => provider.validate_cpu(limit).await,
+        }
+    }
+
+    async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "k8s-deployment-provider")]
+            Self::Kubernetes(provider) => provider.set_cpu(spec).await,
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
+            Self::Docker(provider) => provider
+                .set_cpu(spec)
+                .await
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    async fn cpu_status(&self, spec: &FunctionSpec) -> Result<CpuStatus, String> {
+        match self {
+            #[cfg(feature = "k8s-deployment-provider")]
+            Self::Kubernetes(provider) => provider.cpu_status(spec).await,
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
+            Self::Docker(provider) => provider.cpu_status(spec).map_err(|error| error.to_string()),
+        }
+    }
+
     async fn update_spec(
         &self,
         target: DeploymentTarget<'_>,
@@ -83,12 +116,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => {
                 provider
-                    .update_spec(target.spec)
+                    .update_spec(&target.spec)
                     .await
                     .map_err(|_| LifecycleOperationFailed)?;
                 if update == DeploymentUpdate::ConfirmRollout {
                     provider
-                        .await_rollout(target.spec)
+                        .await_rollout(&target.spec)
                         .await
                         .map_err(|_| LifecycleOperationFailed)?;
                 }
@@ -97,7 +130,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .update_spec(
-                    target.spec,
+                    &target.spec,
                     target.desired_replicas,
                     update != DeploymentUpdate::Tuning,
                 )
@@ -157,12 +190,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
             Self::Kubernetes(provider) => provider
-                .validate_deprovision_target(target.spec, target.objects)
+                .validate_deprovision_target(&target.spec, target.objects)
                 .map_err(|error| error.to_string()),
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .validate_deprovision_target(
-                    target.spec,
+                    &target.spec,
                     provider
                         .persisted_prefix(target.objects)
                         .map_err(|error| error.to_string())?,
@@ -187,7 +220,7 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
                 .deprovision(
-                    target.spec,
+                    &target.spec,
                     provider
                         .persisted_prefix(target.objects)
                         .map_err(|error| error.cleanup_resources())?,
@@ -205,19 +238,36 @@ impl ManagedLifecycle for ManagedBackend<'_> {
     async fn reconcile(&self, target: DeploymentTarget<'_>) -> Result<ProvisionResult, String> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(provider) => provider
-                .reconcile(target.spec, target.desired_replicas, target.objects)
-                .await
-                .map_err(|error| error.to_string()),
+            Self::Kubernetes(provider) => {
+                let result = provider
+                    .reconcile(&target.spec, target.desired_replicas, target.objects)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if target.cpu_changed {
+                    provider.restore_cpu(&target.spec);
+                }
+                Ok(result)
+            }
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => {
                 let prefix = provider
                     .persisted_prefix(target.objects)
                     .map_err(|error| error.to_string())?;
-                provider
-                    .reconcile(target.spec, target.desired_replicas, prefix)
+                let result = provider
+                    .reconcile(&target.spec, target.desired_replicas, prefix)
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                // A refusal is only logged: the replicas are serving, and failing
+                // here would take the whole function down for its CPU limit.
+                if target.cpu_changed
+                    && let Err(error) = provider.set_cpu(&target.spec).await
+                {
+                    nanofaas_core_api::log_events::stderr(
+                        nanofaas_core_api::log_events::Level::Warn,
+                        format_args!("{error}; set the limit again to retry"),
+                    );
+                }
+                Ok(result)
             }
         }
     }

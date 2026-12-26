@@ -63,8 +63,22 @@
 //! `spawn_blocking` under its owned mutation transaction, never on the async
 //! reactor.
 
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+use nanofaas_execution_runtime::cpu_quantity::with_cpu_limit;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use serde::Serialize;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "containerd-backend"
+))]
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 #[cfg(test)]
@@ -128,6 +142,26 @@ impl CatalogEntry {
             deployment_metadata: metadata,
         }
     }
+
+    /// The spec a deployment backend must enforce: the declared one with the
+    /// CPU limit set since. `spec` stays what the user registered.
+    #[cfg(any(
+        test,
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    pub(crate) fn effective_spec(&self) -> Cow<'_, FunctionSpec> {
+        let Some(limit) = &self.deployment_metadata.desired_cpu else {
+            return Cow::Borrowed(&self.spec);
+        };
+        let resources = with_cpu_limit(self.spec.resources.as_ref(), limit)
+            .expect("the desired CPU is validated before it is kept");
+        Cow::Owned(FunctionSpec {
+            resources: Some(resources),
+            ..self.spec.clone()
+        })
+    }
 }
 
 /// Recovery metadata, matching Java `DeploymentMetadata`.
@@ -144,6 +178,11 @@ pub(crate) struct DeploymentMetadata {
     pub(crate) effective_endpoint_url: Option<String>,
     pub(crate) deployment_objects: BTreeMap<String, String>,
     pub(crate) desired_replicas: Option<i32>,
+    /// The CPU limit set on the running function, or `None` while the declared
+    /// one applies. Left out when absent: a control plane from before this
+    /// field refuses it even when it is null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) desired_cpu: Option<serde_json::Number>,
 }
 
 impl DeploymentMetadata {
@@ -160,6 +199,7 @@ impl DeploymentMetadata {
             effective_endpoint_url,
             deployment_objects: BTreeMap::new(),
             desired_replicas: None,
+            desired_cpu: None,
         }
     }
 
@@ -193,6 +233,7 @@ impl DeploymentMetadata {
             effective_endpoint_url,
             deployment_objects: deployment_objects.unwrap_or_default(),
             desired_replicas,
+            desired_cpu: None,
         })
     }
 }
@@ -1148,6 +1189,77 @@ mod tests {
                 .map(String::as_str),
             Some("managed")
         );
+    }
+
+    /// The bytes Java writes for a function whose CPU limit was changed.
+    const RESIZED_SNAPSHOT: &str = r#"{"schemaVersion":1,"functions":[{"spec":{"name":"resized","image":"img","resources":{"requests":{"cpu":1.0,"memoryMiB":null},"limits":{"cpu":1.0,"memoryMiB":256}},"executionMode":"DEPLOYMENT"},"deploymentMetadata":{"requestedExecutionMode":"DEPLOYMENT","effectiveExecutionMode":"DEPLOYMENT","deploymentBackend":"k8s","degradationReason":null,"effectiveEndpointUrl":null,"deploymentObjects":{},"desiredReplicas":1,"desiredCpu":2.5}}]}"#;
+
+    #[test]
+    fn a_changed_cpu_limit_is_kept_apart_from_the_declared_spec() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        write(&path, RESIZED_SNAPSHOT);
+        let catalog = Catalog::new(&path);
+        let loaded = catalog.load(limits(8, 4096)).unwrap();
+        let entry = &loaded[0];
+        let cpu = |spec: &FunctionSpec| {
+            let resources = spec.resources.clone().unwrap();
+            [resources.requests, resources.limits].map(|q| q.unwrap().cpu.unwrap().to_string())
+        };
+        assert_eq!(cpu(&entry.spec), ["1.0", "1.0"]);
+        assert_eq!(cpu(&entry.effective_spec()), ["2.5", "2.5"]);
+
+        catalog.save(&loaded, limits(8, 4096)).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let metadata = &saved["functions"][0]["deploymentMetadata"];
+        assert_eq!(metadata["desiredCpu"], serde_json::json!(2.5));
+        assert_eq!(catalog.load(limits(8, 4096)).unwrap(), loaded);
+
+        catalog
+            .save(&[managed_entry("same")], limits(8, 4096))
+            .unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            !saved.contains("desiredCpu"),
+            "older builds refuse it: {saved}"
+        );
+    }
+
+    #[test]
+    fn a_changed_cpu_limit_must_fit_the_function() {
+        let dir = TestDir::new();
+        let path = dir.join("functions.json");
+        let catalog = Catalog::new(&path);
+        const MISFIT: &str = "desiredCpu does not fit the declared resources";
+        for (changed, expected) in [
+            (
+                RESIZED_SNAPSHOT
+                    .replace(
+                        r#""effectiveExecutionMode":"DEPLOYMENT""#,
+                        r#""effectiveExecutionMode":"EXTERNAL""#,
+                    )
+                    .replace(r#""desiredReplicas":1"#, r#""desiredReplicas":null"#),
+                "desiredCpu is only valid for DEPLOYMENT mode",
+            ),
+            (
+                RESIZED_SNAPSHOT.replace(r#""desiredCpu":2.5"#, r#""desiredCpu":0"#),
+                MISFIT,
+            ),
+            (
+                RESIZED_SNAPSHOT.replace(r#""limits":{"cpu":1.0"#, r#""limits":{"cpu":null"#),
+                MISFIT,
+            ),
+        ] {
+            write(&path, &changed);
+            assert!(
+                matches!(
+                    catalog.load(limits(8, 4096)),
+                    Err(CatalogLoadError::InvalidMetadata { reason, .. }) if reason == expected
+                ),
+                "{expected}: {:?}",
+                catalog.load(limits(8, 4096))
+            );
+        }
     }
 
     #[test]

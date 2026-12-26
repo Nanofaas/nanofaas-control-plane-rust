@@ -11,6 +11,10 @@ use crate::{ImageProcess, ImageUser};
 /// containerd type URL for an OCI runtime specification document.
 const OCI_SPEC_TYPE_URL: &str = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
 
+/// containerd type URL for the OCI resources of a task update.
+const OCI_RESOURCES_TYPE_URL: &str =
+    "types.containerd.io/opencontainers/runtime-spec/1/LinuxResources";
+
 /// containerd type URL for the runc v1 runtime options consumed by the v2 shim.
 const RUNC_OPTIONS_TYPE_URL: &str = "containerd.runc.v1.Options";
 
@@ -153,6 +157,40 @@ fn resource_settings(settings: OciResourceSettings, cpuset_cpus: Option<&str>) -
     resources.into()
 }
 
+/// The CPU quota a stored specification gives the container.
+pub fn stored_cpu_quota(spec: &Any) -> Option<i64> {
+    let spec: Value = serde_json::from_slice(&spec.value).ok()?;
+    spec["linux"]["resources"]["cpu"]["quota"].as_i64()
+}
+
+/// A stored specification with the CPU shares and quota of `settings`, and those
+/// same values alone as the resources of a task update. What `settings` omits
+/// stays as it was in both.
+pub fn with_cpu(spec: &Any, settings: OciResourceSettings) -> io::Result<(Any, Any)> {
+    let change = resource_settings(
+        OciResourceSettings {
+            cpu_shares: settings.cpu_shares,
+            cpu_quota: settings.cpu_quota,
+            ..OciResourceSettings::default()
+        },
+        None,
+    );
+    let mut stored: Value = serde_json::from_slice(&spec.value)?;
+    for (name, value) in change["cpu"].as_object().into_iter().flatten() {
+        stored["linux"]["resources"]["cpu"][name] = value.clone();
+    }
+    let encode = |type_url: &str, value: &Value| {
+        Ok::<_, io::Error>(Any {
+            type_url: type_url.to_owned(),
+            value: serde_json::to_vec(value)?,
+        })
+    };
+    Ok((
+        encode(&spec.type_url, &stored)?,
+        encode(OCI_RESOURCES_TYPE_URL, &change)?,
+    ))
+}
+
 /// Build the specification wrapped in containerd's runtime-spec `Any`.
 pub fn compose_oci_spec_any(
     process: &ImageProcess,
@@ -269,6 +307,69 @@ mod tests {
         .unwrap();
         assert_eq!(any.type_url, OCI_SPEC_TYPE_URL);
         assert_eq!(serde_json::from_slice::<Value>(&any.value).unwrap(), spec);
+    }
+
+    #[test]
+    fn a_cpu_change_keeps_the_rest_of_a_stored_specification() {
+        let before = compose_oci_spec_any(
+            &ImageProcess::default(),
+            &ImageUser::default(),
+            OciProcessOverrides {
+                cpuset_cpus: Some("0-1"),
+                resources: OciResourceSettings {
+                    cpu_shares: Some(256),
+                    cpu_quota: Some(100_000),
+                    memory_limit: Some(1 << 20),
+                    ..OciResourceSettings::default()
+                },
+                ..OciProcessOverrides::default()
+            },
+        )
+        .unwrap();
+        let settings = |cpu_shares| OciResourceSettings {
+            cpu_shares,
+            cpu_quota: Some(150_000),
+            // Not a CPU value: a CPU change must not carry it.
+            memory_limit: Some(1),
+            ..OciResourceSettings::default()
+        };
+        assert_eq!(stored_cpu_quota(&before), Some(100_000));
+
+        let (after, update) = with_cpu(&before, settings(None)).unwrap();
+        assert_eq!(stored_cpu_quota(&after), Some(150_000));
+        assert_eq!(after.type_url, OCI_SPEC_TYPE_URL);
+        let mut expected: Value = serde_json::from_slice(&before.value).unwrap();
+        expected["linux"]["resources"]["cpu"]["quota"] = 150_000.into();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&after.value).unwrap(),
+            expected
+        );
+        assert_eq!(
+            update.type_url,
+            "types.containerd.io/opencontainers/runtime-spec/1/LinuxResources"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&update.value).unwrap(),
+            json!({"cpu": {"quota": 150_000, "period": 100_000}})
+        );
+
+        let (after, update) = with_cpu(&before, settings(Some(1536))).unwrap();
+        let after: Value = serde_json::from_slice(&after.value).unwrap();
+        assert_eq!(
+            after["linux"]["resources"]["cpu"],
+            json!({"shares": 1536, "quota": 150_000, "period": 100_000, "cpus": "0-1"})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&update.value).unwrap(),
+            json!({"cpu": {"shares": 1536, "quota": 150_000, "period": 100_000}})
+        );
+
+        let unreadable = Any {
+            value: b"not JSON".to_vec(),
+            ..before
+        };
+        assert!(with_cpu(&unreadable, settings(None)).is_err());
+        assert_eq!(stored_cpu_quota(&unreadable), None);
     }
 
     #[test]

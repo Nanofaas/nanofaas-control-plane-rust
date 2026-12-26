@@ -1536,3 +1536,55 @@ async fn non_ip_bind_hosts_are_rejected_before_spawn() {
         "rejected bind hosts never spawn the CLI"
     );
 }
+
+#[tokio::test]
+async fn a_cpu_change_updates_the_container_in_place() {
+    let quantity = |cpu: &str| {
+        Some(nanofaas_protocol::ResourceQuantity {
+            cpu: Some(cpu.parse().unwrap()),
+            memory_mib: Some(256),
+        })
+    };
+    let resources = |requests| nanofaas_protocol::ResourceSpec {
+        requests,
+        limits: quantity("1.5"),
+    };
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("id\n"),
+        FakeResponse::ok("id\n"),
+        FakeResponse::status(1, "", "no such container"),
+    ]);
+    let runtime = fake.runtime();
+    runtime
+        .update_cpu("abc", &resources(quantity("0.25")))
+        .await
+        .unwrap();
+    runtime.update_cpu("abc", &resources(None)).await.unwrap();
+    assert!(runtime.update_cpu("abc", &resources(None)).await.is_err());
+    assert!(runtime.update_cpu("-x", &resources(None)).await.is_err());
+    assert_eq!(
+        fake.argv(),
+        [
+            vec!["update", "--cpu-shares", "256", "--cpus", "1.5", "abc"],
+            vec!["update", "--cpus", "1.5", "abc"],
+            vec!["update", "--cpus", "1.5", "abc"],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_a_plain_cpu_count_is_a_ceiling() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("8\n"),
+        // Podman has no .NCPU.
+        FakeResponse::ok("<no value>\n"),
+        FakeResponse::ok("0\n"),
+        FakeResponse::status(125, "8\n", "can't evaluate field NCPU"),
+    ]);
+    let runtime = fake.runtime();
+    assert_eq!(runtime.host_cpus().await, Some(8));
+    for _ in 0..3 {
+        assert_eq!(runtime.host_cpus().await, None);
+    }
+    assert_eq!(fake.argv()[0], ["info", "--format", "{{.NCPU}}"]);
+}

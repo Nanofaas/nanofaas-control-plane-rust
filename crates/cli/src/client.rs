@@ -74,6 +74,7 @@ struct Response {
 pub(crate) struct Capabilities {
     function_update: bool,
     replicas: bool,
+    cpu: bool,
     pub(crate) async_invocation: bool,
     pub(crate) build_metadata: bool,
     pub(crate) runtime_config: bool,
@@ -86,9 +87,11 @@ impl Capabilities {
         let paths = &spec["paths"];
         let has = |path: &str, method: &str| paths[path].get(method).is_some();
         let replicas = "/v1/functions/{name}/replicas";
+        let cpu = "/v1/functions/{name}/cpu";
         Ok(Self {
             function_update: has("/v1/functions/{name}", "patch"),
             replicas: has(replicas, "get") && has(replicas, "put"),
+            cpu: has(cpu, "get") && has(cpu, "put"),
             async_invocation: paths["/v1/functions/{name}:enqueue"]["post"]["responses"]
                 .get("202")
                 .is_some(),
@@ -218,6 +221,14 @@ impl ControlPlaneClient {
         .await
     }
 
+    pub(crate) async fn require_cpu_control(&self) -> Result<(), ClientError> {
+        self.require_capability(
+            |caps| caps.cpu,
+            "CPU control is not supported by this control-plane build",
+        )
+        .await
+    }
+
     async fn require_capability(
         &self,
         available: impl FnOnce(Capabilities) -> bool,
@@ -320,6 +331,23 @@ impl ControlPlaneClient {
         let body = serde_json::to_vec(&serde_json::json!({"replicas":replicas}))
             .map_err(|_| ClientError::Parse("Failed to serialize replica count"))?;
         self.function_management(Method::PUT, name, "/replicas", Some(body), "set replicas")
+            .await
+    }
+
+    /// Sets the CPU limit when there is one, and reads the status otherwise.
+    pub(crate) async fn cpu(
+        &self,
+        name: &str,
+        limit: Option<&serde_json::Number>,
+    ) -> Result<serde_json::Map<String, Value>, ClientError> {
+        let Some(limit) = limit else {
+            return self
+                .function_management(Method::GET, name, "/cpu", None, "get CPU limit")
+                .await;
+        };
+        let body = serde_json::to_vec(&serde_json::json!({"limit":limit}))
+            .map_err(|_| ClientError::Parse("Failed to serialize CPU limit"))?;
+        self.function_management(Method::PUT, name, "/cpu", Some(body), "set CPU limit")
             .await
     }
 

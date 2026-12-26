@@ -3,6 +3,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use nanofaas_protocol::ResourceSpec;
+
 use super::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
 use super::container_names::{ContainerHandle, InspectedConfig, OwnedReplica};
 use super::docker_engine::{
@@ -172,6 +174,26 @@ impl DockerRuntime {
                 .await
                 .map_err(RuntimeError::Engine),
             Self::Cli(cli) => cli.inspect_config(id).await.map_err(RuntimeError::Cli),
+        }
+    }
+
+    pub async fn update_cpu(&self, id: &str, resources: &ResourceSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Engine(engine) => engine
+                .update_cpu(id, resources)
+                .await
+                .map_err(RuntimeError::Engine),
+            Self::Cli(cli) => cli
+                .update_cpu(id, resources)
+                .await
+                .map_err(RuntimeError::Cli),
+        }
+    }
+
+    pub async fn host_cpus(&self) -> Option<u32> {
+        match self {
+            Self::Engine(engine) => engine.host_cpus().await,
+            Self::Cli(cli) => cli.host_cpus().await,
         }
     }
 

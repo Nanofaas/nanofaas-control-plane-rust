@@ -5,11 +5,13 @@ use std::{fmt, time::Duration};
 use containerd_client::{
     Client,
     services::v1::{
-        CreateTaskRequest, DeleteTaskRequest, GetRequest, KillRequest, StartRequest, WaitRequest,
+        CreateTaskRequest, DeleteTaskRequest, GetRequest, KillRequest, StartRequest,
+        UpdateTaskRequest, WaitRequest,
     },
     tonic::{Code, metadata::AsciiMetadataValue},
     types::{Mount, v1::Status},
 };
+use prost_types::Any;
 
 /// Read-only view of the container's main task. `status` is reported exactly
 /// as containerd returned it; paused states are never relabelled as running.
@@ -193,6 +195,29 @@ impl<'a> Task<'a> {
         Ok(response.exit_status)
     }
 
+    /// Change the limits of a live task in place. `resources` holds only what
+    /// changes; the caller has verified the container's identity.
+    pub async fn update(
+        &self,
+        client: &Client,
+        resources: Any,
+        timeout: Duration,
+    ) -> Result<(), TaskError> {
+        let request = crate::request(
+            self.namespace,
+            UpdateTaskRequest {
+                container_id: self.container_id.to_owned(),
+                resources: Some(resources),
+                ..UpdateTaskRequest::default()
+            },
+            timeout,
+        )
+        .ok_or(TaskError::InvalidTimeout)?;
+        crate::receive(client.tasks().update(request), timeout)
+            .await
+            .map_err(|status| TaskError::Rpc(status.code()))
+    }
+
     /// Stop a task whose identity the caller has verified. Containerd delivers
     /// signals to the entire task. The caller retains cleanup ownership until
     /// an exit or task absence is confirmed and handles any ambiguous error.
@@ -299,7 +324,8 @@ mod tests {
         Client,
         services::v1::{
             CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, GetRequest,
-            GetResponse, KillRequest, StartRequest, StartResponse, WaitRequest, WaitResponse,
+            GetResponse, KillRequest, StartRequest, StartResponse, UpdateTaskRequest, WaitRequest,
+            WaitResponse,
         },
         tonic::{Code, metadata::AsciiMetadataValue},
         types::{
@@ -308,6 +334,7 @@ mod tests {
         },
     };
     use prost::Message;
+    use prost_types::Any;
     use tokio::net::UnixListener;
 
     use super::{Task, TaskError, TaskObservation};
@@ -738,6 +765,43 @@ mod tests {
         assert!(matches!(
             task.delete_exited(&client, Duration::from_secs(2)).await,
             Err(TaskError::Rpc(Code::Unavailable))
+        ));
+        stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn update_sends_only_the_given_resources_and_reports_a_refusal() {
+        const UPDATE: &str = "/containerd.services.tasks.v1.Tasks/Update";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            UPDATE,
+            post({
+                let calls = calls.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    assert_scope(&headers);
+                    let request = UpdateTaskRequest::decode(&body[5..]).unwrap();
+                    assert_eq!(request.container_id, "replica-r1");
+                    assert!(request.annotations.is_empty());
+                    let resources = request.resources.unwrap();
+                    assert_eq!(resources.type_url, "resources");
+                    assert_eq!(resources.value, b"{}");
+                    let refused = calls.fetch_add(1, Ordering::SeqCst) > 0;
+                    response(if refused { Code::Internal } else { Code::Ok }, ())
+                }
+            }),
+        );
+        let (client, path, server) = serve(app, "update").await;
+        let namespace = "edge".parse().unwrap();
+        let task = Task::new(&namespace, "replica-r1").unwrap();
+        let resources = || Any {
+            type_url: "resources".into(),
+            value: b"{}".to_vec(),
+        };
+        let timeout = Duration::from_secs(2);
+        task.update(&client, resources(), timeout).await.unwrap();
+        assert!(matches!(
+            task.update(&client, resources(), timeout).await,
+            Err(TaskError::Rpc(Code::Internal))
         ));
         stop(server, path).await;
     }

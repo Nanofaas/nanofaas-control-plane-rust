@@ -24,6 +24,9 @@ const LIMITS: CatalogLimits = CatalogLimits {
     max_bytes: 64 * 1024,
 };
 
+#[path = "containerd_cpu.rs"]
+mod cpu;
+
 async fn register(router: &axum::Router, body: Value) -> (u16, Value) {
     let response = router
         .clone()
@@ -845,10 +848,14 @@ fn deployment_attempt_entry(
     )
 }
 
-// These small fixture fields fit in one-byte protobuf lengths.
 fn fixture_bytes_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
-    assert!(value.len() < 128);
-    message.extend([tag << 3 | 2, value.len() as u8]);
+    message.push(tag << 3 | 2);
+    let mut length = value.len();
+    while length > 127 {
+        message.push(length as u8 | 128);
+        length >>= 7;
+    }
+    message.push(length as u8);
     message.extend(value);
 }
 
@@ -881,6 +888,13 @@ fn foreign_container_fixture(identity: &crate::containerd_recovery::AttemptIdent
 }
 
 fn container_fixture(identity: &crate::containerd_recovery::AttemptIdentity, owner: &str) -> Body {
+    fixture_response(&container_message(identity, owner)) // GetContainerResponse.container
+}
+
+fn container_message(
+    identity: &crate::containerd_recovery::AttemptIdentity,
+    owner: &str,
+) -> Vec<u8> {
     let mut label = Vec::new();
     fixture_bytes_field(&mut label, 1, b"io.nanofaas.container-owner");
     fixture_bytes_field(&mut label, 2, owner.as_bytes());
@@ -889,7 +903,7 @@ fn container_fixture(identity: &crate::containerd_recovery::AttemptIdentity, own
     fixture_bytes_field(&mut container, 2, &label);
     fixture_bytes_field(&mut container, 6, b"overlayfs");
     fixture_bytes_field(&mut container, 7, identity.snapshot_key.as_bytes());
-    fixture_response(&container) // GetContainerResponse.container
+    container
 }
 
 #[tokio::test]

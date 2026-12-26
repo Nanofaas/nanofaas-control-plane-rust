@@ -29,6 +29,7 @@ use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
+use nanofaas_execution_runtime::cpu_quantity::cpu_limit;
 
 const DOCKER_BASE_URL: &str = "http://localhost";
 const FUNCTION_PORT_KEY: &str = "8080/tcp";
@@ -274,10 +275,8 @@ struct HostConfig {
     port_bindings: BTreeMap<String, Vec<PortBinding>>,
     #[serde(rename = "NetworkMode", skip_serializing_if = "Option::is_none")]
     network_mode: Option<String>,
-    #[serde(rename = "CpuShares", skip_serializing_if = "Option::is_none")]
-    cpu_shares: Option<i32>,
-    #[serde(rename = "NanoCpus", skip_serializing_if = "Option::is_none")]
-    nano_cpus: Option<i64>,
+    #[serde(flatten)]
+    cpu: CpuSettings,
     #[serde(rename = "MemoryReservation", skip_serializing_if = "Option::is_none")]
     memory_reservation: Option<i64>,
     #[serde(rename = "Memory", skip_serializing_if = "Option::is_none")]
@@ -286,6 +285,15 @@ struct HostConfig {
     memory_swap: Option<i64>,
     #[serde(rename = "CpusetCpus", skip_serializing_if = "Option::is_none")]
     cpuset_cpus: Option<String>,
+}
+
+/// The CPU part of a container's settings, for a new one and for a running one.
+#[derive(Debug, Serialize)]
+struct CpuSettings {
+    #[serde(rename = "CpuShares", skip_serializing_if = "Option::is_none")]
+    shares: Option<i32>,
+    #[serde(rename = "NanoCpus", skip_serializing_if = "Option::is_none")]
+    nano_cpus: Option<i64>,
 }
 
 /// The lifecycle-supplied address is written explicitly as `HostIp`. Java issue
@@ -597,6 +605,47 @@ impl DockerEngineClient {
         let config: InspectContainerResponse =
             serde_json::from_slice(&body).map_err(|_| invalid())?;
         Ok(config.config)
+    }
+
+    /// Moves a running container to the CPU of `resources` without restarting it.
+    pub async fn update_cpu(
+        &self,
+        engine_id: &str,
+        resources: &ResourceSpec,
+    ) -> Result<(), DockerEngineError> {
+        let path = self.operation_path(&format!(
+            "/containers/{}/update",
+            utf8_percent_encode(engine_id, PATH_SEGMENT)
+        ));
+        let body =
+            serde_json::to_vec(&cpu_settings(Some(resources))?).map_err(DockerEngineError::Json)?;
+        let (status, response) = self
+            .send(reqwest::Method::POST, &path, Some(body), MAX_RESPONSE_BYTES)
+            .await?;
+        if status == 200 {
+            return Ok(());
+        }
+        Err(status_error(status, response))
+    }
+
+    /// The CPUs of the Engine's host, or `None` when it does not say.
+    pub async fn host_cpus(&self) -> Option<u32> {
+        #[derive(Deserialize)]
+        struct Info {
+            #[serde(rename = "NCPU")]
+            cpus: u32,
+        }
+        let (status, body) = self
+            .send(
+                reqwest::Method::GET,
+                &self.operation_path("/info"),
+                None,
+                MAX_RESPONSE_BYTES,
+            )
+            .await
+            .ok()?;
+        let info: Info = serde_json::from_slice(&body).ok()?;
+        (status == 200 && info.cpus > 0).then_some(info.cpus)
     }
 
     /// Force-removes a container by its immutable Engine ID. An already absent
@@ -948,14 +997,6 @@ fn create_body(spec: &RunContainerSpec) -> Result<CreateContainerBody, DockerEng
         .resources
         .as_ref()
         .and_then(|spec| spec.limits.as_ref());
-    let cpu_shares = requests
-        .and_then(|quantity| quantity.cpu.as_ref())
-        .map(|cpu| millicores(cpu).and_then(cpu_shares))
-        .transpose()?;
-    let nano_cpus = limits
-        .and_then(|quantity| quantity.cpu.as_ref())
-        .map(|cpu| millicores(cpu).and_then(nano_cpus))
-        .transpose()?;
     let memory_limit = limits.and_then(|quantity| quantity.memory_mib);
     let (memory, memory_swap) = if spec.strict_memory {
         let limit = memory_limit.filter(|limit| *limit > 0).ok_or_else(|| {
@@ -990,8 +1031,7 @@ fn create_body(spec: &RunContainerSpec) -> Result<CreateContainerBody, DockerEng
         host_config: HostConfig {
             port_bindings,
             network_mode: spec.network.clone(),
-            cpu_shares,
-            nano_cpus,
+            cpu: cpu_settings(spec.resources.as_ref())?,
             memory_reservation,
             memory,
             memory_swap,
@@ -1013,6 +1053,20 @@ fn millicores(cpu: &serde_json::Number) -> Result<i64, DockerEngineError> {
         )));
     }
     Ok(milli)
+}
+
+fn cpu_settings(resources: Option<&ResourceSpec>) -> Result<CpuSettings, DockerEngineError> {
+    let request = resources
+        .and_then(|resources| resources.requests.as_ref())
+        .and_then(|quantity| quantity.cpu.as_ref());
+    Ok(CpuSettings {
+        shares: request
+            .map(|cpu| millicores(cpu).and_then(cpu_shares))
+            .transpose()?,
+        nano_cpus: cpu_limit(resources)
+            .map(|cpu| millicores(cpu).and_then(nano_cpus))
+            .transpose()?,
+    })
 }
 
 fn cpu_shares(milli: i64) -> Result<i32, DockerEngineError> {

@@ -8,6 +8,9 @@ use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
 
+#[path = "docker_cpu.rs"]
+mod cpu;
+
 fn spec(function: &str, one_shot: bool) -> FunctionSpec {
     serde_json::from_value(json!({
         "name": function,
@@ -6505,6 +6508,10 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
+        ResponseSpec::json(200, r#"{"NCPU":8}"#),
+        ResponseSpec::json(200, "{}"),
+        ResponseSpec::json(200, r#"{"NCPU":8}"#),
+        ResponseSpec::json(200, "{}"),
     ])
     .await;
     let runtime = Fixture::start().await;
@@ -6620,12 +6627,23 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         state.configure_one_shot_inputs(0, settings(true, target.id), false),
         Err(InputError::Settings(SettingsError::Invalid))
     );
-    let mut over_budget = settings(true, target.id);
-    over_budget.max_operational_fraction = 0.49;
-    assert_eq!(
-        state.configure_one_shot_inputs(0, over_budget, true),
-        Err(InputError::Settings(SettingsError::Invalid))
-    );
+    let over_budget = || {
+        let mut settings = settings(true, target.id);
+        settings.max_operational_fraction = 0.49;
+        settings
+    };
+    // The profile was measured at one CPU: it holds only while the replicas
+    // run with that limit, whatever the function declares.
+    for (cpu, expected) in [
+        (2, InputError::IncompatibleFunction("f".into())),
+        (1, InputError::Settings(SettingsError::Invalid)),
+    ] {
+        state.set_function_cpu("f", cpu.into()).await.unwrap();
+        assert_eq!(
+            state.configure_one_shot_inputs(0, over_budget(), true),
+            Err(expected)
+        );
+    }
     let (_peer_sender, peer_inbox) = tokio::sync::mpsc::channel(1);
     let mut administration = LogicalEpochService::start(
         LogicalEpochs::new(
@@ -7203,7 +7221,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(replay.status, report.status);
     assert_eq!(replay.ready_replicas, report.ready_replicas);
     assert!(Arc::ptr_eq(&report.plan, &replay.plan));
-    assert_eq!(fake.requests().len(), 4);
+    assert_eq!(fake.requests().len(), 8);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(select(), Ok(None));
     assert!(!fence.admit(&target, || panic!("expired route sent an invocation")));
@@ -11407,6 +11425,20 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
             "Replica control is exclusively owned for function 'echo'"
         );
     }
+    let cpu = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/functions/echo/cpu")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"limit":0.5}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cpu.status().as_u16(), 409);
+    let body = axum::body::to_bytes(cpu.into_body(), 4096).await.unwrap();
+    let response: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(response["error"], "REPLICA_CONTROL_OWNED");
     assert_eq!(std::fs::read(path).unwrap(), before_scale);
     assert_eq!(fake.requests().len(), before_scale_calls);
     let patch = || {

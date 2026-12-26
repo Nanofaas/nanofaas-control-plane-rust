@@ -775,10 +775,13 @@ impl AppState {
                 .keys()
                 .filter_map(|name| {
                     let record = registry.replica_target(name).ok()?;
+                    let mut function = record.response.clone();
+                    // A profile holds for the CPU the replicas run with.
+                    function.resources = record.entry.effective_spec().resources.clone();
                     Some((
                         name.as_str(),
                         ReplicaRegistration {
-                            function: record.response.clone(),
+                            function,
                             generation: record.generation,
                             physical_control: !record.pending_update
                                 && DockerLifecycle::has_one_shot_profile(&record.entry.spec),
@@ -1325,6 +1328,41 @@ impl AppState {
             return Err(MutationError::Provider);
         }
         Ok(status)
+    }
+
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    pub(crate) async fn set_function_cpu(
+        &self,
+        name: &str,
+        limit: serde_json::Number,
+    ) -> Result<(), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .set_cpu(name, limit)
+            .await
+    }
+
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend"
+    ))]
+    pub(crate) async fn cpu_status(
+        &self,
+        name: &str,
+    ) -> Result<(serde_json::Number, crate::deployment_result::CpuStatus), MutationError> {
+        self.inner
+            .catalog
+            .as_ref()
+            .ok_or(MutationError::Provider)?
+            .cpu_status(name)
+            .await
     }
 
     #[cfg(any(
@@ -3179,9 +3217,10 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     let Ok(desired) = u32::try_from(desired) else {
         return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
+    let spec = entry.effective_spec().into_owned();
     let (plan, must_save) = match provider
         .prepare_recovery(
-            &entry.spec,
+            &spec,
             &mut entry.deployment_metadata.deployment_objects,
             desired,
             limits.max_bytes,
@@ -3204,7 +3243,7 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     let mut restored = match provider
         .finish_recovery(
             plan,
-            &entry.spec,
+            &spec,
             &mut entry.deployment_metadata.deployment_objects,
             limits.max_bytes,
         )
@@ -3213,6 +3252,23 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
         Ok(restored) => restored,
         Err(reason) => return Ok(Err(reason)),
     };
+    // An adopted replica may predate the saved limit. A refusal is only logged:
+    // the replicas are serving, and failing here would take the whole function
+    // down for its CPU limit.
+    if entry.deployment_metadata.desired_cpu.is_some()
+        && let Err(error) = provider
+            .set_cpu(
+                &spec,
+                &entry.deployment_metadata.deployment_objects,
+                limits.max_bytes,
+            )
+            .await
+    {
+        nanofaas_core_api::log_events::stderr(
+            nanofaas_core_api::log_events::Level::Warn,
+            format_args!("{error}; set the limit again to retry"),
+        );
+    }
     restored.changed |= entry.spec.endpoint_url != restored.endpoint
         || entry.deployment_metadata.effective_endpoint_url != restored.endpoint;
     entry.spec.endpoint_url.clone_from(&restored.endpoint);

@@ -78,6 +78,7 @@ Subcommands:
   delete   Delete a function by name.
   update   Update mutable fields from a YAML or JSON patch.
   replicas Get or set the replica count of a managed function.
+  cpu      Get or set the CPU limit of a running managed function.
   test     Run JSON contract payloads against a function.
 ";
 
@@ -135,6 +136,19 @@ Usage: nanofaas fn replicas get <name>
 ";
 const HELP_REPLICAS_SET: &str = "\
 Usage: nanofaas fn replicas set <name> <replicas>
+";
+const HELP_CPU: &str = "\
+Usage: nanofaas fn cpu <get|set> [<args>]
+";
+const HELP_CPU_GET: &str = "\
+Usage: nanofaas fn cpu get <name>
+
+Prints the CPU limit of a function and how many replicas run with it.
+";
+const HELP_CPU_SET: &str = "\
+Usage: nanofaas fn cpu set <name> <cores>
+
+Changes the CPU limit of a function, for example to 1.5, without restarting its replicas.
 ";
 const HELP_FN_TEST: &str = "\
 Usage: nanofaas fn test <name> --payloads <path> [--timeout-ms <millis>]
@@ -203,6 +217,9 @@ enum State {
     FnReplicas,
     FnReplicasGet,
     FnReplicasSet,
+    FnCpu,
+    FnCpuGet,
+    FnCpuSet,
     FnTest,
     Invoke,
     Enqueue,
@@ -572,6 +589,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut idempotency_key: Option<String> = None;
     let mut name: Option<String> = None;
     let mut replicas: Option<i32> = None;
+    let mut cpu: Option<serde_json::Number> = None;
     let mut payloads: Option<PathBuf> = None;
     let mut execution_id: Option<String> = None;
     let mut watch = false;
@@ -637,6 +655,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     "delete" => state = State::FnDelete,
                     "update" => state = State::FnUpdate,
                     "replicas" => state = State::FnReplicas,
+                    "cpu" => state = State::FnCpu,
                     "test" => state = State::FnTest,
                     _ => {
                         return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'")));
@@ -689,7 +708,11 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
             }
-            State::FnGet | State::FnDelete | State::FnReplicasGet | State::RuntimeConfigGet => {
+            State::FnGet
+            | State::FnDelete
+            | State::FnReplicasGet
+            | State::FnCpuGet
+            | State::RuntimeConfigGet => {
                 if argument.starts_with('-') {
                     return Err(unknown_option(argument));
                 }
@@ -699,21 +722,27 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
             }
-            State::FnReplicas => {
-                state = match argument.as_str() {
-                    "get" => State::FnReplicasGet,
-                    "set" => State::FnReplicasSet,
+            State::FnReplicas | State::FnCpu => {
+                state = match (argument.as_str(), state) {
+                    ("get", State::FnReplicas) => State::FnReplicasGet,
+                    ("set", State::FnReplicas) => State::FnReplicasSet,
+                    ("get", _) => State::FnCpuGet,
+                    ("set", _) => State::FnCpuSet,
                     _ if argument.starts_with('-') => return Err(unknown_option(argument)),
                     _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
                 };
             }
-            State::FnReplicasSet => {
+            State::FnReplicasSet | State::FnCpuSet => {
                 if name.is_none() {
                     if argument.starts_with('-') {
                         return Err(unknown_option(argument));
                     }
                     name = Some(argument.clone());
-                } else if replicas.is_none() {
+                } else if matches!(state, State::FnCpuSet) && cpu.is_none() {
+                    cpu = Some(argument.parse().map_err(|_| {
+                        CliError::Usage(format!("Invalid CPU limit: '{argument}'"))
+                    })?);
+                } else if matches!(state, State::FnReplicasSet) && replicas.is_none() {
                     replicas = Some(argument.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid replica count: '{argument}'"))
                     })?);
@@ -882,6 +911,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
         }),
         State::Fn
         | State::FnReplicas
+        | State::FnCpu
         | State::Exec
         | State::ControlPlane
         | State::RuntimeConfig => Err(CliError::Usage("Missing required subcommand".to_string())),
@@ -953,6 +983,23 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 command: Command::FunctionManagement(function_management::Command::Replicas {
                     name,
                     desired: replicas,
+                }),
+            })
+        }
+        State::FnCpuGet | State::FnCpuSet => {
+            let name = name.ok_or_else(|| {
+                CliError::Usage("Missing required parameter: '<name>'".to_owned())
+            })?;
+            if matches!(state, State::FnCpuSet) && cpu.is_none() {
+                return Err(CliError::Usage(
+                    "Missing required parameter: '<cores>'".to_owned(),
+                ));
+            }
+            Ok(Parsed {
+                globals,
+                command: Command::FunctionManagement(function_management::Command::Cpu {
+                    name,
+                    limit: cpu,
                 }),
             })
         }
@@ -1111,6 +1158,9 @@ fn help_for(state: State) -> &'static str {
         State::FnReplicas => HELP_REPLICAS,
         State::FnReplicasGet => HELP_REPLICAS_GET,
         State::FnReplicasSet => HELP_REPLICAS_SET,
+        State::FnCpu => HELP_CPU,
+        State::FnCpuGet => HELP_CPU_GET,
+        State::FnCpuSet => HELP_CPU_SET,
         State::FnTest => HELP_FN_TEST,
         State::Invoke => HELP_INVOKE,
         #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]

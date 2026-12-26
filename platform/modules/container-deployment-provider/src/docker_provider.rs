@@ -45,7 +45,8 @@ use nanofaas_execution_runtime::container_env::runtime_environment;
 use nanofaas_execution_runtime::container_one_shot::{OneShotLease, OneShotReplica};
 use nanofaas_execution_runtime::container_ports::HostPortAllocator;
 use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
-use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus};
+use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores};
+use nanofaas_execution_runtime::deployment::{CpuStatus, ProvisionResult, ReplicaStatus};
 use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
@@ -73,6 +74,8 @@ pub enum DockerProviderError {
         residual_ids: Vec<String>,
     },
     Cleanup(Vec<CleanupFailure>),
+    NotDeployed(String),
+    CpuUnchanged(String),
 }
 
 impl fmt::Display for DockerProviderError {
@@ -92,6 +95,11 @@ impl fmt::Display for DockerProviderError {
                 )
             }
             Self::ReadinessFailed(name) => write!(formatter, "replica {name} did not become ready"),
+            Self::NotDeployed(function) => write!(
+                formatter,
+                "Function '{function}' is not deployed on backend '{BACKEND_ID}'"
+            ),
+            Self::CpuUnchanged(reason) => formatter.write_str(reason),
             Self::DrainPending(name) => {
                 write!(
                     formatter,
@@ -198,6 +206,10 @@ struct ObservedReplica {
     base_url: String,
     ready: bool,
     template: String,
+    /// The CPU limit this process last gave the container, in millicores.
+    /// `None` when there is none or the last change was not confirmed.
+    // ponytail: a limit changed behind its back is not seen. Inspect the containers if that matters.
+    cpu: Option<i64>,
     /// The physical occupancy owner for a one-shot replica. Occupancy is never
     /// mirrored outside this slot.
     slot: Option<Arc<OneShotReplica>>,
@@ -895,6 +907,7 @@ impl DockerProvider {
                     base_url,
                     ready: true,
                     template: desired_template.clone(),
+                    cpu: cpu_limit_millis(spec),
                     slot,
                 },
             );
@@ -1182,6 +1195,67 @@ impl DockerProvider {
         Ok(())
     }
 
+    /// Move every running replica to the CPU of `spec` without restarting it.
+    /// Each one is attempted: one that is gone must not keep the others on the
+    /// old limit.
+    pub async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
+        let containers: Vec<(i32, String)> = {
+            let mut state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                return Err(DockerProviderError::NotDeployed(self.function.clone()));
+            }
+            state
+                .replicas
+                .iter_mut()
+                .map(|(&index, replica)| {
+                    replica.cpu = None;
+                    (index, replica.id.clone())
+                })
+                .collect()
+        };
+        let mut failures = Vec::new();
+        for (index, id) in &containers {
+            match self.update_cpu(spec, id).await {
+                Ok(cpu) => {
+                    if let Some(replica) = self.state().replicas.get_mut(index) {
+                        replica.cpu = cpu;
+                    }
+                }
+                Err(error) => failures.push(error),
+            }
+        }
+        match failures.first() {
+            None => Ok(()),
+            Some(first) => Err(DockerProviderError::CpuUnchanged(format!(
+                "The CPU limit of {} of {} replicas of function '{}' was not changed: {first}",
+                failures.len(),
+                containers.len(),
+                self.function
+            ))),
+        }
+    }
+
+    async fn update_cpu(&self, spec: &FunctionSpec, id: &str) -> Result<Option<i64>, RuntimeError> {
+        if let Some(resources) = &spec.resources {
+            self.runtime.update_cpu(id, resources).await?;
+        }
+        Ok(cpu_limit_millis(spec))
+    }
+
+    /// Replicas, and how many run with the CPU limit of `spec`.
+    pub fn cpu_status(&self, spec: &FunctionSpec) -> CpuStatus {
+        let limit = cpu_limit_millis(spec);
+        let state = self.state();
+        let applied = state
+            .replicas
+            .values()
+            .filter(|replica| replica.cpu == limit);
+        CpuStatus {
+            replicas: i32::try_from(state.replicas.len()).unwrap_or(i32::MAX),
+            applied_replicas: i32::try_from(applied.count()).unwrap_or(i32::MAX),
+        }
+    }
+
     async fn start_live_replica(
         &self,
         spec: &FunctionSpec,
@@ -1244,6 +1318,7 @@ impl DockerProvider {
                 base_url: handle.base_url,
                 ready: true,
                 template: template_fingerprint(spec),
+                cpu: cpu_limit_millis(spec),
                 slot,
             },
         );
@@ -1329,6 +1404,7 @@ impl DockerProvider {
                         base_url,
                         ready: true,
                         template: template_fingerprint(spec),
+                        cpu: cpu_limit_millis(spec),
                         slot: None,
                     },
                 )
@@ -1661,6 +1737,7 @@ impl DockerProvider {
                     base_url: handle.base_url.clone(),
                     ready: true,
                     template: template_fingerprint(spec),
+                    cpu: cpu_limit_millis(spec),
                     slot,
                 },
             ));
@@ -1775,6 +1852,10 @@ fn ordinary_backends(replicas: &BTreeMap<i32, ObservedReplica>) -> Vec<String> {
         .filter(|replica| replica.ready && replica.slot.is_none())
         .map(|replica| replica.id.clone())
         .collect()
+}
+
+fn cpu_limit_millis(spec: &FunctionSpec) -> Option<i64> {
+    cpu_limit(spec.resources.as_ref()).and_then(|limit| millicores(limit).ok())
 }
 
 fn function_timeout(spec: &FunctionSpec) -> Duration {

@@ -110,7 +110,7 @@ their access to private host types while living with the module that owns them.
 | `docker_engine` | Encode and verify Docker addressing and runtime requests | Host publication supplies the resolved address to the daemon. A replica's reported binding is needed for adoption but its Engine ID remains available for cleanup. The lifecycle owns adoption and removal decisions |
 | `docker_runtime`, `cli_container` | Select the Docker Engine or CLI operations for one lifecycle | Both paths acknowledge the container ID before start. The CLI bounds both command streams and returns only the timeout from an inspection. The catalog guard compares the recorded executable before restore or removal. It rejects unidentified CLI deployments before calling inventory |
 | `resolve`, timing/policy helpers | Narrow value calculations | No new application orchestration or provider knowledge |
-| `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores | Shared value calculation; each provider owns its output format and runtime-specific limits |
+| `cpu_quantity` | Exact conversion of a wire CPU quantity to millicores, and the rule that moves a CPU limit | Shared value calculation; each provider owns its output format and runtime-specific limits |
 | `container_env` | Environment variables shared by the managed function runtimes | Shared value calculation; the provider supplies the callback URL and chooses the transport representation |
 | `container_one_shot` | Physical admission for an individual one-shot runtime | The slot owns sent occupancy. The lease owns the unsent reservation and identifies the sent attempt for the provider's correlated receipt. The provider owns observation scheduling and verified removal. Invocation uses that receipt after a completed HTTP error to attribute the node on its existing terminal answer |
 | `deployment_result` | Provisioning outcome and observed replica counts | Plain values from the provider. The catalog coordinator owns durable desired state and the provider owns observations |
@@ -169,6 +169,18 @@ The Cargo manifests and build guards determine which artifacts can be built.
   The pending marker belongs to the catalog. An automatic retry supplies the
   committed target and the observed pending marker. It does not own a second
   record of desired replicas or rewrite the already committed target.
+- A changed CPU limit is catalog metadata beside the declared spec, like the
+  replica target. The coordinator validates it, saves it and then calls the
+  provider, all inside the serial mutation boundary. Every provider call and
+  recovery receives the effective spec, which merges the two. No provider keeps
+  a second desired limit: Docker remembers what each container accepted,
+  containerd reads it from the stored spec and Kubernetes from the pod status.
+  Repeating a request always applies it again, so there is no pending marker.
+- The Kubernetes provider owns the resize tasks of new pods. One lock per
+  function serializes resizes, and at most one more waits behind it. The provider
+  cancels and joins them at shutdown. A failed resize is retried at the periodic resync.
+- The containerd task is updated before the stored spec, so a limit the runtime
+  refused never waits there for the next start.
 - The autoscaler records its last decision in the active capacity generation
   while the catalog still matches the sampled input. Publication takes the
   registry mutex before the capacity mutex, with no I/O. Retirement removes
