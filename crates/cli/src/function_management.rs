@@ -6,8 +6,18 @@ use std::path::PathBuf;
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    Update { name: String, file: PathBuf },
-    Replicas { name: String, desired: Option<i32> },
+    Update {
+        name: String,
+        file: PathBuf,
+    },
+    Replicas {
+        name: String,
+        desired: Option<i32>,
+    },
+    Cpu {
+        name: String,
+        limit: Option<serde_json::Number>,
+    },
 }
 
 pub(crate) async fn apply(
@@ -134,6 +144,17 @@ pub(crate) async fn run(client: ControlPlaneClient, command: Command) -> Result<
                 CliError::Runtime(format!("Failed to serialize replica status: {error}"))
             })?;
             println!("{output}");
+        }
+        Command::Cpu { name, limit } => {
+            client
+                .require_cpu_control()
+                .await
+                .map_err(ClientError::into_cli)?;
+            let result = client
+                .cpu(&name, limit.as_ref())
+                .await
+                .map_err(ClientError::into_cli)?;
+            println!("{}", serde_json::Value::Object(result));
         }
     }
     Ok(0)

@@ -38,18 +38,18 @@ fn control_plane_info_fetches_only_advertised_metadata_and_accepts_a_missing_rou
     assert_eq!(
         info(),
         json!({
-            "metadata":null, "capabilities":{"functionUpdate":false,"replicas":false,
+            "metadata":null, "capabilities":{"functionUpdate":false,"replicas":false,"cpu":false,
                 "asyncInvocation":false,"buildMetadata":false,"runtimeConfig":false}
         })
     );
     assert_eq!(
         info(),
         json!({
-            "metadata":null, "capabilities":{"functionUpdate":false,"replicas":false,
+            "metadata":null, "capabilities":{"functionUpdate":false,"replicas":false,"cpu":false,
                 "asyncInvocation":true,"buildMetadata":false,"runtimeConfig":false}
         })
     );
-    let expected = json!({"functionUpdate":true,"replicas":true,"asyncInvocation":true,
+    let expected = json!({"functionUpdate":true,"replicas":true,"cpu":true,"asyncInvocation":true,
                           "buildMetadata":true,"runtimeConfig":true});
     assert_eq!(info(), json!({"metadata":metadata,"capabilities":expected}));
     assert_eq!(info(), json!({"metadata":null,"capabilities":expected}));

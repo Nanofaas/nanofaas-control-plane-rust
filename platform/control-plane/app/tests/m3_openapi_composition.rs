@@ -21,6 +21,7 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
     let document: Value = serde_json::from_slice(nanofaas_control_plane::openapi::DOCUMENT)
         .expect("valid embedded OpenAPI");
     let replicas = document["paths"].get("/v1/functions/{name}/replicas");
+    let cpu = document["paths"].get("/v1/functions/{name}/cpu");
     let register_responses = &document["paths"]["/v1/functions"]["post"]["responses"];
     assert!(register_responses.get("501").is_none());
     assert!(register_responses.get("503").is_some());
@@ -33,9 +34,12 @@ fn embedded_managed_operations_are_selected_by_the_provider_profile() {
         let replicas = replicas.expect("provider profile includes replica operations");
         assert_eq!(replicas["get"]["operationId"], "getFunctionReplicaStatus");
         assert_eq!(replicas["put"]["operationId"], "setFunctionReplicas");
+        let cpu = cpu.expect("provider profile includes CPU operations");
+        assert_eq!(cpu["get"]["operationId"], "getFunctionCpu");
+        assert_eq!(cpu["put"]["operationId"], "setFunctionCpu");
         assert!(register_responses.get("500").is_some());
     } else {
-        assert!(replicas.is_none());
+        assert!(replicas.is_none() && cpu.is_none());
     }
 }
 

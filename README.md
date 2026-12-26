@@ -227,6 +227,35 @@ the Gradle plugin binds both listeners to all interfaces when the recipe omits
 `controlPlane.args`. Restrict access to both ports. An explicit argument list
 replaces those defaults.
 
+### Change the CPU of a running function
+
+A managed function that declares `resources.limits.cpu` can get another CPU
+limit while it runs. Its replicas are neither restarted nor replaced:
+
+```bash
+nanofaas fn cpu set greet 1.5   # PUT /v1/functions/greet/cpu {"limit": 1.5}
+nanofaas fn cpu get greet       # {"function":"greet","limit":1.5,"replicas":3,"appliedReplicas":2}
+```
+
+- `limit` is in cores, with at most three decimals. Only the limit changes. A
+  declared CPU request equal to the limit moves with it. A different one stays,
+  and the new limit must be greater.
+- The declared specification does not change. The new limit is saved beside it
+  in the catalog, survives a restart and applies to replicas created later.
+- `appliedReplicas` tells how many replicas already run with the limit.
+- An invalid limit answers 400 and changes nothing. A valid one is saved before
+  it is applied: after a 503, repeat the same request to apply it again.
+
+| Provider | How the limit reaches the replicas |
+| --- | --- |
+| Docker, Podman | `update` on each container. At least 0.01 and, on Docker, at most the host's CPU count |
+| Kubernetes | In-place resize of each pod. Needs version 1.33 and `patch` on `pods/resize` in the control plane's Role. The Deployment keeps the declared limit, so a new pod starts with it and is resized when its endpoint appears |
+| containerd | An update of the running task, then of the container's stored spec. At least 0.01 |
+
+An active one-shot lease answers `409 REPLICA_CONTROL_OWNED`. On Kubernetes a CPU
+request that moves with the limit changes what an HPA on CPU measures: declare a
+lower request, or do not combine the two.
+
 ### Catalog and upgrades
 
 The default catalog is `build/nanofaas/functions.json`. Set `--catalog-path`
@@ -239,6 +268,9 @@ Use the old server to remove legacy `LOCAL` registrations and correct
 names without a function hash or containerd v1 ownership records, remove
 the registrations and verify cleanup before registering them again on the
 new server. See [catalog recovery](docs/testing/catalog-progress.md).
+
+A server from before CPU changes cannot load a catalog that holds one. Before a
+downgrade, delete those functions and register them again after it.
 
 <a name="profilo-edge-per-payload-piccoli"></a>
 

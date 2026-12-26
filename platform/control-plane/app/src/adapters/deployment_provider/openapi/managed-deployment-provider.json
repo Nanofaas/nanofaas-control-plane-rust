@@ -153,6 +153,181 @@
           }
         }
       }
+    },
+    "/v1/functions/{name}/cpu": {
+      "get": {
+        "summary": "Get the CPU limit the replicas of a function run with",
+        "operationId": "getFunctionCpu",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Desired CPU limit and how many replicas already run with it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpuStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The function does not use a managed deployment backend, or declares no CPU limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Function application or removal is pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The deployment provider could not complete the CPU status read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The deployment backend cannot change the CPU of running replicas (CPU_CONTROL_UNSUPPORTED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deployment backend could not report the CPU status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Change the CPU limit of a running function",
+        "description": "Changes the CPU limit of the running replicas without restarting them. The function must\ndeclare `resources.limits.cpu`. A declared CPU request equal to the limit moves with it; a\ndifferent one stays, and the new limit must be greater. The declared spec does not change.\nThe limit is saved before it is applied: after a 5xx, repeat the request to apply it again.\n",
+        "operationId": "setFunctionCpu",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FunctionName"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpuRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CPU limit accepted by the backend, which may apply it to some replicas later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpuResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit, no declared CPU limit, or unmanaged function",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Function not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Function application or removal is pending, or a one-shot lease owns replica control (REPLICA_CONTROL_OWNED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The deployment provider could not complete the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The deployment backend cannot change the CPU of running replicas (CPU_CONTROL_UNSUPPORTED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The limit is saved but the deployment backend could not apply it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -207,6 +382,65 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "CpuRequest": {
+        "type": "object",
+        "required": [
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "CPU limit in cores, in increments of 0.001",
+            "exclusiveMinimum": true,
+            "minimum": 0,
+            "example": 1.5
+          }
+        }
+      },
+      "CpuResponse": {
+        "type": "object",
+        "required": [
+          "function",
+          "limit"
+        ],
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          }
+        }
+      },
+      "CpuStatusResponse": {
+        "type": "object",
+        "required": [
+          "function",
+          "limit",
+          "replicas",
+          "appliedReplicas"
+        ],
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Desired CPU limit in cores"
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "appliedReplicas": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Replicas already running with the desired limit"
           }
         }
       }

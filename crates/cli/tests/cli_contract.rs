@@ -49,6 +49,9 @@ paths:
   /v1/functions/{name}/replicas:
     get: {}
     put: {}
+  /v1/functions/{name}/cpu:
+    get: {}
+    put: {}
 ";
 
 #[test]
@@ -552,6 +555,20 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             "/v1/functions/echo/replicas",
             503,
         ),
+        (
+            &["fn", "cpu", "get", "echo"],
+            Some(FUNCTION_MANAGEMENT_SPEC),
+            "GET",
+            "/v1/functions/echo/cpu",
+            400,
+        ),
+        (
+            &["fn", "cpu", "set", "echo", "2"],
+            Some(FUNCTION_MANAGEMENT_SPEC),
+            "PUT",
+            "/v1/functions/echo/cpu",
+            503,
+        ),
     ];
     for (command, contract, method, path, status) in cases {
         let mut responses = Vec::new();
@@ -764,6 +781,73 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
     assert_eq!(requests[4].json(), json!({"replicas":0}));
     assert_eq!(requests[6].json(), json!({"replicas":3}));
     assert_eq!(requests[6].header("content-type"), Some("application/json"));
+}
+
+#[test]
+fn function_cpu_prints_the_status_and_puts_the_limit_as_written() {
+    let temp = TempDir::new();
+    let contract = || FakeResponse::body(200, FUNCTION_MANAGEMENT_SPEC.as_bytes().to_vec());
+    let status = json!({"function":"echo","limit":1.5,"replicas":3,"appliedReplicas":2});
+    let server = FakeServer::start(vec![
+        FakeResponse::body(
+            200,
+            b"paths:\n  /v1/functions/{name}/cpu:\n    get: {}\n".to_vec(),
+        ),
+        contract(),
+        FakeResponse::json(200, status.clone()),
+        contract(),
+        FakeResponse::body(200, br#"{"function":"echo","limit":1.50}"#.to_vec()),
+    ]);
+    let run = |arguments: &[&str]| {
+        let endpoint = server.url();
+        let mut args = vec!["fn", "cpu"];
+        args.extend(arguments);
+        args.extend(["--endpoint", &endpoint]);
+        run_cli(&args, &[], None, temp.path())
+    };
+    for (arguments, message) in [
+        (&["set", "echo", "much"][..], "Invalid CPU limit: 'much'"),
+        (&["set", "echo"], "Missing required parameter: '<cores>'"),
+        (&["set"], "Missing required parameter: '<name>'"),
+        (&["get", "echo", "1"], "Unmatched argument: '1'"),
+        (&["set", "echo", "1", "2"], "Unmatched argument: '2'"),
+        (&["scale"], "Unknown subcommand: 'scale'"),
+        (&[], "Missing required subcommand"),
+    ] {
+        let refused = run(arguments);
+        assert_exit(&refused, 2);
+        assert!(refused.stderr.contains(message), "{}", refused.stderr);
+    }
+    let unsupported = run(&["set", "echo", "1.5"]);
+    assert_exit(&unsupported, RUNTIME_EXIT);
+    assert!(
+        unsupported
+            .stderr
+            .contains("CPU control is not supported by this control-plane build")
+    );
+    let current = run(&["get", "echo"]);
+    assert_exit(&current, 0);
+    assert_stdout_json(&current, &status);
+    let changed = run(&["set", "echo", "1.50"]);
+    assert_exit(&changed, 0);
+    assert_eq!(changed.stdout.trim(), r#"{"function":"echo","limit":1.50}"#);
+
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| (r.method.as_str(), r.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/openapi.yaml"),
+            ("GET", "/openapi.yaml"),
+            ("GET", "/v1/functions/echo/cpu"),
+            ("GET", "/openapi.yaml"),
+            ("PUT", "/v1/functions/echo/cpu"),
+        ]
+    );
+    assert_eq!(requests[4].body, br#"{"limit":1.50}"#);
+    assert_eq!(requests[4].header("content-type"), Some("application/json"));
 }
 
 #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
@@ -1316,6 +1400,9 @@ fn help_is_available_at_every_level() {
         &["fn", "get", "--help"],
         &["fn", "delete", "--help"],
         &["fn", "replicas", "--help"],
+        &["fn", "cpu", "--help"],
+        &["fn", "cpu", "get", "--help"],
+        &["fn", "cpu", "set", "--help"],
         &["fn", "update", "--help"],
         &["control-plane", "info", "--help"],
         #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
