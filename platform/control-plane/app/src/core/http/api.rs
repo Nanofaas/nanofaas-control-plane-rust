@@ -108,9 +108,9 @@ pub fn router(state: AppState) -> Router {
                     .layer(DefaultBodyLimit::max(body_limit)),
             )
             .route(
-                "/v1/functions/{name}/cpu",
-                get(get_cpu)
-                    .put(set_cpu)
+                "/v1/functions/{name}/resources",
+                get(get_resources)
+                    .put(set_resources)
                     .layer(DefaultBodyLimit::max(body_limit)),
             )
     } else {
@@ -443,14 +443,14 @@ async fn set_replicas(
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-async fn get_cpu(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+async fn get_resources(State(state): State<AppState>, Path(name): Path<String>) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
     }
-    match tokio::time::timeout(Duration::from_secs(5), state.cpu_status(&name)).await {
-        Ok(Ok((limit, status))) => Json(serde_json::json!({
+    match tokio::time::timeout(Duration::from_secs(5), state.resource_status(&name)).await {
+        Ok(Ok((limits, status))) => Json(serde_json::json!({
             "function": name,
-            "limit": limit,
+            "limits": limits,
             "replicas": status.replicas,
             "appliedReplicas": status.applied_replicas
         }))
@@ -467,8 +467,8 @@ async fn get_cpu(State(state): State<AppState>, Path(name): Path<String>) -> Res
 ))]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CpuRequest {
-    limit: Option<serde_json::Number>,
+struct ResourcesRequest {
+    limits: Option<nanofaas_protocol::ResourceQuantity>,
 }
 
 #[cfg(any(
@@ -476,10 +476,10 @@ struct CpuRequest {
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-async fn set_cpu(
+async fn set_resources(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    payload: Result<Json<CpuRequest>, JsonRejection>,
+    payload: Result<Json<ResourcesRequest>, JsonRejection>,
 ) -> Response {
     if state.catalog_failed() {
         return catalog_fail_closed();
@@ -488,28 +488,31 @@ async fn set_cpu(
         Ok(request) => request,
         Err(rejection) => return rejection_response(rejection),
     };
-    let Some(limit) = request.limit else {
+    let Some(limits) = request.limits else {
         return (
             StatusCode::BAD_REQUEST,
             Json(ValidationError {
                 error: "VALIDATION_ERROR".into(),
                 message: "Request validation failed".into(),
-                details: vec!["limit: must not be null".into()],
+                details: vec!["limits: must not be null".into()],
             }),
         )
             .into_response();
     };
-    match state.set_function_cpu(&name, limit.clone()).await {
-        Ok(()) => {
+    match state.set_function_resources(&name, limits).await {
+        Ok(limits) => {
             let logging = &state.config().logging;
             if logging.level <= LogLevel::Info {
+                let shown = |value: Option<String>| value.unwrap_or_else(|| "none".to_owned());
                 let message = format!(
-                    "Set CPU limit for function {} to {limit}",
-                    single_line(&name)
+                    "Set the limits of function {} to cpu {}, memoryMiB {}",
+                    single_line(&name),
+                    shown(limits.cpu.as_ref().map(ToString::to_string)),
+                    shown(limits.memory_mib.map(|memory| memory.to_string()))
                 );
                 LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
             }
-            Json(serde_json::json!({"function": name, "limit": limit})).into_response()
+            Json(serde_json::json!({"function": name, "limits": limits})).into_response()
         }
         Err(error) => mutation_error_response(error),
     }

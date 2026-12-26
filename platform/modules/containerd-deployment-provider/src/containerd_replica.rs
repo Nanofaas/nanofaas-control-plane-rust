@@ -31,8 +31,9 @@ use nanofaas_containerd::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
     MountedUserError, OciProcessOverrides, OciResourceSettings, Owner, Runtime, RuntimeOptions,
     Snapshot, SnapshotError, Task, TaskError, TaskObservation, TaskStatus, compose_oci_spec_any,
-    release_scratch_mountpoint, resolve_user_in_overlayfs_mount, stored_cpu_quota, with_cpu,
+    release_scratch_mountpoint, resolve_user_in_overlayfs_mount, stored_resources, with_resources,
 };
+use nanofaas_execution_runtime::resource_limits::check_held_memory;
 use nanofaas_protocol::ResourceSpec;
 
 use crate::containerd_cni_lifecycle::{
@@ -342,6 +343,8 @@ pub enum CleanupFailure {
     Metadata(MetadataError),
     /// The stored runtime specification cannot be read.
     Spec(io::Error),
+    /// The task holds more than the memory limit it should get.
+    MemoryHeld(String),
     Snapshot(SnapshotError),
     Lease(LeaseError),
     /// No owned metadata exists, but a task still uses this container id.
@@ -360,6 +363,7 @@ impl fmt::Display for CleanupFailure {
             Self::InvalidNamespace => out.write_str("invalid containerd namespace"),
             Self::Metadata(error) => write!(out, "container metadata operation failed ({error})"),
             Self::Spec(error) => write!(out, "invalid stored runtime specification ({error})"),
+            Self::MemoryHeld(reason) => out.write_str(reason),
             Self::Snapshot(error) => write!(out, "snapshot cleanup failed ({error})"),
             Self::Lease(error) => write!(out, "lease cleanup failed ({error})"),
             Self::MetadataAbsentTaskPresent => {
@@ -448,12 +452,13 @@ pub async fn quiesce_owned_task(
     }
 }
 
-/// Change the CPU of one attempt without restarting its task. `false` when it
-/// has no container.
+/// Change the limits of one attempt without restarting its task. `false` when it
+/// has no container. A memory limit below what the task holds is refused, with
+/// the rest of the change.
 ///
 /// The task comes first: a value the runtime refuses must not wait in the
 /// stored spec for a later start. Without a live task only the spec changes.
-pub async fn update_cpu(
+pub async fn update_resources(
     client: &Client,
     request: CleanupRequest<'_>,
     resources: OciResourceSettings,
@@ -477,14 +482,30 @@ pub async fn update_cpu(
     else {
         return Ok(false);
     };
-    let (spec, change) =
-        with_cpu(&container.spec.unwrap_or_default(), resources).map_err(CleanupFailure::Spec)?;
+    let (spec, change) = with_resources(&container.spec.unwrap_or_default(), resources)
+        .map_err(CleanupFailure::Spec)?;
     let live = task
         .observe(client, request.timeout)
         .await
         .map_err(CleanupFailure::Task)?
         .is_some_and(|task| task.status != TaskStatus::Stopped);
     if live {
+        if let Some(limit) = resources.memory_limit {
+            // Not the stored limit: a task may have got one that could not be stored.
+            let memory = task
+                .memory_usage(client, request.timeout)
+                .await
+                .map_err(CleanupFailure::Task)?;
+            let bytes = |value| i64::try_from(value).unwrap_or(i64::MAX);
+            if limit < bytes(memory.limit) {
+                check_held_memory(
+                    request.container_id,
+                    bytes(memory.used),
+                    i32::try_from(limit >> 20).unwrap_or(i32::MAX),
+                )
+                .map_err(CleanupFailure::MemoryHeld)?;
+            }
+        }
         task.update(client, change, request.timeout)
             .await
             .map_err(CleanupFailure::Task)?;
@@ -496,11 +517,11 @@ pub async fn update_cpu(
     Ok(true)
 }
 
-/// The CPU quota in the stored spec of one attempt, if it has a container.
-pub async fn stored_quota(
+/// The resources in the stored spec of one attempt, if it has a container.
+pub async fn stored_settings(
     client: &Client,
     request: CleanupRequest<'_>,
-) -> Result<Option<i64>, CleanupFailure> {
+) -> Result<Option<OciResourceSettings>, CleanupFailure> {
     let namespace = request
         .namespace
         .parse()
@@ -516,7 +537,7 @@ pub async fn stored_quota(
         .observe_owned(client, request.timeout)
         .await
         .map_err(CleanupFailure::Metadata)?;
-    Ok(container.and_then(|container| stored_cpu_quota(&container.spec?)))
+    Ok(container.map(|container| stored_resources(&container.spec.unwrap_or_default())))
 }
 
 async fn owned_task_status(

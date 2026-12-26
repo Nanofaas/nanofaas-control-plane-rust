@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use std::{ffi::OsStr, path::PathBuf};
 
-use nanofaas_protocol::{ExecutionMode, FunctionSpec};
+use nanofaas_protocol::{ExecutionMode, FunctionSpec, ResourceQuantity};
 
 use super::cli_container::CliContainerRuntime;
 
@@ -22,8 +22,8 @@ use nanofaas_execution_runtime::container_one_shot::{OneShotLease, enabled_for};
 
 use nanofaas_execution_runtime::container_ports::HostPortAllocator;
 use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
-use nanofaas_execution_runtime::cpu_quantity::check_container_limit;
-use nanofaas_execution_runtime::deployment::{CpuStatus, ProvisionResult, ReplicaStatus};
+use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus, ResourceStatus};
+use nanofaas_execution_runtime::resource_limits::check_container_limits;
 
 use super::docker_engine::DockerEngineClient;
 
@@ -480,18 +480,24 @@ impl DockerLifecycle {
         provider.update_spec(spec, desired_replicas, rollout).await
     }
 
-    /// Refuse a CPU limit the runtime can never apply.
-    pub async fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
-        let host = self.runtime.host_cpus().await;
-        check_container_limit(limit, host.map(|cpus| (cpus, BACKEND_ID)))
+    /// Refuse limits the runtime can never apply.
+    pub async fn validate_limits(&self, limits: &ResourceQuantity) -> Result<(), String> {
+        let host = match limits.cpu {
+            Some(_) => self.runtime.host_cpus().await,
+            None => None,
+        };
+        check_container_limits(limits, host.map(|cpus| (cpus, BACKEND_ID)))
     }
 
-    pub async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
-        self.deployed(spec)?.set_cpu(spec).await
+    pub async fn set_resources(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
+        self.deployed(spec)?.set_resources(spec).await
     }
 
-    pub fn cpu_status(&self, spec: &FunctionSpec) -> Result<CpuStatus, DockerProviderError> {
-        Ok(self.deployed(spec)?.cpu_status(spec))
+    pub fn resource_status(
+        &self,
+        spec: &FunctionSpec,
+    ) -> Result<ResourceStatus, DockerProviderError> {
+        Ok(self.deployed(spec)?.resource_status(spec))
     }
 
     fn deployed(&self, spec: &FunctionSpec) -> Result<Arc<DockerProvider>, DockerProviderError> {

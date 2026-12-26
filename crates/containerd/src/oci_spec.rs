@@ -157,27 +157,29 @@ fn resource_settings(settings: OciResourceSettings, cpuset_cpus: Option<&str>) -
     resources.into()
 }
 
-/// The CPU quota a stored specification gives the container.
-pub fn stored_cpu_quota(spec: &Any) -> Option<i64> {
-    let spec: Value = serde_json::from_slice(&spec.value).ok()?;
-    spec["linux"]["resources"]["cpu"]["quota"].as_i64()
+/// The CPU and memory values a stored specification gives the container; none
+/// when it cannot be read.
+pub fn stored_resources(spec: &Any) -> OciResourceSettings {
+    let spec: Value = serde_json::from_slice(&spec.value).unwrap_or_default();
+    let resources = &spec["linux"]["resources"];
+    OciResourceSettings {
+        cpu_shares: resources["cpu"]["shares"].as_u64(),
+        cpu_quota: resources["cpu"]["quota"].as_i64(),
+        memory_reservation: resources["memory"]["reservation"].as_i64(),
+        memory_limit: resources["memory"]["limit"].as_i64(),
+    }
 }
 
-/// A stored specification with the CPU shares and quota of `settings`, and those
-/// same values alone as the resources of a task update. What `settings` omits
-/// stays as it was in both.
-pub fn with_cpu(spec: &Any, settings: OciResourceSettings) -> io::Result<(Any, Any)> {
-    let change = resource_settings(
-        OciResourceSettings {
-            cpu_shares: settings.cpu_shares,
-            cpu_quota: settings.cpu_quota,
-            ..OciResourceSettings::default()
-        },
-        None,
-    );
+/// A stored specification with the values of `settings`, and those same values
+/// alone as the resources of a task update. What `settings` omits stays as it
+/// was in both.
+pub fn with_resources(spec: &Any, settings: OciResourceSettings) -> io::Result<(Any, Any)> {
+    let change = resource_settings(settings, None);
     let mut stored: Value = serde_json::from_slice(&spec.value)?;
-    for (name, value) in change["cpu"].as_object().into_iter().flatten() {
-        stored["linux"]["resources"]["cpu"][name] = value.clone();
+    for (kind, values) in change.as_object().into_iter().flatten() {
+        for (name, value) in values.as_object().into_iter().flatten() {
+            stored["linux"]["resources"][kind][name] = value.clone();
+        }
     }
     let encode = |type_url: &str, value: &Value| {
         Ok::<_, io::Error>(Any {
@@ -310,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cpu_change_keeps_the_rest_of_a_stored_specification() {
+    fn a_change_keeps_the_rest_of_a_stored_specification() {
         let before = compose_oci_spec_any(
             &ImageProcess::default(),
             &ImageUser::default(),
@@ -326,17 +328,15 @@ mod tests {
             },
         )
         .unwrap();
-        let settings = |cpu_shares| OciResourceSettings {
-            cpu_shares,
+        let quota = OciResourceSettings {
             cpu_quota: Some(150_000),
-            // Not a CPU value: a CPU change must not carry it.
-            memory_limit: Some(1),
             ..OciResourceSettings::default()
         };
-        assert_eq!(stored_cpu_quota(&before), Some(100_000));
+        assert_eq!(stored_resources(&before).cpu_quota, Some(100_000));
+        assert_eq!(stored_resources(&before).memory_limit, Some(1 << 20));
 
-        let (after, update) = with_cpu(&before, settings(None)).unwrap();
-        assert_eq!(stored_cpu_quota(&after), Some(150_000));
+        let (after, update) = with_resources(&before, quota).unwrap();
+        assert_eq!(stored_resources(&after).cpu_quota, Some(150_000));
         assert_eq!(after.type_url, OCI_SPEC_TYPE_URL);
         let mut expected: Value = serde_json::from_slice(&before.value).unwrap();
         expected["linux"]["resources"]["cpu"]["quota"] = 150_000.into();
@@ -353,23 +353,39 @@ mod tests {
             json!({"cpu": {"quota": 150_000, "period": 100_000}})
         );
 
-        let (after, update) = with_cpu(&before, settings(Some(1536))).unwrap();
+        let all = OciResourceSettings {
+            cpu_shares: Some(1536),
+            cpu_quota: Some(150_000),
+            memory_reservation: Some(1 << 19),
+            memory_limit: Some(1 << 21),
+        };
+        let (after, update) = with_resources(&before, all).unwrap();
+        assert_eq!(stored_resources(&after), all);
         let after: Value = serde_json::from_slice(&after.value).unwrap();
         assert_eq!(
-            after["linux"]["resources"]["cpu"],
-            json!({"shares": 1536, "quota": 150_000, "period": 100_000, "cpus": "0-1"})
+            after["linux"]["resources"],
+            json!({
+                "cpu": {"shares": 1536, "quota": 150_000, "period": 100_000, "cpus": "0-1"},
+                "memory": {"reservation": 1 << 19, "limit": 1 << 21}
+            })
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&update.value).unwrap(),
-            json!({"cpu": {"shares": 1536, "quota": 150_000, "period": 100_000}})
+            json!({
+                "cpu": {"shares": 1536, "quota": 150_000, "period": 100_000},
+                "memory": {"reservation": 1 << 19, "limit": 1 << 21}
+            })
         );
 
         let unreadable = Any {
             value: b"not JSON".to_vec(),
             ..before
         };
-        assert!(with_cpu(&unreadable, settings(None)).is_err());
-        assert_eq!(stored_cpu_quota(&unreadable), None);
+        assert!(with_resources(&unreadable, quota).is_err());
+        assert_eq!(
+            stored_resources(&unreadable),
+            OciResourceSettings::default()
+        );
     }
 
     #[test]

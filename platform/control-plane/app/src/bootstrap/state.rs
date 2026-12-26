@@ -776,7 +776,7 @@ impl AppState {
                 .filter_map(|name| {
                     let record = registry.replica_target(name).ok()?;
                     let mut function = record.response.clone();
-                    // A profile holds for the CPU the replicas run with.
+                    // A profile holds for the resources the replicas run with.
                     function.resources = record.entry.effective_spec().resources.clone();
                     Some((
                         name.as_str(),
@@ -1335,16 +1335,16 @@ impl AppState {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    pub(crate) async fn set_function_cpu(
+    pub(crate) async fn set_function_resources(
         &self,
         name: &str,
-        limit: serde_json::Number,
-    ) -> Result<(), MutationError> {
+        limits: nanofaas_protocol::ResourceQuantity,
+    ) -> Result<nanofaas_protocol::ResourceQuantity, MutationError> {
         self.inner
             .catalog
             .as_ref()
             .ok_or(MutationError::Provider)?
-            .set_cpu(name, limit)
+            .set_resources(name, limits)
             .await
     }
 
@@ -1353,15 +1353,21 @@ impl AppState {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    pub(crate) async fn cpu_status(
+    pub(crate) async fn resource_status(
         &self,
         name: &str,
-    ) -> Result<(serde_json::Number, crate::deployment_result::CpuStatus), MutationError> {
+    ) -> Result<
+        (
+            nanofaas_protocol::ResourceQuantity,
+            crate::deployment_result::ResourceStatus,
+        ),
+        MutationError,
+    > {
         self.inner
             .catalog
             .as_ref()
             .ok_or(MutationError::Provider)?
-            .cpu_status(name)
+            .resource_status(name)
             .await
     }
 
@@ -3252,12 +3258,12 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
         Ok(restored) => restored,
         Err(reason) => return Ok(Err(reason)),
     };
-    // An adopted replica may predate the saved limit. A refusal is only logged:
+    // An adopted replica may predate the saved limits. A refusal is only logged:
     // the replicas are serving, and failing here would take the whole function
-    // down for its CPU limit.
-    if entry.deployment_metadata.desired_cpu.is_some()
+    // down for its limits.
+    if entry.deployment_metadata.desired_limits().is_some()
         && let Err(error) = provider
-            .set_cpu(
+            .set_resources(
                 &spec,
                 &entry.deployment_metadata.deployment_objects,
                 limits.max_bytes,
@@ -3266,7 +3272,7 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     {
         nanofaas_core_api::log_events::stderr(
             nanofaas_core_api::log_events::Level::Warn,
-            format_args!("{error}; set the limit again to retry"),
+            format_args!("{error}; set the limits again to retry"),
         );
     }
     restored.changed |= entry.spec.endpoint_url != restored.endpoint

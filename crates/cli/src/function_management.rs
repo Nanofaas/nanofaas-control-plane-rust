@@ -14,9 +14,10 @@ pub(crate) enum Command {
         name: String,
         desired: Option<i32>,
     },
-    Cpu {
+    /// Without limits it reads the status.
+    Resources {
         name: String,
-        limit: Option<serde_json::Number>,
+        limits: serde_json::Map<String, serde_json::Value>,
     },
 }
 
@@ -145,13 +146,13 @@ pub(crate) async fn run(client: ControlPlaneClient, command: Command) -> Result<
             })?;
             println!("{output}");
         }
-        Command::Cpu { name, limit } => {
+        Command::Resources { name, limits } => {
             client
-                .require_cpu_control()
+                .require_resource_control()
                 .await
                 .map_err(ClientError::into_cli)?;
             let result = client
-                .cpu(&name, limit.as_ref())
+                .resources(&name, &limits)
                 .await
                 .map_err(ClientError::into_cli)?;
             println!("{}", serde_json::Value::Object(result));

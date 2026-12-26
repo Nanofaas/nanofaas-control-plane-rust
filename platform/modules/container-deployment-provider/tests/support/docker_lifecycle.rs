@@ -8,8 +8,8 @@ use crate::kubernetes_http_fixture::{Fixture, Reply};
 use nanofaas_protocol::FunctionSpec;
 use serde_json::{Value, json};
 
-#[path = "docker_cpu.rs"]
-mod cpu;
+#[path = "docker_limits.rs"]
+mod limits;
 
 fn spec(function: &str, one_shot: bool) -> FunctionSpec {
     serde_json::from_value(json!({
@@ -28,6 +28,14 @@ fn spec(function: &str, one_shot: bool) -> FunctionSpec {
 }
 
 async fn manager(fake: &FakeDocker, runtime: &Fixture) -> DockerLifecycle {
+    manager_with(fake, runtime, true).await
+}
+
+async fn manager_with(
+    fake: &FakeDocker,
+    runtime: &Fixture,
+    strict_memory: bool,
+) -> DockerLifecycle {
     let engine = DockerEngineClient::connect(fake.socket())
         .await
         .expect("connect Engine");
@@ -38,7 +46,7 @@ async fn manager(fake: &FakeDocker, runtime: &Fixture) -> DockerLifecycle {
         None,
         readiness,
         Some("0-1".to_owned()),
-        true,
+        strict_memory,
     )
     .expect("lifecycle manager")
 }
@@ -11425,18 +11433,20 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
             "Replica control is exclusively owned for function 'echo'"
         );
     }
-    let cpu = app
+    let limits = app
         .clone()
         .oneshot(
-            Request::put("/v1/functions/echo/cpu")
+            Request::put("/v1/functions/echo/resources")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"limit":0.5}"#))
+                .body(Body::from(r#"{"limits":{"cpu":0.5}}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(cpu.status().as_u16(), 409);
-    let body = axum::body::to_bytes(cpu.into_body(), 4096).await.unwrap();
+    assert_eq!(limits.status().as_u16(), 409);
+    let body = axum::body::to_bytes(limits.into_body(), 4096)
+        .await
+        .unwrap();
     let response: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(response["error"], "REPLICA_CONTROL_OWNED");
     assert_eq!(std::fs::read(path).unwrap(), before_scale);

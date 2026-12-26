@@ -374,8 +374,8 @@ fn new_attempt(location: &RecoveryLocation, parent_chain_id: String) -> AttemptR
     )
 }
 
-#[path = "containerd_cpu.rs"]
-mod cpu;
+#[path = "containerd_limits.rs"]
+mod limits;
 #[path = "containerd_scale.rs"]
 mod scale;
 #[path = "containerd_startup.rs"]

@@ -1023,12 +1023,19 @@ impl Registry {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    pub(crate) fn stage_cpu(&mut self, name: &str, limit: serde_json::Number) {
+    pub(crate) fn stage_limits(
+        &mut self,
+        name: &str,
+        cpu: Option<serde_json::Number>,
+        memory_mib: Option<i32>,
+    ) {
         let record = self
             .functions
             .get_mut(name)
             .expect("validated managed target");
-        Arc::make_mut(record).entry.deployment_metadata.desired_cpu = Some(limit);
+        let metadata = &mut Arc::make_mut(record).entry.deployment_metadata;
+        metadata.desired_cpu = cpu;
+        metadata.desired_memory_mib = memory_mib;
     }
 
     #[cfg(any(

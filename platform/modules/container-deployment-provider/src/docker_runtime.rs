@@ -177,14 +177,35 @@ impl DockerRuntime {
         }
     }
 
-    pub async fn update_cpu(&self, id: &str, resources: &ResourceSpec) -> Result<(), RuntimeError> {
+    /// The memory limit a running container has now, in bytes.
+    pub async fn memory_limit(&self, id: &str) -> Result<i64, RuntimeError> {
+        match self {
+            Self::Engine(engine) => engine.memory_limit(id).await.map_err(RuntimeError::Engine),
+            Self::Cli(cli) => cli.memory_limit(id).await.map_err(RuntimeError::Cli),
+        }
+    }
+
+    /// The bytes a running container holds.
+    pub async fn memory_usage(&self, id: &str) -> Result<i64, RuntimeError> {
+        match self {
+            Self::Engine(engine) => engine.memory_usage(id).await.map_err(RuntimeError::Engine),
+            Self::Cli(cli) => cli.memory_usage(id).await.map_err(RuntimeError::Cli),
+        }
+    }
+
+    pub async fn update_resources(
+        &self,
+        id: &str,
+        resources: &ResourceSpec,
+        strict_memory: bool,
+    ) -> Result<(), RuntimeError> {
         match self {
             Self::Engine(engine) => engine
-                .update_cpu(id, resources)
+                .update_resources(id, resources, strict_memory)
                 .await
                 .map_err(RuntimeError::Engine),
             Self::Cli(cli) => cli
-                .update_cpu(id, resources)
+                .update_resources(id, resources, strict_memory)
                 .await
                 .map_err(RuntimeError::Cli),
         }

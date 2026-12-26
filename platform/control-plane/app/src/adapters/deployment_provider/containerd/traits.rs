@@ -10,10 +10,10 @@ use crate::containerd_lifecycle::{
     PreparedDeployment, ReadyMembership, StartupRestore,
 };
 use crate::deployment_result::{
-    CpuStatus, DispatchReplica, JournalPreparationFailure, JournaledLifecycle,
-    JournaledReplicaTarget, JournaledScale, JournaledScaleFailure, LifecycleOperationFailed,
-    PreparedJournal, RecoveredJournal, RecoveryAction, ReplicaAdmission, ReplicaAttempt,
-    ReplicaObserver, ReplicaReleaseWait, ReplicaStatus,
+    DispatchReplica, JournalPreparationFailure, JournaledLifecycle, JournaledReplicaTarget,
+    JournaledScale, JournaledScaleFailure, LifecycleOperationFailed, PreparedJournal,
+    RecoveredJournal, RecoveryAction, ReplicaAdmission, ReplicaAttempt, ReplicaObserver,
+    ReplicaReleaseWait, ReplicaStatus, ResourceStatus,
 };
 
 impl ReplicaObserver for ContainerdDriver<'_> {
@@ -110,26 +110,26 @@ impl JournaledLifecycle for ContainerdDriver<'_> {
         ContainerdDriver::complete_recovery(self, prepared, spec, objects, max_bytes).await
     }
 
-    fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
-        ContainerdDriver::validate_cpu(self, limit)
+    fn validate_limits(&self, limits: &nanofaas_protocol::ResourceQuantity) -> Result<(), String> {
+        ContainerdDriver::validate_limits(self, limits)
     }
 
-    async fn set_cpu(
+    async fn set_resources(
         &self,
         spec: &FunctionSpec,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
     ) -> Result<(), String> {
-        ContainerdDriver::set_cpu(self, spec, objects, max_bytes).await
+        ContainerdDriver::set_resources(self, spec, objects, max_bytes).await
     }
 
-    async fn cpu_status(
+    async fn resource_status(
         &self,
         spec: &FunctionSpec,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
-    ) -> Result<CpuStatus, String> {
-        ContainerdDriver::cpu_status(self, spec, objects, max_bytes).await
+    ) -> Result<ResourceStatus, String> {
+        ContainerdDriver::resource_status(self, spec, objects, max_bytes).await
     }
 
     fn confirm_replica_status(

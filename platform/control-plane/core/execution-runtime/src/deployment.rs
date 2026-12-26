@@ -25,9 +25,9 @@ pub struct ReplicaStatus {
     pub ready_replicas: i32,
 }
 
-/// Replicas of a function, and how many already run with its CPU limit.
+/// Replicas of a function, and how many already run with all its limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CpuStatus {
+pub struct ResourceStatus {
     pub replicas: i32,
     pub applied_replicas: i32,
 }

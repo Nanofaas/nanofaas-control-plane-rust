@@ -5,13 +5,40 @@ use std::{fmt, time::Duration};
 use containerd_client::{
     Client,
     services::v1::{
-        CreateTaskRequest, DeleteTaskRequest, GetRequest, KillRequest, StartRequest,
-        UpdateTaskRequest, WaitRequest,
+        CreateTaskRequest, DeleteTaskRequest, GetRequest, KillRequest, MetricsRequest,
+        StartRequest, UpdateTaskRequest, WaitRequest,
     },
     tonic::{Code, metadata::AsciiMetadataValue},
     types::{Mount, v1::Status},
 };
+use prost::Message;
 use prost_types::Any;
+
+/// The part of a containerd/cgroups v2 `Metrics` message used here: the message
+/// is not in the containerd API the client is generated from.
+#[derive(Clone, PartialEq, Message)]
+struct CgroupMetrics {
+    #[prost(message, optional, tag = "4")]
+    memory: Option<CgroupMemory>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct CgroupMemory {
+    #[prost(uint64, tag = "32")]
+    usage: u64,
+    #[prost(uint64, tag = "33")]
+    usage_limit: u64,
+}
+
+/// The memory of a running task, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUsage {
+    /// What it holds, page cache included, which is what the kernel compares
+    /// with the limit.
+    pub used: u64,
+    /// The most it may hold; `u64::MAX` without a limit.
+    pub limit: u64,
+}
 
 /// Read-only view of the container's main task. `status` is reported exactly
 /// as containerd returned it; paused states are never relabelled as running.
@@ -38,6 +65,7 @@ pub enum TaskError {
     AmbiguousPid,
     MissingProcess,
     UnknownStatus,
+    NoMemoryUsage,
     Rpc(Code),
 }
 
@@ -57,6 +85,7 @@ impl fmt::Display for TaskError {
             Self::AmbiguousPid => out.write_str("containerd task reported an ambiguous process id"),
             Self::MissingProcess => out.write_str("containerd task Get returned no process"),
             Self::UnknownStatus => out.write_str("containerd task reported an unknown status"),
+            Self::NoMemoryUsage => out.write_str("containerd reports no memory use for the task"),
             Self::Rpc(code) => write!(out, "containerd task RPC failed ({code})"),
         }
     }
@@ -218,6 +247,41 @@ impl<'a> Task<'a> {
             .map_err(|status| TaskError::Rpc(status.code()))
     }
 
+    /// The memory the task holds and its limit. A cgroup v1 host does not
+    /// report them.
+    pub async fn memory_usage(
+        &self,
+        client: &Client,
+        timeout: Duration,
+    ) -> Result<MemoryUsage, TaskError> {
+        let request = crate::request(
+            self.namespace,
+            MetricsRequest {
+                filters: vec![format!("id==\"{}\"", self.container_id)],
+            },
+            timeout,
+        )
+        .ok_or(TaskError::InvalidTimeout)?;
+        let response = crate::receive(client.tasks().metrics(request), timeout)
+            .await
+            .map_err(|status| TaskError::Rpc(status.code()))?;
+        // Containerd leaves out a task it cannot measure. The id is checked
+        // here too: a use must never belong to another container.
+        response
+            .metrics
+            .into_iter()
+            .filter(|metric| metric.id == self.container_id)
+            .filter_map(|metric| metric.data)
+            .filter(|data| data.type_url.ends_with("io.containerd.cgroups.v2.Metrics"))
+            .filter_map(|data| CgroupMetrics::decode(data.value.as_slice()).ok()?.memory)
+            .map(|memory| MemoryUsage {
+                used: memory.usage,
+                limit: memory.usage_limit,
+            })
+            .find(|memory| memory.used > 0 && memory.limit > 0)
+            .ok_or(TaskError::NoMemoryUsage)
+    }
+
     /// Stop a task whose identity the caller has verified. Containerd delivers
     /// signals to the entire task. The caller retains cleanup ownership until
     /// an exit or task absence is confirmed and handles any ambiguous error.
@@ -324,12 +388,12 @@ mod tests {
         Client,
         services::v1::{
             CreateTaskRequest, CreateTaskResponse, DeleteResponse, DeleteTaskRequest, GetRequest,
-            GetResponse, KillRequest, StartRequest, StartResponse, UpdateTaskRequest, WaitRequest,
-            WaitResponse,
+            GetResponse, KillRequest, MetricsRequest, MetricsResponse, StartRequest, StartResponse,
+            UpdateTaskRequest, WaitRequest, WaitResponse,
         },
         tonic::{Code, metadata::AsciiMetadataValue},
         types::{
-            Mount,
+            Metric, Mount,
             v1::{Process, Status},
         },
     };
@@ -337,7 +401,7 @@ mod tests {
     use prost_types::Any;
     use tokio::net::UnixListener;
 
-    use super::{Task, TaskError, TaskObservation};
+    use super::{CgroupMemory, CgroupMetrics, MemoryUsage, Task, TaskError, TaskObservation};
 
     const CREATE: &str = "/containerd.services.tasks.v1.Tasks/Create";
     const GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
@@ -804,6 +868,64 @@ mod tests {
             Err(TaskError::Rpc(Code::Internal))
         ));
         stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn memory_usage_is_read_only_from_the_cgroup_v2_metrics_of_this_container() {
+        const METRICS: &str = "/containerd.services.tasks.v1.Tasks/Metrics";
+        const V2: &str = "io.containerd.cgroups.v2.Metrics";
+        let metric = |id: &str, type_url: &str, usage: u64, usage_limit: u64| Metric {
+            id: id.into(),
+            data: Some(Any {
+                type_url: type_url.into(),
+                value: CgroupMetrics {
+                    memory: Some(CgroupMemory { usage, usage_limit }),
+                }
+                .encode_to_vec(),
+            }),
+            ..Metric::default()
+        };
+        let other = metric("replica-r10", V2, 1, 2);
+        for (metrics, expected) in [
+            (
+                vec![other.clone(), metric("replica-r1", V2, 40, u64::MAX)],
+                Some(MemoryUsage {
+                    used: 40,
+                    limit: u64::MAX,
+                }),
+            ),
+            (vec![other], None),
+            (
+                vec![metric(
+                    "replica-r1",
+                    "io.containerd.cgroups.v1.Metrics",
+                    40,
+                    64,
+                )],
+                None,
+            ),
+            (vec![metric("replica-r1", V2, 0, 64)], None),
+            (vec![], None),
+        ] {
+            let app = Router::new().route(
+                METRICS,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert_scope(&headers);
+                    let request = MetricsRequest::decode(&body[5..]).unwrap();
+                    assert_eq!(request.filters, [r#"id=="replica-r1""#]);
+                    response(Code::Ok, MetricsResponse { metrics })
+                }),
+            );
+            let (client, path, server) = serve(app, "metrics").await;
+            let namespace = "edge".parse().unwrap();
+            let task = Task::new(&namespace, "replica-r1").unwrap();
+            let usage = task.memory_usage(&client, Duration::from_secs(2)).await;
+            match expected {
+                Some(expected) => assert_eq!(usage.unwrap(), expected),
+                None => assert!(matches!(usage, Err(TaskError::NoMemoryUsage))),
+            }
+            stop(server, path).await;
+        }
     }
 
     #[tokio::test]
