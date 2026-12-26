@@ -6511,14 +6511,24 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     use tokio::time::Instant;
     use tower::ServiceExt;
 
+    let memory = |limit: i64| {
+        let stats = json!({"memory_stats": {"limit": limit << 20, "usage": 1 << 20}});
+        ResponseSpec::json(200, stats.to_string())
+    };
     let fake = FakeDocker::start(vec![
         version_response(),
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
         ResponseSpec::json(200, r#"{"NCPU":8}"#),
+        memory(8),
         ResponseSpec::json(200, "{}"),
         ResponseSpec::json(200, r#"{"NCPU":8}"#),
+        memory(8),
+        ResponseSpec::json(200, "{}"),
+        ResponseSpec::json(200, r#"{"NCPU":8}"#),
+        memory(16),
+        memory(16),
         ResponseSpec::json(200, "{}"),
     ])
     .await;
@@ -6545,12 +6555,13 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     let expected_input_hash =
         "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777";
     profile["functions"][0]["inputHash"] = expected_input_hash.into();
+    profile["functions"][0]["memoryMiB"] = 8.into();
     let image = profile["functions"][0]["imageDigest"].as_str().unwrap();
     let function: FunctionSpec = serde_json::from_value(json!({
         "name": "f", "image": format!("runner@{image}"), "executionMode": "DEPLOYMENT",
         "runtimeMode": "HTTP", "concurrency": 8, "timeoutMs": 1000,
         "env": {"NANOFAAS_MAX_CONCURRENT_HANDLERS": "1", "NANOFAAS_ONE_SHOT_PROFILE": "true"},
-        "resources": {"requests": {"cpu": 1, "memoryMiB": 1}, "limits": {"cpu": 1, "memoryMiB": 1}},
+        "resources": {"requests": {"cpu": 1, "memoryMiB": 8}, "limits": {"cpu": 1, "memoryMiB": 8}},
         "scalingConfig": {"concurrencyControl": {"mode": "STATIC_PER_POD", "targetInFlightPerPod": 1}}
     })).unwrap();
     let function =
@@ -6611,7 +6622,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         body["negotiation"]["maxRounds"] = 2.into();
         body["negotiation"]["parallelism"] = 1.into();
         body["maxOperationalFraction"] = 0.5.into();
-        body["memoryCapacityMiB"] = 8.into();
+        body["memoryCapacityMiB"] = 64.into();
         body["flowQuantum"] = 0.1.into();
         body["functions"]["f"]["generation"] = generation.into();
         body["functions"]["f"]["inputHash"] = expected_input_hash.into();
@@ -6640,13 +6651,24 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
         settings.max_operational_fraction = 0.49;
         settings
     };
-    // The profile was measured at one CPU: it holds only while the replicas
-    // run with that limit, whatever the function declares.
-    for (cpu, expected) in [
-        (2, InputError::IncompatibleFunction("f".into())),
-        (1, InputError::Settings(SettingsError::Invalid)),
+    // The profile was measured at one CPU and 8 MiB: it holds only while the
+    // replicas run with those limits, whatever the function declares.
+    for (limits, expected) in [
+        (
+            json!({"cpu": 2}),
+            InputError::IncompatibleFunction("f".into()),
+        ),
+        (
+            json!({"cpu": 1, "memoryMiB": 16}),
+            InputError::IncompatibleFunction("f".into()),
+        ),
+        (
+            json!({"memoryMiB": 8}),
+            InputError::Settings(SettingsError::Invalid),
+        ),
     ] {
-        state.set_function_cpu("f", cpu.into()).await.unwrap();
+        let limits = serde_json::from_value(limits).unwrap();
+        state.set_function_resources("f", limits).await.unwrap();
         assert_eq!(
             state.configure_one_shot_inputs(0, over_budget(), true),
             Err(expected)
@@ -7229,7 +7251,7 @@ async fn docker_one_shot_freezes_uploaded_profile_and_app_forecast() {
     assert_eq!(replay.status, report.status);
     assert_eq!(replay.ready_replicas, report.ready_replicas);
     assert!(Arc::ptr_eq(&report.plan, &replay.plan));
-    assert_eq!(fake.requests().len(), 8);
+    assert_eq!(fake.requests().len(), 14);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(select(), Ok(None));
     assert!(!fence.admit(&target, || panic!("expired route sent an invocation")));
