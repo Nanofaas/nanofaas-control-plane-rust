@@ -11,9 +11,11 @@ use containerd_client::{
     Client,
     services::v1::{
         Container, CreateContainerRequest, DeleteContainerRequest, GetContainerRequest,
+        UpdateContainerRequest,
     },
     tonic::{Code, metadata::AsciiMetadataValue},
 };
+use prost_types::{Any, FieldMask};
 
 use crate::SNAPSHOTTER;
 
@@ -139,6 +141,36 @@ impl<'a> ContainerRecord<'a> {
         }
     }
 
+    /// Replaces the stored spec, which a later task of this container starts
+    /// with. Every other field is left to whoever writes it. The caller has just
+    /// observed the owned record.
+    pub async fn update_spec(
+        &self,
+        client: &Client,
+        spec: Any,
+        timeout: Duration,
+    ) -> Result<(), MetadataError> {
+        let request = crate::request(
+            self.namespace,
+            UpdateContainerRequest {
+                container: Some(Container {
+                    id: self.id.to_owned(),
+                    spec: Some(spec),
+                    ..Container::default()
+                }),
+                update_mask: Some(FieldMask {
+                    paths: vec!["spec".to_owned()],
+                }),
+            },
+            timeout,
+        )
+        .ok_or(MetadataError::InvalidTimeout)?;
+        crate::receive(client.containers().update(request), timeout)
+            .await
+            .map(|_| ())
+            .map_err(|status| MetadataError::Rpc(status.code()))
+    }
+
     /// Reads the record only if its id, snapshot and owner label still match.
     /// A missing record is distinct from a foreign or malformed one.
     pub async fn observe_owned(
@@ -195,11 +227,13 @@ mod tests {
         Client,
         services::v1::{
             Container, CreateContainerRequest, CreateContainerResponse, DeleteContainerRequest,
-            GetContainerRequest, GetContainerResponse,
+            GetContainerRequest, GetContainerResponse, UpdateContainerRequest,
+            UpdateContainerResponse,
         },
         tonic::{Code, metadata::AsciiMetadataValue},
     };
     use prost::Message;
+    use prost_types::Any;
     use tokio::net::UnixListener;
 
     use super::{ContainerRecord, MetadataError, OWNER_LABEL};
@@ -357,6 +391,40 @@ mod tests {
         record.remove_checked(&client, timeout).await.unwrap();
         record.remove_checked(&client, timeout).await.unwrap();
         assert_eq!(deletes.load(Ordering::SeqCst), 1);
+        stop(server, path).await;
+    }
+
+    #[tokio::test]
+    async fn update_replaces_only_the_stored_spec() {
+        const UPDATE: &str = "/containerd.services.containers.v1.Containers/Update";
+        let spec = Any {
+            type_url: "spec".into(),
+            value: b"{}".to_vec(),
+        };
+        let app = Router::new().route(
+            UPDATE,
+            post({
+                let spec = spec.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    assert_scope(&headers);
+                    let request = UpdateContainerRequest::decode(&body[5..]).unwrap();
+                    assert_eq!(request.update_mask.unwrap().paths, ["spec"]);
+                    let sent = Container {
+                        id: "replica-r1".into(),
+                        spec: Some(spec),
+                        ..Container::default()
+                    };
+                    assert_eq!(request.container, Some(sent));
+                    response(Code::Ok, UpdateContainerResponse::default())
+                }
+            }),
+        );
+        let (client, path, server) = serve(app, "update").await;
+        let namespace = "edge".parse().unwrap();
+        record(&namespace, "replica-r1")
+            .update_spec(&client, spec, Duration::from_secs(2))
+            .await
+            .unwrap();
         stop(server, path).await;
     }
 
