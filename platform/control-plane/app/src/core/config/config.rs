@@ -1,3 +1,4 @@
+use crate::prometheus::Selection;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
@@ -718,6 +719,7 @@ pub struct Config {
     /// Explicit volatile test mode. It never loads or writes the catalog file
     /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
+    #[serde(serialize_with = "profile_name")]
     pub metrics_profile: MetricsProfile,
     pub metrics_export: MetricsExport,
     pub logging: LoggingConfig,
@@ -863,20 +865,14 @@ pub struct Config {
     pub containerd: Option<ContainerdDeploymentConfig>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MetricsProfile {
-    #[default]
-    Basic,
-    Advanced,
-    Soak,
-}
+/// A profile is the level of the metrics it shows.
+pub use nanofaas_core_api::metrics::Level as MetricsProfile;
 
-impl MetricsProfile {
-    /// ADVANCED and SOAK share the original non-BASIC histogram filter.
-    pub(crate) fn is_detailed(self) -> bool {
-        self != Self::Basic
-    }
+fn profile_name<S: serde::Serializer>(
+    profile: &MetricsProfile,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(profile.label())
 }
 
 /// Spring's switches for the management endpoints and for groups of meters.
@@ -1220,6 +1216,14 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Which metrics Prometheus is shown.
+    pub(crate) fn metric_selection(&self) -> Selection<'_> {
+        Selection {
+            profile: self.metrics_profile,
+            enable: &self.metrics_export.enable,
+        }
+    }
+
     /// Applies Java `ExecutionStoreProperties` normalization: a keyless
     /// synchronous retention longer than the readable-outcome ttl is reduced to
     /// that ttl, because nothing can read it for longer.

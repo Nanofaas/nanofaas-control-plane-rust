@@ -30,7 +30,7 @@ use crate::capacity::SyncQueueMetric;
 use crate::capacity::{CapacityRegistry, DispatchLease};
 #[cfg(feature = "sync-queue")]
 use crate::config::AdmissionProfile;
-use crate::config::{Config, LogLevel, LoggingConfig};
+use crate::config::{Config, LogLevel, LoggingConfig, MetricsProfile};
 use crate::execution_runtime_api::{FunctionGeneration, SchedulingTicket, TicketId};
 use crate::invocation::{
     ExecutionOwnership, InputReferenceGuard, InvocationShared, PreparedQueuedAttempt,
@@ -530,7 +530,7 @@ impl QueueRuntime {
             engine_capacity,
             dispatch,
             Arc::new(Instant::now),
-            config.metrics_profile.is_detailed(),
+            config.metrics_profile > MetricsProfile::Basic,
         ));
         let _ = control.set(engine.worker_control());
         // A capacity opening (a release or a PATCH that raises concurrency)

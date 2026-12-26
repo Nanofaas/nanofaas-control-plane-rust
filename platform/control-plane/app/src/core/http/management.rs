@@ -1,6 +1,8 @@
 use crate::config::{MetricsExport, MetricsProfile};
 use crate::core_api::WorkloadMetricsSource;
-use crate::prometheus::{emit_timer_family, labeled_header, labeled_sample, render_timer_series};
+use crate::prometheus::{
+    emit_timer_family, expose, labeled_header, labeled_sample, render_timer_series,
+};
 use crate::state::AppState;
 use crate::timer::{FunctionTimerSnapshot, TimerOutcome, TimerPath};
 use axum::extract::State;
@@ -39,7 +41,7 @@ where
             "/actuator/prometheus",
             get(move |state| {
                 let metrics = metrics();
-                async move { prometheus(state, metrics.await) }
+                async move { prometheus(state, metrics.await).await }
             }),
         );
     }
@@ -77,105 +79,13 @@ fn retain_enabled(text: String, export: &MetricsExport) -> String {
     output
 }
 
-fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoResponse {
+async fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoResponse {
     let snapshot = state.invocation_snapshot();
-    let pool = state.invocation().pool().gauge_snapshot();
-    gauge(
-        &mut output,
-        "execution_store_size",
-        "Retained terminal execution outcomes.",
-        snapshot.outcomes,
-    );
-    gauge(
-        &mut output,
-        "execution_in_flight_records",
-        "Live execution records.",
-        snapshot.live,
-    );
-    gauge(
-        &mut output,
-        "idempotency_keys_held",
-        "Idempotency-key slots currently reserved.",
-        snapshot.idempotency_keys_held,
-    );
-    counter(
-        &mut output,
-        "idempotency_key_budget_rejections_total",
-        "Keyed admissions refused because the key budget was exhausted.",
-        snapshot.idempotency_key_budget_rejections,
-    );
-    gauge(
-        &mut output,
-        "nanofaas_http_pool_destinations",
-        "Current destination-pool population in the outbound pool map.",
-        pool.destinations,
-    );
-    gauge(
-        &mut output,
-        "nanofaas_http_pool_connections",
-        "Current allocated outbound connections, including connecting, closing and scan-owned entries; not a global physical cap.",
-        pool.connections,
-    );
-    gauge(
-        &mut output,
-        "nanofaas_http_pool_active_connections",
-        "Current acquired outbound connections across destination pools.",
-        pool.active_connections,
-    );
-    gauge(
-        &mut output,
-        "nanofaas_http_pool_idle_connections",
-        "Current idle outbound connections, including the owned idle scan.",
-        pool.idle_connections,
-    );
-    gauge(
-        &mut output,
-        "nanofaas_http_pool_pending_acquisitions",
-        "Current pending outbound connection acquisitions across destination pools.",
-        pool.pending_acquisitions,
-    );
-    crate::process::render(&mut output);
-    state.http_metrics().render(&mut output);
-    #[cfg(any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider",
-        feature = "containerd-backend"
-    ))]
-    if state.has_managed_provider() {
-        state.render_replica_reads(&mut output);
-    }
     // Scalar application counters exist in every build, independent of queue
     // modules. Eager zero series are emitted only for lifecycle-owned active
     // registrations; removal hides them immediately.
     application_metrics(&state, &mut output);
     timer_metrics(&state, &mut output);
-    #[cfg(any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider"
-    ))]
-    if state.has_managed_provider() {
-        let wake_up = state.invocation().capacity().deployment_wake_up_metrics();
-        gauge(
-            &mut output,
-            "deployment_wakeups_in_flight",
-            "Managed deployment generations with a wake-up in progress.",
-            wake_up.waiting,
-        );
-        gauge(
-            &mut output,
-            "deployment_wakeup_protected_functions",
-            "Function generations a wake-up protects from scale-down.",
-            wake_up.waiting,
-        );
-        gauge(
-            &mut output,
-            "deployment_wakeup_tracked_generations",
-            "Function generations with wake-up or scale-down state in progress.",
-            wake_up.tracked,
-        );
-    }
     #[cfg(all(
         feature = "autoscaler",
         any(
@@ -186,7 +96,7 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
     ))]
     scaling_metrics(&state, &mut output);
     #[cfg(feature = "autoscaler")]
-    if state.config().metrics_profile.is_detailed() {
+    if state.config().metrics_profile > MetricsProfile::Basic {
         target_load_metrics(&state.scaling_targets(), &mut output);
     }
     #[cfg(queue_runtime)]
@@ -232,7 +142,7 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
     path_counter_metrics(&state, &mut output);
     // Java denies the runtime-config meters under basic.
     #[cfg(feature = "runtime-config")]
-    if state.config().metrics_profile.is_detailed() {
+    if state.config().metrics_profile > MetricsProfile::Basic {
         runtime_config_metrics(
             &mut output,
             state
@@ -277,12 +187,14 @@ fn prometheus(State(state): State<AppState>, mut output: String) -> impl IntoRes
             state.invocation().capacity().retired_generation_count(),
         );
     }
+    let mut text = retain_enabled(output, &state.config().metrics_export);
+    text.push_str(&expose(state.metric_sources(), state.config().metric_selection()).await);
     (
         [(
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        retain_enabled(output, &state.config().metrics_export),
+        text,
     )
 }
 
@@ -450,7 +362,7 @@ fn offload_metrics(
     }
 }
 
-/// Original timer families and the profile gauge. Function timers are emitted
+/// Original timer families. Function timers are emitted
 /// for every lifecycle-owned active registration; BASIC keeps summaries only,
 /// while ADVANCED/SOAK add the fixed histogram form and the denied-only series.
 /// Each family emits HELP/TYPE once, then one series per function/label set.
@@ -458,25 +370,7 @@ fn offload_metrics(
 /// rendered after every capacity/invocation lock is released.
 fn timer_metrics(state: &AppState, output: &mut String) {
     let profile = state.config().metrics_profile;
-    let detailed = profile.is_detailed();
-    labeled_header(
-        output,
-        "nanofaas_metrics_profile",
-        "Configured metrics profile.",
-        "gauge",
-    );
-    let profile_label = match profile {
-        MetricsProfile::Basic => "basic",
-        MetricsProfile::Advanced => "advanced",
-        MetricsProfile::Soak => "soak",
-    };
-    labeled_sample(
-        output,
-        "nanofaas_metrics_profile",
-        &[("profile", profile_label)],
-        1,
-    );
-
+    let detailed = profile > MetricsProfile::Basic;
     let names = state.invocation().capacity().timer_function_names();
     if !names.is_empty() {
         emit_timer_family(
@@ -705,7 +599,7 @@ fn workload_gauge_metrics(state: &AppState, capacity: &CapacitySnapshotMap, outp
         );
     }
 
-    if state.config().metrics_profile.is_detailed() {
+    if state.config().metrics_profile > MetricsProfile::Basic {
         labeled_header(
             output,
             "function_effective_concurrency",
@@ -836,7 +730,7 @@ fn target_load_metrics(
 /// the governor's first decision for an active function. BASIC excludes them.
 #[cfg(feature = "concurrency-control")]
 fn controller_metrics(state: &AppState, output: &mut String) {
-    if !state.config().metrics_profile.is_detailed() {
+    if state.config().metrics_profile == MetricsProfile::Basic {
         return;
     }
     let decisions = state.invocation().capacity().controller_decision_snapshot();
@@ -1064,14 +958,6 @@ fn gauge(output: &mut String, name: &str, help: &str, value: usize) {
     writeln!(
         output,
         "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
-    )
-    .expect("writing to a String cannot fail");
-}
-
-fn counter(output: &mut String, name: &str, help: &str, value: u64) {
-    writeln!(
-        output,
-        "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}"
     )
     .expect("writing to a String cannot fail");
 }

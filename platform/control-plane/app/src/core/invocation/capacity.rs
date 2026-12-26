@@ -332,7 +332,7 @@ impl CapacityState {
             sync_counters: SyncQueueCounters::default(),
             timers: Some(Arc::new(Mutex::new(FunctionTimers::new(
                 wall_clock_millis(),
-                profile.is_detailed(),
+                profile > MetricsProfile::Basic,
             )))),
             #[cfg(feature = "concurrency-control")]
             controller: None,

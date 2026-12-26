@@ -4,10 +4,12 @@
 //! provider directly, so each family describes those reads: `periodic` for the
 //! autoscaler and concurrency governor, `freshness` for an API request.
 
-use crate::prometheus::{labeled_header, labeled_sample};
+use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
+use crate::registry::Registry;
+use nanofaas_core_api::metrics::Family;
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,7 +94,7 @@ impl ReplicaReads {
     }
 
     /// Forgets functions that are gone or replaced, then reports the rest.
-    pub(crate) fn render(&self, output: &mut String, current: impl Fn(&str, u64) -> bool) {
+    fn write(&self, out: &mut Exposition, current: impl Fn(&str, u64) -> bool) {
         let (entries, age) = {
             let mut observed = self
                 .observed
@@ -105,78 +107,89 @@ impl ReplicaReads {
                 oldest.map_or(0.0, |at| at.elapsed().as_secs_f64()),
             )
         };
-        let name = "replica_snapshot_entries";
-        labeled_header(
-            output,
-            name,
-            "Functions with an observed replica status.",
-            "gauge",
-        );
-        labeled_sample(output, name, &[], entries);
-        let name = "replica_snapshot_observation_age_seconds_max";
-        labeled_header(
-            output,
-            name,
-            "Age of the oldest last replica observation.",
-            "gauge",
-        );
-        labeled_sample(output, name, &[], age);
-
-        type Pick = fn(&PathStats) -> u64;
-        let families: [(&str, &str, &str, Pick); 4] = [
-            (
-                "replica_snapshot_refresh_queue_depth",
-                "Replica reads waiting for a probe slot.",
-                "gauge",
-                |stats| stats.queued.load(Ordering::Relaxed) as u64,
-            ),
-            (
-                "replica_snapshot_refresh_active",
-                "Replica reads in progress.",
-                "gauge",
-                |stats| stats.active.load(Ordering::Relaxed) as u64,
-            ),
-            (
-                // Waiting targets are unbounded here: no read is ever refused.
-                "replica_snapshot_refresh_rejected_total",
-                "Replica reads refused by a full queue.",
-                "counter",
-                |_| 0,
-            ),
-            (
-                "replica_snapshot_refresh_failed_total",
-                "Replica reads that failed or timed out.",
-                "counter",
-                |stats| stats.failed.load(Ordering::Relaxed),
-            ),
-        ];
-        let paths = [("freshness", &self.freshness), ("periodic", &self.periodic)];
-        for (name, help, kind, pick) in families {
-            labeled_header(output, name, help, kind);
-            for (path, stats) in paths {
-                labeled_sample(output, name, &[("path", path)], pick(stats));
-            }
-        }
-        let name = "replica_snapshot_refresh_seconds";
-        labeled_header(
-            output,
-            name,
-            "Time spent reading replica status.",
-            "summary",
-        );
-        for (path, stats) in paths {
+        out.sample("replica_snapshot_entries", &[], entries);
+        out.sample("replica_snapshot_observation_age_seconds_max", &[], age);
+        for (path, stats) in [("freshness", &self.freshness), ("periodic", &self.periodic)] {
             let labels = [("path", path)];
+            let queued = stats.queued.load(Ordering::Relaxed);
+            let active = stats.active.load(Ordering::Relaxed);
+            let failed = stats.failed.load(Ordering::Relaxed);
             let completed = stats.completed.load(Ordering::Relaxed);
             let seconds = stats.nanos.load(Ordering::Relaxed) as f64 / 1e9;
-            labeled_sample(output, &format!("{name}_count"), &labels, completed);
-            labeled_sample(output, &format!("{name}_sum"), &labels, seconds);
+            out.sample("replica_snapshot_refresh_queue_depth", &labels, queued);
+            out.sample("replica_snapshot_refresh_active", &labels, active);
+            // Waiting targets are unbounded here: no read is ever refused.
+            out.sample("replica_snapshot_refresh_rejected_total", &labels, 0);
+            out.sample("replica_snapshot_refresh_failed_total", &labels, failed);
+            out.summary(
+                "replica_snapshot_refresh_seconds",
+                &labels,
+                completed,
+                seconds,
+                None,
+            );
         }
+    }
+}
+
+pub(crate) struct ReplicaMetrics {
+    pub(crate) reads: Arc<ReplicaReads>,
+    pub(crate) registry: Arc<Mutex<Registry>>,
+}
+
+const FAMILIES: &[Family] = &[
+    Family::gauge(
+        "replica_snapshot_entries",
+        "Functions with an observed replica status.",
+    ),
+    Family::gauge(
+        "replica_snapshot_observation_age_seconds_max",
+        "Age of the oldest last replica observation.",
+    ),
+    Family::gauge(
+        "replica_snapshot_refresh_queue_depth",
+        "Replica reads waiting for a probe slot.",
+    ),
+    Family::gauge(
+        "replica_snapshot_refresh_active",
+        "Replica reads in progress.",
+    ),
+    Family::counter(
+        "replica_snapshot_refresh_rejected_total",
+        "Replica reads refused by a full queue.",
+    ),
+    Family::counter(
+        "replica_snapshot_refresh_failed_total",
+        "Replica reads that failed or timed out.",
+    ),
+    Family::summary(
+        "replica_snapshot_refresh_seconds",
+        "Time spent reading replica status.",
+    ),
+];
+
+impl MetricSource for ReplicaMetrics {
+    fn families(&self) -> &'static [Family] {
+        FAMILIES
+    }
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        self.reads.write(out, |function, generation| {
+            let registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            registry.generation(function) == Some(generation)
+        });
+        collected()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prometheus::written;
+    use nanofaas_core_api::metrics::Level;
 
     #[test]
     fn reads_are_counted_by_path_and_forgotten_with_their_function() {
@@ -184,8 +197,7 @@ mod tests {
         reads.succeed(reads.begin(ReadPath::Periodic), "echo", 1);
         drop(reads.begin(ReadPath::Freshness));
         let pending = reads.begin(ReadPath::Periodic);
-        let mut text = String::new();
-        reads.render(&mut text, |_, _| true);
+        let text = written(FAMILIES, Level::Basic, |out| reads.write(out, |_, _| true));
         for line in [
             "replica_snapshot_entries 1",
             "replica_snapshot_refresh_active{path=\"periodic\"} 1",
@@ -196,8 +208,9 @@ mod tests {
             assert!(text.lines().any(|found| found == line), "{line}\n{text}");
         }
         drop(pending);
-        let mut text = String::new();
-        reads.render(&mut text, |_, generation| generation == 2);
+        let text = written(FAMILIES, Level::Basic, |out| {
+            reads.write(out, |_, generation| generation == 2);
+        });
         assert!(
             text.contains("replica_snapshot_entries 0\n"),
             "a replaced generation"

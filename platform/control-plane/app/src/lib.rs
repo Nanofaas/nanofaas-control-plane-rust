@@ -132,6 +132,8 @@ pub(crate) mod idempotency;
 pub mod invocation;
 #[path = "core/invocation/invocation_input.rs"]
 mod invocation_input;
+#[path = "core/observability/invocation_metrics.rs"]
+mod invocation_metrics;
 #[path = "shared/java_text.rs"]
 mod java_text;
 #[path = "core/observability/log_event.rs"]

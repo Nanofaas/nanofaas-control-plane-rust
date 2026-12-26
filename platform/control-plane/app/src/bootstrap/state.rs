@@ -35,9 +35,18 @@ use crate::forecasting::Forecasting;
 use crate::http_pool::MaintenancePolicy;
 use crate::http_server::HttpServerMetrics;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
+use crate::invocation_metrics::ExecutionMetrics;
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::invocation_metrics::WakeUpMetrics;
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
 use crate::persistence::ModuleRecordStore;
+use crate::process::ProcessMetrics;
+use crate::prometheus::MetricSource;
 #[cfg(queue_runtime)]
 use crate::queue::{QueueRuntime, QueueSnapshot};
 use crate::rate::RateLimiter;
@@ -50,7 +59,7 @@ use crate::registry::{
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use crate::replica_reads::{ReadPath, ReplicaReads};
+use crate::replica_reads::{ReadPath, ReplicaMetrics, ReplicaReads};
 use crate::resolve::ResolvedFunctionSpec;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
@@ -154,6 +163,27 @@ impl From<ConfigError> for AppStateError {
     }
 }
 
+/// Whether a provider managed by this process runs the functions.
+fn managed_provider(invocation: &InvocationShared) -> bool {
+    let _ = invocation;
+    #[cfg(feature = "k8s-deployment-provider")]
+    let kubernetes = invocation.managed_provider.is_some();
+    #[cfg(not(feature = "k8s-deployment-provider"))]
+    let kubernetes = false;
+
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
+    let docker = invocation.managed_container.is_some();
+    #[cfg(not(all(unix, feature = "container-deployment-provider")))]
+    let docker = false;
+
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    let containerd = invocation.containerd_admission.is_some();
+    #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+    let containerd = false;
+
+    kubernetes || docker || containerd
+}
+
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
@@ -186,13 +216,15 @@ struct AppStateInner {
     /// and never consume its quota.
     rate_limiter: RateLimiter,
     http_metrics: Arc<HttpServerMetrics>,
+    /// What the process measures. Components that start with the server add theirs there.
+    metric_sources: Vec<Arc<dyn MetricSource>>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    replica_reads: ReplicaReads,
+    replica_reads: Arc<ReplicaReads>,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(feature = "forecasting")]
@@ -501,7 +533,10 @@ impl AppState {
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
         let capacity = Arc::new(CapacityRegistry::with_profile(config.metrics_profile));
-        let http_metrics = Arc::new(HttpServerMetrics::new(&config.metrics_export));
+        let http_metrics = Arc::new(HttpServerMetrics::new(
+            config.metrics_export.exposes_prometheus(),
+            config.metric_selection(),
+        ));
         let restored_available = registry.list();
         for function in &restored_available {
             let id = registry
@@ -615,6 +650,36 @@ impl AppState {
                 forecast.clone(),
             )
         });
+        let mut metric_sources: Vec<Arc<dyn MetricSource>> = vec![
+            Arc::new(ProcessMetrics(config.metrics_profile)),
+            Arc::clone(&http_metrics) as _,
+            Arc::new(ExecutionMetrics(Arc::clone(&invocation))),
+        ];
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        ))]
+        let replica_reads = Arc::new(ReplicaReads::default());
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        ))]
+        if managed_provider(&invocation) {
+            metric_sources.push(Arc::new(ReplicaMetrics {
+                reads: Arc::clone(&replica_reads),
+                registry: Arc::clone(&registry),
+            }));
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            metric_sources.push(Arc::new(WakeUpMetrics(Arc::clone(&capacity))));
+        }
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 module_records: (!config.experimental_in_memory).then(|| {
@@ -637,13 +702,14 @@ impl AppState {
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
                 http_metrics,
+                metric_sources,
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider",
                     feature = "containerd-backend"
                 ))]
-                replica_reads: ReplicaReads::default(),
+                replica_reads,
                 #[cfg(feature = "runtime-config")]
                 runtime_config,
                 #[cfg(feature = "forecasting")]
@@ -844,22 +910,7 @@ impl AppState {
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
-        #[cfg(feature = "k8s-deployment-provider")]
-        let kubernetes = self.inner.invocation.managed_provider.is_some();
-        #[cfg(not(feature = "k8s-deployment-provider"))]
-        let kubernetes = false;
-
-        #[cfg(all(unix, feature = "container-deployment-provider"))]
-        let docker = self.inner.invocation.managed_container.is_some();
-        #[cfg(not(all(unix, feature = "container-deployment-provider")))]
-        let docker = false;
-
-        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-        let containerd = self.inner.invocation.containerd_admission.is_some();
-        #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
-        let containerd = false;
-
-        kubernetes || docker || containerd
+        managed_provider(&self.inner.invocation)
     }
 
     /// One shared blocking store per persistent control plane. Absent in memory-only mode.
@@ -1061,16 +1112,8 @@ impl AppState {
         &self.inner.http_metrics
     }
 
-    #[cfg(any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider",
-        feature = "containerd-backend"
-    ))]
-    pub(crate) fn render_replica_reads(&self, output: &mut String) {
-        self.inner.replica_reads.render(output, |name, generation| {
-            self.with_registry(|registry| registry.generation(name)) == Some(generation)
-        });
+    pub(crate) fn metric_sources(&self) -> &[Arc<dyn MetricSource>] {
+        &self.inner.metric_sources
     }
 
     /// Configured target of every scaling metric, by function.
