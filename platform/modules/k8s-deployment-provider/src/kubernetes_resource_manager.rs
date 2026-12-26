@@ -8,19 +8,21 @@
 //! observation and the all-attempts deletion path.
 
 use crate::kubernetes_resources::{
-    BuildError, FUNCTION_CONTAINER_NAME, KubernetesResourceBuilder, hpa_owns_scaling, is_headless,
-    resource_name,
+    BuildError, FUNCTION_CONTAINER_NAME, KubernetesResourceBuilder, cpu_quantity, hpa_owns_scaling,
+    is_headless, resource_name,
 };
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::core::v1::{Container, Service};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use kube::Client;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use nanofaas_core_api::java_text::java_is_blank;
+use nanofaas_execution_runtime::cpu_quantity::millicores;
 use nanofaas_execution_runtime::deployment::{
-    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
-    NodeImage, ReplicaStatus,
+    CpuStatus, ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot,
+    ImageValidationError, NodeImage, ReplicaStatus,
 };
 use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;
@@ -213,9 +215,17 @@ impl From<kube::Error> for ResourceOperationError {
     }
 }
 
+/// The CPU limit a function's pods must have.
+#[derive(Clone)]
+pub(crate) struct CpuTarget {
+    pub(crate) function: String,
+    pub(crate) millicores: i64,
+}
+
 /// Concrete client + fixed namespace. Test-only until the provider lifecycle
 /// exists; no generic provider, spawning or cancellation layer is introduced
 /// here.
+#[derive(Clone)]
 pub(crate) struct KubernetesResourceManager {
     client: Client,
     namespace: String,
@@ -645,15 +655,129 @@ impl KubernetesResourceManager {
         .map_err(|_| ResourceOperationError::InvalidResource("Deployment rollout timed out"))?
     }
 
-    pub(crate) async fn function_pods(
-        &self,
-        name: &str,
-    ) -> Result<Vec<Pod>, ResourceOperationError> {
+    pub(crate) async fn function_pods(&self, name: &str) -> Result<Vec<Pod>, kube::Error> {
         let api = Api::<Pod>::namespaced(self.client.clone(), &self.namespace);
         Ok(api
             .list(&ListParams::default().labels(&format!("function={name}")))
             .await?
             .items)
+    }
+
+    /// The pods whose CPU limit counts: not those on their way out.
+    async fn active_pods(&self, function: &str) -> Result<Vec<Pod>, String> {
+        let mut pods = self.function_pods(function).await.map_err(|error| {
+            format!(
+                "Could not list the pods of function '{function}': {}",
+                api_message(&error)
+            )
+        })?;
+        pods.retain(|pod| {
+            let phase = pod
+                .status
+                .as_ref()
+                .and_then(|status| status.phase.as_deref());
+            pod.metadata.deletion_timestamp.is_none()
+                && !matches!(phase, Some("Succeeded" | "Failed"))
+        });
+        Ok(pods)
+    }
+
+    /// Changes the CPU limit of the running pods through the pod `resize`
+    /// subresource. The Deployment is left alone: another pod template would
+    /// replace every pod. A pod that already asks for the limit is skipped,
+    /// since the kubelet itself retries a resize its node has no room for.
+    /// Every pod is tried before a failure is reported.
+    pub(crate) async fn resize_cpu(&self, target: &CpuTarget) -> Result<(), String> {
+        let CpuTarget {
+            function,
+            millicores,
+        } = target;
+        let pods = self.active_pods(function).await?;
+        let mut failures = Vec::new();
+        for pod in &pods {
+            let resources = pod
+                .spec
+                .iter()
+                .flat_map(|spec| &spec.containers)
+                .find(|container| container.name == FUNCTION_CONTAINER_NAME)
+                .and_then(|container| container.resources.as_ref());
+            let current = resources.and_then(|resources| cpu(resources.limits.as_ref()));
+            if current == Some(*millicores) {
+                continue;
+            }
+            let quantity = json!({"cpu": cpu_quantity(*millicores)});
+            let mut change = json!({"limits": quantity});
+            // Read from the pod, not the spec: Kubernetes gives a pod that
+            // declares only a limit a request equal to it, and keeping them
+            // equal is what keeps the pod's QoS class.
+            if current.is_some()
+                && current == resources.and_then(|resources| cpu(resources.requests.as_ref()))
+            {
+                change["requests"] = quantity;
+            }
+            let name = pod.metadata.name.as_deref().unwrap_or_default();
+            if let Err(reason) = self.resize_pod(name, change).await {
+                failures.push(reason);
+            }
+        }
+        match failures.first() {
+            None => Ok(()),
+            Some(first) => Err(format!(
+                "The CPU limit of {} of {} pods of function '{function}' was not changed: {first}",
+                failures.len(),
+                pods.len()
+            )),
+        }
+    }
+
+    async fn resize_pod(&self, name: &str, resources: serde_json::Value) -> Result<(), String> {
+        let api = Api::<Pod>::namespaced(self.client.clone(), &self.namespace);
+        let patch = Patch::Strategic(json!({"spec": {"containers": [
+            {"name": FUNCTION_CONTAINER_NAME, "resources": resources}
+        ]}}));
+        let Err(error) = api
+            .patch_subresource("resize", name, &PatchParams::default(), &patch)
+            .await
+        else {
+            return Ok(());
+        };
+        let message = api_message(&error);
+        match &error {
+            kube::Error::Api(status) if status.code == 404 => match api.get_opt(name).await {
+                // Scaled down meanwhile.
+                Ok(None) => Ok(()),
+                Ok(Some(_)) => Err(format!(
+                    "the cluster has no pod resize; it needs Kubernetes 1.33 or newer ({message})"
+                )),
+                Err(unknown) => Err(api_message(&unknown)),
+            },
+            // Quotas and node capacity answer 403 too; only a missing
+            // permission names the resource.
+            kube::Error::Api(status) if status.code == 403 && message.contains("pods/resize") => {
+                Err(format!(
+                    "the control plane's Role needs the patch verb on pods/resize ({message})"
+                ))
+            }
+            _ => Err(message),
+        }
+    }
+
+    /// What the pods run with: a resize a node deferred is in the pod's spec
+    /// but not in its status.
+    pub(crate) async fn cpu_status(&self, target: &CpuTarget) -> Result<CpuStatus, String> {
+        let pods = self.active_pods(&target.function).await?;
+        let applied = pods.iter().filter(|pod| {
+            pod.status
+                .iter()
+                .flat_map(|status| status.container_statuses.iter().flatten())
+                .filter(|status| status.name == FUNCTION_CONTAINER_NAME)
+                .filter_map(|status| status.resources.as_ref())
+                .any(|resources| cpu(resources.limits.as_ref()) == Some(target.millicores))
+        });
+        Ok(CpuStatus {
+            applied_replicas: applied.count() as i32,
+            replicas: pods.len() as i32,
+        })
     }
 
     /// Attempts all three owned deletes sequentially in Java's order (HPA,
@@ -881,6 +1005,24 @@ impl KubernetesResourceManager {
                 error,
             }),
         }
+    }
+}
+
+/// The API server's own words, without the status object around them.
+fn api_message(error: &kube::Error) -> String {
+    match error {
+        kube::Error::Api(status) if !status.message.is_empty() => status.message.clone(),
+        error => error.to_string(),
+    }
+}
+
+/// The CPU quantity in millicores. `None` also for the forms Kubernetes keeps
+/// for quantities nanofaas cannot declare.
+fn cpu(quantities: Option<&BTreeMap<String, Quantity>>) -> Option<i64> {
+    let text = &quantities?.get("cpu")?.0;
+    match text.strip_suffix('m') {
+        Some(milli) => milli.parse().ok(),
+        None => millicores(&text.parse().ok()?).ok(),
     }
 }
 

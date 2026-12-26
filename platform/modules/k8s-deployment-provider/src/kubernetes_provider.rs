@@ -13,15 +13,17 @@ use crate::kubernetes_client::SharedTokenClient;
 use crate::kubernetes_client::SourceFacadeError;
 use crate::kubernetes_endpoints::{EndpointSliceObserver, EndpointSliceView};
 use crate::kubernetes_resource_manager::{
-    KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
+    CpuTarget, KubernetesResourceManager, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::{KubernetesResourceBuilder, resource_name};
 use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::watcher;
 #[cfg(not(test))]
 use nanofaas_core_api::java_text::java_is_blank;
+use nanofaas_core_api::log_events::{Level, stderr};
+use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores};
 use nanofaas_execution_runtime::deployment::{
-    ImageInventoryError, ImageInventorySnapshot, ImageValidationError, ProvisionResult,
+    CpuStatus, ImageInventoryError, ImageInventorySnapshot, ImageValidationError, ProvisionResult,
     ReplicaStatus,
 };
 use nanofaas_execution_runtime::managed_replica_pool::{
@@ -31,6 +33,7 @@ use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::task::JoinSet;
 
 pub(crate) const BACKEND_ID: &str = "k8s";
 
@@ -189,6 +192,9 @@ impl From<PartialDeprovision> for ProviderError {
 
 struct PoolSettings {
     per_pod: i32,
+    /// Set once the function's CPU limit was changed: pods are born with the
+    /// template's, which is no longer the function's.
+    cpu: Option<CpuTarget>,
     replica_revision: u64,
     replica_writes: usize,
 }
@@ -200,6 +206,10 @@ struct FunctionPods {
     /// raised after installation so status never counts an unreachable pod.
     backends: AtomicUsize,
     readiness_probe: tokio::sync::Mutex<Option<ReadinessProbe>>,
+    /// Held while pods are resized, so that an older limit is never applied
+    /// after a newer one.
+    resizing: tokio::sync::Mutex<()>,
+    resize_queued: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -239,11 +249,14 @@ impl FunctionPods {
             pool: ManagedReplicaPool::new(),
             settings: Mutex::new(PoolSettings {
                 per_pod,
+                cpu: None,
                 replica_revision: 0,
                 replica_writes: 0,
             }),
             backends: AtomicUsize::new(0),
             readiness_probe: tokio::sync::Mutex::new(None),
+            resizing: tokio::sync::Mutex::new(()),
+            resize_queued: AtomicBool::new(false),
         }
     }
 
@@ -271,6 +284,8 @@ impl Drop for ReplicaWrite {
 struct ProviderState {
     functions: Mutex<HashMap<String, Arc<FunctionPods>>>,
     view: Mutex<Option<EndpointSliceView>>,
+    /// Passes over new pods; shutdown takes and ends them.
+    resizes: Mutex<JoinSet<()>>,
     closed: AtomicBool,
 }
 
@@ -289,6 +304,53 @@ impl ProviderState {
         self.functions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Resizes the pods created since the last pass, off the watch. At most one
+    /// pass runs and one waits for a function; the periodic resync retries what
+    /// failed.
+    fn resize_new_pods(self: &Arc<Self>, service: &str, resources: &KubernetesResourceManager) {
+        let Some(pods) = self.functions().get(service).cloned() else {
+            return;
+        };
+        if pods.settings().cpu.is_none() || pods.resize_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut resizes = self
+            .resizes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.is_closed() {
+            return;
+        }
+        while resizes.try_join_next().is_some() {}
+        let (state, resources, service) = (Arc::clone(self), resources.clone(), service.to_owned());
+        resizes.spawn(async move {
+            let _resizing = pods.resizing.lock().await;
+            // Before the pods are listed: a change from here on queues another pass.
+            pods.resize_queued.store(false, Ordering::Release);
+            let limit = pods.settings().cpu.clone();
+            if let Some(limit) = limit
+                && state.is_current(&service, &pods)
+                && let Err(error) = resources.resize_cpu(&limit).await
+            {
+                stderr(
+                    Level::Warn,
+                    format_args!(
+                        "New pods may still have the CPU limit of their template: {error}"
+                    ),
+                );
+            }
+        });
+    }
+
+    fn take_resizes(&self) -> JoinSet<()> {
+        std::mem::take(
+            &mut *self
+                .resizes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     fn is_current(&self, service: &str, pods: &Arc<FunctionPods>) -> bool {
@@ -420,6 +482,7 @@ impl KubernetesProvider {
             state: Arc::new(ProviderState {
                 functions: Mutex::new(HashMap::new()),
                 view: Mutex::new(None),
+                resizes: Mutex::default(),
                 closed: AtomicBool::new(false),
             }),
         }
@@ -508,7 +571,11 @@ impl KubernetesProvider {
             .await?;
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let pods = self.resource_manager.function_pods(name).await?;
+                let pods = self
+                    .resource_manager
+                    .function_pods(name)
+                    .await
+                    .map_err(ResourceOperationError::from)?;
                 if self
                     .state
                     .refresh_and_check(&service, |backends| routes_match(&pods, desired, backends))
@@ -610,6 +677,52 @@ impl KubernetesProvider {
             desired_replicas: deployment.desired_replicas,
             ready_replicas,
         })
+    }
+
+    /// Gives the running pods the CPU limit of `spec`, in place. Pods created
+    /// later are born with the template's and get it when their endpoint appears.
+    pub async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), String> {
+        let (pods, limit) = self.cpu_target(spec)?;
+        let _resizing = pods.resizing.lock().await;
+        pods.settings().cpu = Some(limit.clone());
+        self.resource_manager.resize_cpu(&limit).await
+    }
+
+    /// After a restart: the pods may still have the limit of their template, or
+    /// a previous one.
+    pub fn restore_cpu(&self, spec: &FunctionSpec) {
+        if let Ok((pods, limit)) = self.cpu_target(spec) {
+            pods.settings().cpu = Some(limit);
+            self.state
+                .resize_new_pods(&service_for_spec(spec), &self.resource_manager);
+        }
+    }
+
+    pub async fn cpu_status(&self, spec: &FunctionSpec) -> Result<CpuStatus, String> {
+        let (_, limit) = self.cpu_target(spec)?;
+        self.resource_manager.cpu_status(&limit).await
+    }
+
+    fn cpu_target(&self, spec: &FunctionSpec) -> Result<(Arc<FunctionPods>, CpuTarget), String> {
+        let function = spec.name.clone().unwrap_or_default();
+        let pods = self
+            .state
+            .functions()
+            .get(&resource_name(&function))
+            .cloned();
+        let millicores = cpu_limit(spec.resources.as_ref()).and_then(|cpu| millicores(cpu).ok());
+        match (pods, millicores) {
+            (Some(pods), Some(millicores)) => Ok((
+                pods,
+                CpuTarget {
+                    function,
+                    millicores,
+                },
+            )),
+            _ => Err(format!(
+                "Function '{function}' is not deployed on backend '{BACKEND_ID}'"
+            )),
+        }
     }
 
     fn track_replica_write(&self, service: &str) -> Option<ReplicaWrite> {
@@ -775,6 +888,7 @@ impl KubernetesProvider {
         if let Some(observer) = observer {
             observer.shutdown().await;
         }
+        self.state.take_resizes().shutdown().await;
     }
 
     async fn ensure_watching(&self) -> Result<(), ProviderError> {
@@ -799,9 +913,11 @@ impl KubernetesProvider {
         }
 
         let weak_state = Arc::downgrade(&self.state);
+        let resources = self.resource_manager.clone();
         let callback: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |service: &str| {
             if let Some(state) = weak_state.upgrade() {
                 state.refresh(service);
+                state.resize_new_pods(service, &resources);
             }
         });
         let observer =
@@ -893,6 +1009,7 @@ impl Drop for KubernetesProvider {
         {
             drop(observer);
         }
+        drop(self.state.take_resizes());
     }
 }
 

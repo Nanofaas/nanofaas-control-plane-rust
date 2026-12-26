@@ -1949,6 +1949,9 @@ async fn corrected_pool_limit_rows_match_actual_admission() {
 #[path = "managed_lifecycle.rs"]
 mod managed_lifecycle;
 
+#[path = "kubernetes_cpu.rs"]
+mod cpu;
+
 #[tokio::test]
 async fn rollout_waits_for_current_template_status_and_routes() {
     let fixture = Fixture::start().await;

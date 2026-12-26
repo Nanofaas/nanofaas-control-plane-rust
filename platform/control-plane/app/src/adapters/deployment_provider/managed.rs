@@ -238,10 +238,16 @@ impl ManagedLifecycle for ManagedBackend<'_> {
     async fn reconcile(&self, target: DeploymentTarget<'_>) -> Result<ProvisionResult, String> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(provider) => provider
-                .reconcile(&target.spec, target.desired_replicas, target.objects)
-                .await
-                .map_err(|error| error.to_string()),
+            Self::Kubernetes(provider) => {
+                let result = provider
+                    .reconcile(&target.spec, target.desired_replicas, target.objects)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if target.cpu_changed {
+                    provider.restore_cpu(&target.spec);
+                }
+                Ok(result)
+            }
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => {
                 let prefix = provider
