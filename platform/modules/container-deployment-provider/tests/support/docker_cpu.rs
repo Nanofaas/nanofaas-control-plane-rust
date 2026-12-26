@@ -177,6 +177,64 @@ async fn a_cpu_change_updates_running_replicas_and_the_ones_started_later() {
 }
 
 #[tokio::test]
+async fn a_rollout_and_a_failed_delete_keep_the_changed_cpu_limit() {
+    let prefix = container_prefix("echo", None);
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("id-1"),
+        ResponseSpec::empty(204),
+        info(8),
+        updated(),
+        // PATCH replaces the replica.
+        pull_response(),
+        ResponseSpec::empty(204),
+        create_response("id-2"),
+        ResponseSpec::empty(204),
+        // DELETE removes it, cannot save, and builds the function again.
+        running_replica("id-2", &prefix),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        pull_response(),
+        create_response("id-3"),
+        ResponseSpec::empty(204),
+        updated(),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    ready(&runtime, 3);
+    let catalog = CatalogFile(fake.socket().with_extension("json"));
+    let state = start(&fake, &runtime, &catalog).await;
+    let app = crate::api::router(state.clone());
+    register(&app, 1, resources()).await;
+    assert_eq!(call(&app, "PUT", CPU, r#"{"limit":1.5}"#).await.0, 200);
+
+    let (status, body) = call(&app, "PATCH", "/v1/functions/echo", r#"{"env":{"A":"1"}}"#).await;
+    assert_eq!(status, 200, "{body}");
+    state.arm_catalog_fault(crate::catalog::test_hooks::FaultPoint::AfterFileSync);
+    assert!(state.remove_function("echo").await.is_err());
+
+    let limits: Vec<Value> = fake
+        .requests()
+        .iter()
+        .filter(|request| request.path.contains("/containers/create"))
+        .map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            body["HostConfig"]["NanoCpus"].clone()
+        })
+        .collect();
+    assert_eq!(limits, [1_000_000_000i64, 1_500_000_000, 1_500_000_000]);
+    assert_eq!(
+        call(&app, "GET", CPU, "").await,
+        (
+            200,
+            json!({"function": "echo", "limit": 1.5, "replicas": 1, "appliedReplicas": 1})
+        )
+    );
+    stop(state, runtime).await;
+}
+
+#[tokio::test]
 async fn a_replica_that_refuses_the_cpu_change_is_reported_and_retried() {
     let fake = FakeDocker::start(vec![
         version_response(),

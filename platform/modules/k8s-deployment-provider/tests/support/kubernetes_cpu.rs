@@ -341,6 +341,20 @@ async fn a_pod_born_later_is_resized_and_a_change_meanwhile_has_the_last_word() 
 }
 
 #[tokio::test]
+async fn a_failed_pass_over_new_pods_does_not_stop_the_next_one() {
+    let fixture = Fixture::start().await;
+    let provider = provisioned(&fixture, &cpu_spec(Some("0.25"), "1")).await;
+    set_pods(&fixture, &[pod("p1", "250m", "1", Some("1"))]);
+    fixture.push("PATCH", &resize_path("p1"), refusal(500, "try later"));
+    for passes in 1..=2 {
+        provider.restore_cpu(&cpu_spec(Some("0.25"), "2"));
+        wait_until(WAIT, || resizes(&fixture).len() == passes).await;
+    }
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_function_whose_cpu_never_changed_is_left_to_its_template() {
     let fixture = Fixture::start().await;
     let (provider, gate) = with_late_endpoint(&fixture, &cpu_spec(Some("0.25"), "1")).await;

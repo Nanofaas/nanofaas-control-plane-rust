@@ -1549,8 +1549,7 @@ impl CatalogCoordinator {
         ))]
         if let Some(provider) = self.managed_backend() {
             provider.validate_cpu(limit).await.map_err(invalid_cpu)?;
-            self.save_cpu(name, limit).await?;
-            entry.deployment_metadata.desired_cpu = Some(limit.clone());
+            self.save_cpu(name, &mut entry, limit).await?;
             provider
                 .set_cpu(&entry.effective_spec())
                 .await
@@ -1560,8 +1559,7 @@ impl CatalogCoordinator {
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(provider) = self.containerd_backend(name) {
             JournaledLifecycle::validate_cpu(&provider, limit).map_err(invalid_cpu)?;
-            self.save_cpu(name, limit).await?;
-            entry.deployment_metadata.desired_cpu = Some(limit.clone());
+            self.save_cpu(name, &mut entry, limit).await?;
             let objects = &entry.deployment_metadata.deployment_objects;
             JournaledLifecycle::set_cpu(
                 &provider,
@@ -1587,19 +1585,17 @@ impl CatalogCoordinator {
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    async fn save_cpu(&self, name: &str, limit: &serde_json::Number) -> Result<(), MutationError> {
-        let mut entries = {
-            let registry = self.lock_registry();
-            let saved = &registry
-                .replica_target(name)?
-                .entry
-                .deployment_metadata
-                .desired_cpu;
-            if saved.as_ref() == Some(limit) {
-                return Ok(());
-            }
-            registry.catalog_entries()
-        };
+    async fn save_cpu(
+        &self,
+        name: &str,
+        entry: &mut CatalogEntry,
+        limit: &serde_json::Number,
+    ) -> Result<(), MutationError> {
+        let saved = entry.deployment_metadata.desired_cpu.replace(limit.clone());
+        if saved.as_ref() == Some(limit) {
+            return Ok(());
+        }
+        let mut entries = self.lock_registry().catalog_entries();
         entries
             .iter_mut()
             .find(|entry| entry.spec.name.as_deref() == Some(name))

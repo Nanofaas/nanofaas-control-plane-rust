@@ -351,7 +351,7 @@ fn kubernetes_cpu(value: &serde_json::Number) -> Result<String, BuildError> {
     Ok(cpu_quantity(millicores))
 }
 
-pub(crate) fn cpu_quantity(millicores: i64) -> String {
+pub fn cpu_quantity(millicores: i64) -> String {
     if millicores % 1000 == 0 {
         (millicores / 1000).to_string()
     } else {
