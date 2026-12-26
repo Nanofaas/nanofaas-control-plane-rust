@@ -28,9 +28,9 @@ fn base_public_operations() -> BTreeSet<String> {
         #[cfg(feature = "k8s-deployment-provider")]
         "put /v1/functions/{name}/replicas",
         #[cfg(feature = "k8s-deployment-provider")]
-        "get /v1/functions/{name}/cpu",
+        "get /v1/functions/{name}/resources",
         #[cfg(feature = "k8s-deployment-provider")]
-        "put /v1/functions/{name}/cpu",
+        "put /v1/functions/{name}/resources",
         "post /v1/functions/{name}:invoke",
         "post /v1/functions/{name}:enqueue",
         "get /v1/executions/{executionId}",
@@ -200,8 +200,8 @@ async fn served_document_lists_exactly_the_compiled_operations() {
         let mut expected = expected;
         expected.insert("get /v1/functions/{name}/replicas".to_owned());
         expected.insert("put /v1/functions/{name}/replicas".to_owned());
-        expected.insert("get /v1/functions/{name}/cpu".to_owned());
-        expected.insert("put /v1/functions/{name}/cpu".to_owned());
+        expected.insert("get /v1/functions/{name}/resources".to_owned());
+        expected.insert("put /v1/functions/{name}/resources".to_owned());
         expected
     };
     #[cfg(offload_one_shot)]
@@ -230,7 +230,7 @@ async fn served_document_lists_exactly_the_compiled_operations() {
             feature = "container-deployment-provider",
             feature = "containerd-deployment-provider"
         )))]
-        "/v1/functions/{name}/cpu",
+        "/v1/functions/{name}/resources",
         "/openapi.yaml",
         "/actuator/health",
         "/v1/internal/executions/{executionId}:complete",
@@ -395,7 +395,7 @@ async fn real_route_presence_and_absence_match_the_document() {
     .await;
     assert_eq!(patched.status, 200, "{}", patched.text());
     assert_eq!(patched.json()["concurrency"], 5);
-    for route in ["replicas", "cpu"] {
+    for route in ["replicas", "resources"] {
         let path = format!("/v1/functions/echo/{route}");
         assert_eq!(
             request(server.api_addr, "GET", &path, &[], &[])

@@ -1,8 +1,8 @@
 //! Selects the lifecycle used by the catalog for Kubernetes and Docker.
 
 use crate::deployment_result::{
-    CpuStatus, DeploymentTarget, DeploymentUpdate, LifecycleOperationFailed, ManagedLifecycle,
-    ProvisionFailure, ProvisionResult, RegistrationFailure,
+    DeploymentTarget, DeploymentUpdate, LifecycleOperationFailed, LimitsRefused, ManagedLifecycle,
+    ProvisionFailure, ProvisionResult, RegistrationFailure, ResourceStatus,
 };
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
@@ -10,7 +10,7 @@ use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
 use crate::kubernetes_provider::KubernetesProvider;
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use nanofaas_protocol::ExecutionMode;
-use nanofaas_protocol::FunctionSpec;
+use nanofaas_protocol::{FunctionSpec, ResourceQuantity};
 
 pub(crate) enum ManagedBackend<'a> {
     #[cfg(feature = "k8s-deployment-provider")]
@@ -74,36 +74,52 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         }
     }
 
-    async fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
+    async fn validate_limits(
+        &self,
+        spec: &FunctionSpec,
+        limits: &ResourceQuantity,
+    ) -> Result<(), LimitsRefused> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(_) => {
-                let _ = limit;
-                Ok(())
+            Self::Kubernetes(provider) => {
+                let _ = limits;
+                provider
+                    .check_lowered_memory(spec)
+                    .await
+                    .map_err(LimitsRefused::Unavailable)?
+                    .map_err(LimitsRefused::Invalid)
             }
             #[cfg(all(unix, feature = "container-deployment-provider"))]
-            Self::Docker(provider) => provider.validate_cpu(limit).await,
+            Self::Docker(provider) => {
+                let _ = spec;
+                provider
+                    .validate_limits(limits)
+                    .await
+                    .map_err(LimitsRefused::Invalid)
+            }
         }
     }
 
-    async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), String> {
+    async fn set_resources(&self, spec: &FunctionSpec) -> Result<(), String> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(provider) => provider.set_cpu(spec).await,
+            Self::Kubernetes(provider) => provider.set_resources(spec).await,
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Self::Docker(provider) => provider
-                .set_cpu(spec)
+                .set_resources(spec)
                 .await
                 .map_err(|error| error.to_string()),
         }
     }
 
-    async fn cpu_status(&self, spec: &FunctionSpec) -> Result<CpuStatus, String> {
+    async fn resource_status(&self, spec: &FunctionSpec) -> Result<ResourceStatus, String> {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(provider) => provider.cpu_status(spec).await,
+            Self::Kubernetes(provider) => provider.resource_status(spec).await,
             #[cfg(all(unix, feature = "container-deployment-provider"))]
-            Self::Docker(provider) => provider.cpu_status(spec).map_err(|error| error.to_string()),
+            Self::Docker(provider) => provider
+                .resource_status(spec)
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -243,8 +259,8 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                     .reconcile(&target.spec, target.desired_replicas, target.objects)
                     .await
                     .map_err(|error| error.to_string())?;
-                if target.cpu_changed {
-                    provider.restore_cpu(&target.spec);
+                if target.limits_changed {
+                    provider.restore_resources(&target.spec);
                 }
                 Ok(result)
             }
@@ -258,13 +274,13 @@ impl ManagedLifecycle for ManagedBackend<'_> {
                     .await
                     .map_err(|error| error.to_string())?;
                 // A refusal is only logged: the replicas are serving, and failing
-                // here would take the whole function down for its CPU limit.
-                if target.cpu_changed
-                    && let Err(error) = provider.set_cpu(&target.spec).await
+                // here would take the whole function down for its limits.
+                if target.limits_changed
+                    && let Err(error) = provider.set_resources(&target.spec).await
                 {
                     nanofaas_core_api::log_events::stderr(
                         nanofaas_core_api::log_events::Level::Warn,
-                        format_args!("{error}; set the limit again to retry"),
+                        format_args!("{error}; set the limits again to retry"),
                     );
                 }
                 Ok(result)

@@ -22,5 +22,7 @@ pub mod idempotency;
 #[cfg(feature = "managed-replica-pool")]
 pub mod managed_replica_pool;
 pub mod rate;
+#[cfg(feature = "deployment")]
+pub mod resource_limits;
 pub mod retry;
 pub mod timer;

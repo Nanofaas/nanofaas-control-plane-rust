@@ -227,34 +227,56 @@ the Gradle plugin binds both listeners to all interfaces when the recipe omits
 `controlPlane.args`. Restrict access to both ports. An explicit argument list
 replaces those defaults.
 
-### Change the CPU of a running function
+### Change the CPU and memory of a running function
 
-A managed function that declares `resources.limits.cpu` can get another CPU
-limit while it runs. Its replicas are neither restarted nor replaced:
+A managed function can get other CPU and memory limits while it runs, if it
+declares them in `resources.limits`. Its replicas are neither restarted nor
+replaced:
 
 ```bash
-nanofaas fn cpu set greet 1.5   # PUT /v1/functions/greet/cpu {"limit": 1.5}
-nanofaas fn cpu get greet       # {"function":"greet","limit":1.5,"replicas":3,"appliedReplicas":2}
+nanofaas fn resources set greet --cpu 1.5 --memory 512
+nanofaas fn resources get greet
+# {"function":"greet","limits":{"cpu":1.5,"memoryMiB":512},"replicas":3,"appliedReplicas":2}
 ```
 
-- `limit` is in cores, with at most three decimals. Only the limit changes. A
-  declared CPU request equal to the limit moves with it. A different one stays,
-  and the new limit must be greater.
-- The declared specification does not change. The new limit is saved beside it
-  in the catalog, survives a restart and applies to replicas created later.
-- `appliedReplicas` tells how many replicas already run with the limit.
-- An invalid limit answers 400 and changes nothing. A valid one is saved before
-  it is applied: after a 503, repeat the same request to apply it again.
+The API is `PUT` and `GET /v1/functions/greet/resources`. The body of the `PUT`
+is `{"limits":{"cpu":1.5,"memoryMiB":512}}`.
 
-| Provider | How the limit reaches the replicas |
+- Send one limit or both: the one left out stays as it is in force. `cpu` is in
+  cores, with at most three decimals. Only limits change. A declared request
+  equal to its limit moves with it. A different one stays, and the new limit
+  must be greater.
+- The declared specification does not change. The new limits are saved beside it
+  in the catalog, survive a restart and apply to replicas created later.
+- `appliedReplicas` tells how many replicas already run with all the limits.
+- An invalid limit answers 400 and changes nothing. Valid ones are saved before
+  they are applied: after a 503, repeat the same request to apply them again.
+
+**Lowering the memory.** The kernel kills a process that holds more than its new
+limit. A replica that holds as much memory as the new limit, or more, is
+therefore left as it is, CPU included, and does not count as applied. Docker,
+Podman and containerd answer 503: repeat the request later. Kubernetes answers
+200 and retries by itself. The check is not a guarantee, because the replica can
+grow right after it.
+
+The file cache counts as memory held, except with the Docker CLI. A function
+that reads many files can therefore be refused for a long time, although the
+kernel could free that memory.
+
+A runtime that sizes itself at startup, such as a JVM, does not follow the limit:
+after a raise its heap keeps the old maximum, and after a cut it can still grow
+to it and be killed. A limit too low for the function to start also keeps later
+replicas from starting.
+
+| Provider | How the limits reach the replicas |
 | --- | --- |
-| Docker, Podman | `update` on each container. At least 0.01 and, on Docker, at most the host's CPU count |
-| Kubernetes | In-place resize of each pod. Needs version 1.33 and `patch` on `pods/resize` in the control plane's Role. The Deployment keeps the declared limit, so a new pod starts with it and is resized when its endpoint appears |
-| containerd | An update of the running task, then of the container's stored spec. At least 0.01 |
+| Docker, Podman | `update` on each container. At least 0.01 CPUs and 6 MiB; on Docker, at most the host's CPU count. The swap limit moves with the memory: equal to it with strict memory, otherwise twice as much |
+| Kubernetes | In-place resize of each pod. Needs version 1.33, or 1.34 to lower the memory, and `patch` on `pods/resize` in the control plane's Role. The Deployment keeps the declared limits, so a new pod starts with them and is resized when its endpoint appears |
+| containerd | An update of the running task, then of the container's stored spec. At least 0.01 CPUs and 6 MiB |
 
-An active one-shot lease answers `409 REPLICA_CONTROL_OWNED`. On Kubernetes a CPU
-request that moves with the limit changes what an HPA on CPU measures: declare a
-lower request, or do not combine the two.
+An active one-shot lease answers `409 REPLICA_CONTROL_OWNED`. On Kubernetes a
+request that moves with its limit changes what an HPA on that resource measures:
+declare a lower request, or do not combine the two.
 
 ### Catalog and upgrades
 
@@ -269,8 +291,9 @@ names without a function hash or containerd v1 ownership records, remove
 the registrations and verify cleanup before registering them again on the
 new server. See [catalog recovery](docs/testing/catalog-progress.md).
 
-A server from before CPU changes cannot load a catalog that holds one. Before a
-downgrade, delete those functions and register them again after it.
+A server from before these changes cannot load a catalog that holds a changed
+limit. Before a downgrade, delete those functions and register them again after
+it.
 
 <a name="profilo-edge-per-payload-piccoli"></a>
 

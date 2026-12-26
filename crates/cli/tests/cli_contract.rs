@@ -49,7 +49,7 @@ paths:
   /v1/functions/{name}/replicas:
     get: {}
     put: {}
-  /v1/functions/{name}/cpu:
+  /v1/functions/{name}/resources:
     get: {}
     put: {}
 ";
@@ -556,17 +556,17 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             503,
         ),
         (
-            &["fn", "cpu", "get", "echo"],
+            &["fn", "resources", "get", "echo"],
             Some(FUNCTION_MANAGEMENT_SPEC),
             "GET",
-            "/v1/functions/echo/cpu",
+            "/v1/functions/echo/resources",
             400,
         ),
         (
-            &["fn", "cpu", "set", "echo", "2"],
+            &["fn", "resources", "set", "echo", "--cpu", "2"],
             Some(FUNCTION_MANAGEMENT_SPEC),
             "PUT",
-            "/v1/functions/echo/cpu",
+            "/v1/functions/echo/resources",
             503,
         ),
     ];
@@ -784,33 +784,61 @@ fn function_replicas_checks_both_operations_and_accepts_zero() {
 }
 
 #[test]
-fn function_cpu_prints_the_status_and_puts_the_limit_as_written() {
+fn function_resources_prints_the_status_and_puts_the_given_limits_as_written() {
     let temp = TempDir::new();
     let contract = || FakeResponse::body(200, FUNCTION_MANAGEMENT_SPEC.as_bytes().to_vec());
-    let status = json!({"function":"echo","limit":1.5,"replicas":3,"appliedReplicas":2});
-    let server = FakeServer::start(vec![
+    let status = json!({
+        "function":"echo","limits":{"cpu":1.5,"memoryMiB":512},"replicas":3,"appliedReplicas":2
+    });
+    let answer = r#"{"function":"echo","limits":{"cpu":1.50,"memoryMiB":512}}"#;
+    let mut responses = vec![
         FakeResponse::body(
             200,
-            b"paths:\n  /v1/functions/{name}/cpu:\n    get: {}\n".to_vec(),
+            b"paths:\n  /v1/functions/{name}/resources:\n    get: {}\n".to_vec(),
         ),
         contract(),
         FakeResponse::json(200, status.clone()),
-        contract(),
-        FakeResponse::body(200, br#"{"function":"echo","limit":1.50}"#.to_vec()),
-    ]);
+    ];
+    let changes: [(&[&str], &str); 3] = [
+        (
+            &["--cpu", "1.50", "--memory", "512"],
+            r#"{"limits":{"cpu":1.50,"memoryMiB":512}}"#,
+        ),
+        (&["--cpu=1.50"], r#"{"limits":{"cpu":1.50}}"#),
+        (&["--memory=512"], r#"{"limits":{"memoryMiB":512}}"#),
+    ];
+    for _ in changes {
+        responses.push(contract());
+        responses.push(FakeResponse::body(200, answer.as_bytes().to_vec()));
+    }
+    let server = FakeServer::start(responses);
     let run = |arguments: &[&str]| {
         let endpoint = server.url();
-        let mut args = vec!["fn", "cpu"];
+        let mut args = vec!["fn", "resources"];
         args.extend(arguments);
         args.extend(["--endpoint", &endpoint]);
         run_cli(&args, &[], None, temp.path())
     };
     for (arguments, message) in [
-        (&["set", "echo", "much"][..], "Invalid CPU limit: 'much'"),
-        (&["set", "echo"], "Missing required parameter: '<cores>'"),
-        (&["set"], "Missing required parameter: '<name>'"),
+        (
+            &["set", "echo", "--cpu", "much"][..],
+            "Invalid CPU limit: 'much'",
+        ),
+        (
+            &["set", "echo", "--memory", "1.5"],
+            "Invalid memory limit: '1.5'",
+        ),
+        (
+            &["set", "echo"],
+            "Missing required option: '--cpu' or '--memory'",
+        ),
+        (
+            &["set", "--cpu", "1"],
+            "Missing required parameter: '<name>'",
+        ),
+        (&["set", "echo", "1"], "Unmatched argument: '1'"),
         (&["get", "echo", "1"], "Unmatched argument: '1'"),
-        (&["set", "echo", "1", "2"], "Unmatched argument: '2'"),
+        (&["get", "echo", "--cpu", "1"], "Unknown option: '--cpu'"),
         (&["scale"], "Unknown subcommand: 'scale'"),
         (&[], "Missing required subcommand"),
     ] {
@@ -818,36 +846,32 @@ fn function_cpu_prints_the_status_and_puts_the_limit_as_written() {
         assert_exit(&refused, 2);
         assert!(refused.stderr.contains(message), "{}", refused.stderr);
     }
-    let unsupported = run(&["set", "echo", "1.5"]);
+    let unsupported = run(&["set", "echo", "--cpu", "1.5"]);
     assert_exit(&unsupported, RUNTIME_EXIT);
     assert!(
         unsupported
             .stderr
-            .contains("CPU control is not supported by this control-plane build")
+            .contains("resource control is not supported by this control-plane build")
     );
     let current = run(&["get", "echo"]);
     assert_exit(&current, 0);
     assert_stdout_json(&current, &status);
-    let changed = run(&["set", "echo", "1.50"]);
-    assert_exit(&changed, 0);
-    assert_eq!(changed.stdout.trim(), r#"{"function":"echo","limit":1.50}"#);
+    for (options, _) in changes {
+        let changed = run(&[&["set", "echo"], options].concat());
+        assert_exit(&changed, 0);
+        assert_eq!(changed.stdout.trim(), answer);
+    }
 
     let requests = server.requests();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|r| (r.method.as_str(), r.target.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("GET", "/openapi.yaml"),
-            ("GET", "/openapi.yaml"),
-            ("GET", "/v1/functions/echo/cpu"),
-            ("GET", "/openapi.yaml"),
-            ("PUT", "/v1/functions/echo/cpu"),
-        ]
-    );
-    assert_eq!(requests[4].body, br#"{"limit":1.50}"#);
-    assert_eq!(requests[4].header("content-type"), Some("application/json"));
+    assert_eq!(requests.len(), 9);
+    assert_eq!(requests[2].method, "GET");
+    assert_eq!(requests[2].target, "/v1/functions/echo/resources");
+    for (request, (_, body)) in requests[4..].iter().step_by(2).zip(changes) {
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.target, "/v1/functions/echo/resources");
+        assert_eq!(request.body, body.as_bytes());
+        assert_eq!(request.header("content-type"), Some("application/json"));
+    }
 }
 
 #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
@@ -1400,9 +1424,9 @@ fn help_is_available_at_every_level() {
         &["fn", "get", "--help"],
         &["fn", "delete", "--help"],
         &["fn", "replicas", "--help"],
-        &["fn", "cpu", "--help"],
-        &["fn", "cpu", "get", "--help"],
-        &["fn", "cpu", "set", "--help"],
+        &["fn", "resources", "--help"],
+        &["fn", "resources", "get", "--help"],
+        &["fn", "resources", "set", "--help"],
         &["fn", "update", "--help"],
         &["control-plane", "info", "--help"],
         #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]

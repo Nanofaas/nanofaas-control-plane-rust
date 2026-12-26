@@ -723,13 +723,13 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
 }
 
 /// The kernel's own values, for replicas that never restart.
-pub(crate) async fn verify_cpu(fixture: &Path, config: Arc<ContainerdConfig>, image: &str) {
+pub(crate) async fn verify_limits(fixture: &Path, config: Arc<ContainerdConfig>, image: &str) {
     let namespace = &config.location.namespace;
     let socket = Path::new(&config.location.socket_path);
     let (client, _) = connect_version(socket, &namespace.parse().unwrap(), config.timeout)
         .await
         .unwrap();
-    let path = fixture.join("containerd-cpu.json");
+    let path = fixture.join("containerd-limits.json");
     let catalog = Catalog::new(path.clone());
     let start = async || {
         let settings = Config {
@@ -741,7 +741,7 @@ pub(crate) async fn verify_cpu(fixture: &Path, config: Arc<ContainerdConfig>, im
             .await
             .unwrap()
     };
-    // PID, CPU quota and CPU weight of each published replica.
+    // PID, limits and CPU weight of each published replica.
     let replicas = async || {
         let entries = catalog.load(LIMITS).unwrap();
         let objects = &entries[0].deployment_metadata.deployment_objects;
@@ -754,19 +754,19 @@ pub(crate) async fn verify_cpu(fixture: &Path, config: Arc<ContainerdConfig>, im
                 .join(parent.trim_matches('/'))
                 .join(&attempt.identity.container_id);
             let value = |file| std::fs::read_to_string(cgroup.join(file)).unwrap();
-            let max = value("cpu.max").trim().to_owned();
-            replicas.push((pid, max, value("cpu.weight")));
+            let limits = ["cpu.max", "memory.max"].map(|file| value(file).trim().to_owned());
+            replicas.push((pid, limits, value("cpu.weight")));
         }
         replicas
     };
-    let request = async |router: &axum::Router, limit: Option<f64>| {
-        let builder = Request::builder().uri("/v1/functions/containerd-cpu/cpu");
-        let request = match limit {
+    let request = async |router: &axum::Router, limits: Option<Value>| {
+        let builder = Request::builder().uri("/v1/functions/containerd-limits/resources");
+        let request = match limits {
             None => builder.body(Body::empty()),
-            Some(limit) => builder
+            Some(limits) => builder
                 .method("PUT")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"limit": limit}).to_string())),
+                .body(Body::from(json!({"limits": limits}).to_string())),
         };
         let response = router.clone().oneshot(request.unwrap()).await.unwrap();
         let status = response.status().as_u16();
@@ -776,48 +776,89 @@ pub(crate) async fn verify_cpu(fixture: &Path, config: Arc<ContainerdConfig>, im
         (status, serde_json::from_slice::<Value>(&body).unwrap())
     };
 
-    let name = "containerd-cpu";
+    let name = "containerd-limits";
     let state = start().await;
     let router = crate::api::router(state.clone());
     let function = json!({
         "name": name, "image": image, "executionMode": "DEPLOYMENT", "concurrency": 1,
-        "resources": {"requests": {"cpu": 0.25}, "limits": {"cpu": 0.5}},
+        "resources": {"requests": {"cpu": 0.25}, "limits": {"cpu": 0.5, "memoryMiB": 128}},
         "scalingConfig": {"minReplicas": 2, "maxReplicas": 3}
     });
     let (status, registered) = register(&router, function).await;
     assert_eq!(status, 201, "{registered}");
     let born = replicas().await;
     assert_eq!(born.len(), 2);
-    assert!(born.iter().all(|(_, max, _)| max == "50000 100000"));
-    let with_max = |max: &str| -> Vec<_> {
+    let max = |cpu: u32, memory: u32| [format!("{cpu} 100000"), (memory << 20).to_string()];
+    assert!(
+        born.iter()
+            .all(|(_, limits, _)| *limits == max(50_000, 128))
+    );
+    let with_max = |cpu, memory| -> Vec<_> {
         let kept = born.iter().cloned();
-        kept.map(|(pid, _, weight)| (pid, max.to_owned(), weight))
+        kept.map(|(pid, _, weight)| (pid, max(cpu, memory), weight))
             .collect()
     };
 
-    let changed = request(&router, Some(1.5)).await;
-    assert_eq!(changed, (200, json!({"function": name, "limit": 1.5})));
-    assert_eq!(replicas().await, with_max("150000 100000"));
-    let status = |limit, replicas, applied| json!({"function": name, "limit": limit, "replicas": replicas, "appliedReplicas": applied});
-    assert_eq!(request(&router, None).await, (200, status(1.5, 2, 2)));
-    assert_eq!(invoke(&router, name, 7).await.0, 200);
+    let raised = json!({"cpu": 1.5, "memoryMiB": 256});
+    assert_eq!(
+        request(&router, Some(raised.clone())).await,
+        (200, json!({"function": name, "limits": raised}))
+    );
+    assert_eq!(replicas().await, with_max(150_000, 256));
+    let status = |limits: &Value, replicas, applied| json!({"function": name, "limits": limits, "replicas": replicas, "appliedReplicas": applied});
+    assert_eq!(request(&router, None).await, (200, status(&raised, 2, 2)));
 
-    // A replica started later is born with the changed limit.
+    // One task holds 16 MiB of page cache: it keeps all it has, the other one
+    // gets the new limits.
+    let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", born[0].0)).unwrap();
+    let cgroup = cgroup.trim().trim_start_matches("0::");
+    let held = fixture.join("held");
+    let script =
+        r#"echo $$ > "/sys/fs/cgroup$0/cgroup.procs" && head -c 16777216 /dev/zero > "$1""#;
+    let filled = std::process::Command::new("sh")
+        .args(["-c", script, cgroup])
+        .arg(&held)
+        .status()
+        .unwrap();
+    assert!(filled.success());
+    let lower = json!({"cpu": 1, "memoryMiB": 16});
+    let (code, refused) = request(&router, Some(lower.clone())).await;
+    assert_eq!(code, 503);
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("The limits of 1 of 2 replicas")
+            && message.contains("too much for a limit of 16 MiB"),
+        "{message}"
+    );
+    let mixed = [
+        with_max(150_000, 256).swap_remove(0),
+        with_max(100_000, 16).swap_remove(1),
+    ];
+    assert_eq!(replicas().await, mixed);
+    assert_eq!(request(&router, None).await, (200, status(&lower, 2, 1)));
+    std::fs::remove_file(&held).unwrap();
+    assert_eq!(request(&router, Some(lower)).await.0, 200);
+    assert_eq!(replicas().await, with_max(100_000, 16));
+    assert_eq!(request(&router, Some(raised.clone())).await.0, 200);
+
+    // A replica started later is born with the changed limits.
     assert_eq!(put_replicas(&router, name, 3).await.0, 200);
     let grown = replicas().await;
-    assert_eq!(grown[..2], with_max("150000 100000"));
-    assert_eq!(grown[2].1, "150000 100000");
+    assert_eq!(grown[..2], with_max(150_000, 256));
+    assert_eq!(grown[2].1, max(150_000, 256));
     assert_eq!(put_replicas(&router, name, 2).await.0, 200);
     shutdown(state).await;
 
-    // The server stopped after saving another limit and before applying it.
+    // The server stopped after saving other limits and before applying them.
     let mut entries = catalog.load(LIMITS).unwrap();
     entries[0].deployment_metadata.desired_cpu = Some("0.75".parse().unwrap());
+    entries[0].deployment_metadata.desired_memory_mib = Some(192);
     catalog.save(&entries, LIMITS).unwrap();
     let state = start().await;
     let router = crate::api::router(state.clone());
-    assert_eq!(replicas().await, with_max("75000 100000"));
-    assert_eq!(request(&router, None).await, (200, status(0.75, 2, 2)));
+    assert_eq!(replicas().await, with_max(75_000, 192));
+    let saved = json!({"cpu": 0.75, "memoryMiB": 192});
+    assert_eq!(request(&router, None).await, (200, status(&saved, 2, 2)));
     assert_eq!(invoke(&router, name, 8).await.0, 200);
 
     assert_eq!(put_replicas(&router, name, 0).await.0, 200);

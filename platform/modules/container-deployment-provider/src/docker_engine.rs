@@ -607,18 +607,80 @@ impl DockerEngineClient {
         Ok(config.config)
     }
 
-    /// Moves a running container to the CPU of `resources` without restarting it.
-    pub async fn update_cpu(
+    /// The memory limit of a running container, in bytes. Not from inspect:
+    /// Podman answers this API too, there with the limit the container was
+    /// created with.
+    pub async fn memory_limit(&self, engine_id: &str) -> Result<i64, DockerEngineError> {
+        self.memory_statistic(engine_id, "limit").await
+    }
+
+    /// The bytes a running container holds, page cache included.
+    pub async fn memory_usage(&self, engine_id: &str) -> Result<i64, DockerEngineError> {
+        self.memory_statistic(engine_id, "usage").await
+    }
+
+    /// `one-shot` spares the second the daemon spends comparing two samples of
+    /// the CPU.
+    async fn memory_statistic(
+        &self,
+        engine_id: &str,
+        name: &str,
+    ) -> Result<i64, DockerEngineError> {
+        let path = self.operation_path(&format!(
+            "/containers/{}/stats?stream=false&one-shot=true",
+            utf8_percent_encode(engine_id, PATH_SEGMENT)
+        ));
+        let (status, body) = self
+            .send(reqwest::Method::GET, &path, None, MAX_RESPONSE_BYTES)
+            .await?;
+        if status != 200 {
+            return Err(status_error(status, body));
+        }
+        let stats: serde_json::Value =
+            serde_json::from_slice(&body).map_err(DockerEngineError::Json)?;
+        stats["memory_stats"][name].as_i64().ok_or_else(|| {
+            DockerEngineError::InvalidSpec(
+                "Docker does not report the memory of the container: it is not running".to_owned(),
+            )
+        })
+    }
+
+    /// Moves a running container to the limits of `resources` without restarting it.
+    pub async fn update_resources(
         &self,
         engine_id: &str,
         resources: &ResourceSpec,
+        strict_memory: bool,
     ) -> Result<(), DockerEngineError> {
+        #[derive(Serialize)]
+        struct UpdateBody {
+            #[serde(flatten)]
+            cpu: CpuSettings,
+            #[serde(rename = "Memory", skip_serializing_if = "Option::is_none")]
+            memory: Option<i64>,
+            #[serde(rename = "MemorySwap", skip_serializing_if = "Option::is_none")]
+            memory_swap: Option<i64>,
+        }
+        let limits = resources.limits.as_ref();
+        // The reservation never changes: a request that is not the limit stays
+        // as declared.
+        let memory = limits
+            .and_then(|limits| limits.memory_mib)
+            .map(memory_bytes)
+            .transpose()?;
+        let body = UpdateBody {
+            cpu: cpu_settings(Some(resources))?,
+            memory,
+            // Docker refuses a memory limit above the swap limit, so both
+            // move. Twice the memory is what it gives a container created
+            // without one.
+            memory_swap: memory.map(|memory| if strict_memory { memory } else { 2 * memory }),
+        };
         let path = self.operation_path(&format!(
             "/containers/{}/update",
             utf8_percent_encode(engine_id, PATH_SEGMENT)
         ));
-        let body =
-            serde_json::to_vec(&cpu_settings(Some(resources))?).map_err(DockerEngineError::Json)?;
+        let body = serde_json::to_vec(&body).map_err(DockerEngineError::Json)?;
         let (status, response) = self
             .send(reqwest::Method::POST, &path, Some(body), MAX_RESPONSE_BYTES)
             .await?;

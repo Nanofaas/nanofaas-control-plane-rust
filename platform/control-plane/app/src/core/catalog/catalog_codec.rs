@@ -256,6 +256,8 @@ struct RawDeploymentMetadata {
     deployment_objects: Option<BTreeMap<String, String>>,
     desired_replicas: Option<i32>,
     desired_cpu: Option<serde_json::Number>,
+    #[serde(rename = "desiredMemoryMiB")]
+    desired_memory_mib: Option<i32>,
 }
 
 impl RawEntry {
@@ -268,6 +270,7 @@ impl RawEntry {
             None => None,
             Some(raw) => Some(DeploymentMetadata {
                 desired_cpu: raw.desired_cpu,
+                desired_memory_mib: raw.desired_memory_mib,
                 ..DeploymentMetadata::new(
                     raw.requested_execution_mode,
                     raw.effective_execution_mode,
@@ -343,28 +346,31 @@ fn validate_entry(entry: &CatalogEntry) -> Result<(), ValidationFailure> {
         });
     }
     validate_metadata(name, &entry.deployment_metadata)?;
-    validate_desired_cpu(entry).map_err(|reason| ValidationFailure::InvalidMetadata {
+    validate_desired_limits(entry).map_err(|reason| ValidationFailure::InvalidMetadata {
         name: name.to_string(),
         reason,
     })
 }
 
-fn validate_desired_cpu(entry: &CatalogEntry) -> Result<(), &'static str> {
-    let Some(_limit) = &entry.deployment_metadata.desired_cpu else {
+fn validate_desired_limits(entry: &CatalogEntry) -> Result<(), &'static str> {
+    let Some(_limits) = entry.deployment_metadata.desired_limits() else {
         return Ok(());
     };
     if entry.deployment_metadata.effective_execution_mode != Some(ExecutionMode::Deployment) {
-        return Err("desiredCpu is only valid for DEPLOYMENT mode");
+        return Err("desired limits are only valid for DEPLOYMENT mode");
     }
-    // A build without managed providers keeps the value and never applies it.
+    // A build without managed providers keeps the values and never applies them.
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    nanofaas_execution_runtime::cpu_quantity::with_cpu_limit(entry.spec.resources.as_ref(), _limit)
-        .map_err(|_| "desiredCpu does not fit the declared resources")?;
+    nanofaas_execution_runtime::resource_limits::with_limits(
+        entry.spec.resources.as_ref(),
+        &_limits,
+    )
+    .map_err(|_| "the desired limits do not fit the declared resources")?;
     Ok(())
 }
 

@@ -1538,38 +1538,87 @@ async fn non_ip_bind_hosts_are_rejected_before_spawn() {
 }
 
 #[tokio::test]
-async fn a_cpu_change_updates_the_container_in_place() {
-    let quantity = |cpu: &str| {
-        Some(nanofaas_protocol::ResourceQuantity {
-            cpu: Some(cpu.parse().unwrap()),
-            memory_mib: Some(256),
-        })
-    };
-    let resources = |requests| nanofaas_protocol::ResourceSpec {
-        requests,
-        limits: quantity("1.5"),
-    };
+async fn a_change_of_the_limits_updates_the_container_in_place() {
+    let resources = |text: &str| serde_json::from_str(text).unwrap();
+    let both = resources(
+        r#"{"requests":{"cpu":0.25,"memoryMiB":128},"limits":{"cpu":1.5,"memoryMiB":256}}"#,
+    );
+    let cpu = resources(r#"{"requests":null,"limits":{"cpu":2,"memoryMiB":null}}"#);
     let fake = FakeCli::new(vec![
+        FakeResponse::ok("id\n"),
         FakeResponse::ok("id\n"),
         FakeResponse::ok("id\n"),
         FakeResponse::status(1, "", "no such container"),
     ]);
     let runtime = fake.runtime();
-    runtime
-        .update_cpu("abc", &resources(quantity("0.25")))
-        .await
-        .unwrap();
-    runtime.update_cpu("abc", &resources(None)).await.unwrap();
-    assert!(runtime.update_cpu("abc", &resources(None)).await.is_err());
-    assert!(runtime.update_cpu("-x", &resources(None)).await.is_err());
+    runtime.update_resources("abc", &both, false).await.unwrap();
+    runtime.update_resources("abc", &both, true).await.unwrap();
+    runtime.update_resources("abc", &cpu, false).await.unwrap();
+    assert!(runtime.update_resources("abc", &cpu, false).await.is_err());
+    assert!(runtime.update_resources("-x", &cpu, false).await.is_err());
+    let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(
         fake.argv(),
         [
-            vec!["update", "--cpu-shares", "256", "--cpus", "1.5", "abc"],
-            vec!["update", "--cpus", "1.5", "abc"],
-            vec!["update", "--cpus", "1.5", "abc"],
+            // Docker refuses a memory limit above the swap limit.
+            "update --cpu-shares 256 --cpus 1.5 --memory-reservation 128m --memory 256m --memory-swap 512m abc",
+            "update --cpu-shares 256 --cpus 1.5 --memory-reservation 128m --memory 256m --memory-swap 256m abc",
+            "update --cpus 2 abc",
+            "update --cpus 2 abc",
         ]
+        .map(words)
     );
+}
+
+/// Podman 4 keeps showing in `inspect` the limit the container was created with.
+#[tokio::test]
+async fn the_memory_limit_is_read_where_the_runtime_tells_the_one_in_force() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok("536870912 runc\n"),
+        FakeResponse::ok("268435456 oci\n"),
+        FakeResponse::ok("536870912\n"),
+        // None of these may pass for a limit.
+        FakeResponse::ok("0 runc\n"),
+        FakeResponse::ok("\n"),
+        FakeResponse::status(1, "536870912 runc\n", "no such container"),
+    ]);
+    let runtime = fake.runtime();
+    for _ in 0..2 {
+        assert_eq!(runtime.memory_limit("abc").await.unwrap(), 512 << 20);
+    }
+    for _ in 0..3 {
+        assert!(runtime.memory_limit("abc").await.is_err());
+    }
+    let format = "{{.HostConfig.Memory}} {{.HostConfig.Runtime}}";
+    let inspect = vec!["container", "inspect", "--format", format, "abc"];
+    let stats = vec!["stats", "--no-stream", "--format", "{{.MemLimit}}", "abc"];
+    assert_eq!(fake.argv()[..3], [inspect.clone(), inspect, stats]);
+}
+
+/// Docker prints binary units, Podman decimal ones.
+#[tokio::test]
+async fn the_memory_held_is_read_in_the_units_of_both_runtimes() {
+    let printed = [
+        ("5.309MiB / 64MiB", Some(5_566_890)),
+        ("1.5GiB / 7.65GiB", Some(1_610_612_736)),
+        ("880KiB / 64MiB", Some(901_120)),
+        ("512B / 64MiB", Some(512)),
+        ("52.43MB / 268.4MB", Some(52_430_000)),
+        ("1.2GB / 8GB", Some(1_200_000_000)),
+        ("905.2kB / 67.11MB", Some(905_200)),
+        // A stopped container: taken for a reading, any limit would look safe.
+        ("0B / 0B", None),
+        ("-- / --", None),
+        ("", None),
+    ];
+    let replies = printed.map(|(text, _)| FakeResponse::ok(text));
+    let fake = FakeCli::new(replies.into());
+    let runtime = fake.runtime();
+    for (text, bytes) in printed {
+        assert_eq!(runtime.memory_usage("abc").await.ok(), bytes, "{text}");
+    }
+    let stats = ["stats", "--no-stream", "--format", "{{.MemUsage}}", "abc"];
+    assert_eq!(fake.argv()[0], stats);
 }
 
 #[tokio::test]

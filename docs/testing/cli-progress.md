@@ -67,9 +67,10 @@ exercise a long interval and a stalled HTTP response separately.
   counts. `nanofaas fn replicas set <name> <count>` sends the new count
   and prints the server response. Zero is valid. Negative counts are
   rejected before contacting the server.
-- `nanofaas fn cpu get <name>` prints the CPU limit and how many replicas run
-  with it. `nanofaas fn cpu set <name> <cores>` sends the new limit as written.
-  The server decides whether it is valid.
+- `nanofaas fn resources get <name>` prints the CPU and memory limits and how
+  many replicas run with them. `nanofaas fn resources set <name> [--cpu <cores>]
+  [--memory <MiB>]` sends only the limits given, the CPU as written. The server
+  decides whether they are valid.
 
 These commands check the appropriate OpenAPI operations before calling
 the API. The process test runs the real CLI and a Kubernetes-enabled Rust

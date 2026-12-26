@@ -14,16 +14,17 @@ use crate::kubernetes_resources::{
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::core::v1::{Container, Service};
+use k8s_openapi::api::core::v1::{Container, PodSpec, ResourceRequirements, Service};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use kube::Client;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use nanofaas_core_api::java_text::java_is_blank;
 use nanofaas_execution_runtime::cpu_quantity::millicores;
 use nanofaas_execution_runtime::deployment::{
-    CpuStatus, ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot,
-    ImageValidationError, NodeImage, ReplicaStatus,
+    ImageInventoryError, ImageInventoryKind, ImageInventorySnapshot, ImageValidationError,
+    NodeImage, ReplicaStatus, ResourceStatus,
 };
+use nanofaas_execution_runtime::resource_limits::{ContainerLimits, mebibytes};
 use nanofaas_protocol::FunctionSpec;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -215,11 +216,11 @@ impl From<kube::Error> for ResourceOperationError {
     }
 }
 
-/// The CPU limit a function's pods must have.
+/// The limits a function's pods must have.
 #[derive(Clone)]
-pub(crate) struct CpuTarget {
+pub(crate) struct LimitsTarget {
     pub(crate) function: String,
-    pub(crate) millicores: i64,
+    pub(crate) limits: ContainerLimits,
 }
 
 /// Concrete client + fixed namespace. Test-only until the provider lifecycle
@@ -663,7 +664,7 @@ impl KubernetesResourceManager {
             .items)
     }
 
-    /// The pods whose CPU limit counts: not those on their way out.
+    /// The pods whose limits count: not those on their way out.
     async fn active_pods(&self, function: &str) -> Result<Vec<Pod>, String> {
         let mut pods = self.function_pods(function).await.map_err(|error| {
             format!(
@@ -682,39 +683,66 @@ impl KubernetesResourceManager {
         Ok(pods)
     }
 
-    /// Changes the CPU limit of the running pods through the pod `resize`
+    /// Refuses a memory limit below the one some pod has, or the template gives
+    /// the next one, on a cluster whose API server would: before 1.34 the
+    /// memory of a running pod can only grow.
+    pub(crate) async fn check_lowered_memory(
+        &self,
+        target: &LimitsTarget,
+    ) -> Result<Result<(), String>, String> {
+        let Some(wanted) = target.limits.memory_mib.map(mebibytes) else {
+            return Ok(Ok(()));
+        };
+        let unreachable = |error: kube::Error| {
+            format!(
+                "Could not read the memory limits of function '{}': {}",
+                target.function,
+                api_message(&error)
+            )
+        };
+        let template = Api::<Deployment>::namespaced(self.client.clone(), &self.namespace)
+            .get_opt(&resource_name(&target.function))
+            .await
+            .map_err(unreachable)?
+            .and_then(|deployment| deployment.spec?.template.spec);
+        let pods = self.active_pods(&target.function).await?;
+        let lowered = template
+            .iter()
+            .chain(pods.iter().filter_map(|pod| pod.spec.as_ref()))
+            .filter_map(|spec| memory(function_resources(spec)?.limits.as_ref()))
+            .any(|current| wanted < current);
+        if !lowered {
+            return Ok(Ok(()));
+        }
+        let version = self.client.apiserver_version().await.map_err(unreachable)?;
+        let (major, minor) = (
+            leading_number(&version.major),
+            leading_number(&version.minor),
+        );
+        if (major, minor) >= (1, 34) {
+            return Ok(Ok(()));
+        }
+        Ok(Err(format!(
+            "Kubernetes 1.34 or newer is needed to lower the memory of a running pod; \
+             this cluster is {major}.{minor}"
+        )))
+    }
+
+    /// Changes the limits of the running pods through the pod `resize`
     /// subresource. The Deployment is left alone: another pod template would
-    /// replace every pod. A pod that already asks for the limit is skipped,
-    /// since the kubelet itself retries a resize its node has no room for.
-    /// Every pod is tried before a failure is reported.
-    pub(crate) async fn resize_cpu(&self, target: &CpuTarget) -> Result<(), String> {
-        let CpuTarget {
-            function,
-            millicores,
-        } = target;
+    /// replace every pod. A pod that already asks for them is skipped, since the
+    /// kubelet itself retries a resize its node has no room for, or that would
+    /// take memory the pod holds. Every pod is tried before a failure is
+    /// reported.
+    pub(crate) async fn resize_pods(&self, target: &LimitsTarget) -> Result<(), String> {
+        let LimitsTarget { function, limits } = target;
         let pods = self.active_pods(function).await?;
         let mut failures = Vec::new();
         for pod in &pods {
-            let resources = pod
-                .spec
-                .iter()
-                .flat_map(|spec| &spec.containers)
-                .find(|container| container.name == FUNCTION_CONTAINER_NAME)
-                .and_then(|container| container.resources.as_ref());
-            let current = resources.and_then(|resources| cpu(resources.limits.as_ref()));
-            if current == Some(*millicores) {
+            let Some(change) = difference(*limits, pod.spec.as_ref().and_then(function_resources))
+            else {
                 continue;
-            }
-            let quantity = json!({"cpu": cpu_quantity(*millicores)});
-            let mut change = json!({"limits": quantity});
-            // Read from the pod, not the spec: Kubernetes gives a pod that
-            // declares only a limit a request equal to it, and keeping them
-            // equal is what keeps the pod's QoS class.
-            if current.is_some()
-                && current == resources.and_then(|resources| cpu(resources.requests.as_ref()))
-            {
-                change["requests"] = quantity;
-            }
+            };
             let name = pod.metadata.name.as_deref().unwrap_or_default();
             if let Err(reason) = self.resize_pod(name, change).await {
                 failures.push(reason);
@@ -723,7 +751,7 @@ impl KubernetesResourceManager {
         match failures.first() {
             None => Ok(()),
             Some(first) => Err(format!(
-                "The CPU limit of {} of {} pods of function '{function}' was not changed: {first}",
+                "The limits of {} of {} pods of function '{function}' were not changed: {first}",
                 failures.len(),
                 pods.len()
             )),
@@ -764,17 +792,19 @@ impl KubernetesResourceManager {
 
     /// What the pods run with: a resize a node deferred is in the pod's spec
     /// but not in its status.
-    pub(crate) async fn cpu_status(&self, target: &CpuTarget) -> Result<CpuStatus, String> {
+    pub(crate) async fn resource_status(
+        &self,
+        target: &LimitsTarget,
+    ) -> Result<ResourceStatus, String> {
         let pods = self.active_pods(&target.function).await?;
         let applied = pods.iter().filter(|pod| {
             pod.status
                 .iter()
                 .flat_map(|status| status.container_statuses.iter().flatten())
                 .filter(|status| status.name == FUNCTION_CONTAINER_NAME)
-                .filter_map(|status| status.resources.as_ref())
-                .any(|resources| cpu(resources.limits.as_ref()) == Some(target.millicores))
+                .any(|status| difference(target.limits, status.resources.as_ref()).is_none())
         });
-        Ok(CpuStatus {
+        Ok(ResourceStatus {
             applied_replicas: applied.count() as i32,
             replicas: pods.len() as i32,
         })
@@ -1024,6 +1054,84 @@ fn cpu(quantities: Option<&BTreeMap<String, Quantity>>) -> Option<i64> {
         Some(milli) => milli.parse().ok(),
         None => millicores(&text.parse().ok()?).ok(),
     }
+}
+
+/// The memory quantity in bytes, or `None` like `cpu`. The API server rewrites
+/// it in its shortest form: 1024Mi comes back as 1Gi.
+fn memory(quantities: Option<&BTreeMap<String, Quantity>>) -> Option<i64> {
+    let text = &quantities?.get("memory")?.0;
+    let digits = text.find(|c: char| !c.is_ascii_digit());
+    let (number, suffix) = text.split_at(digits.unwrap_or(text.len()));
+    let (suffix, base) = match suffix.strip_suffix('i') {
+        Some(suffix) => (suffix, 1024_i64),
+        None => (suffix, 1000_i64),
+    };
+    let power = match suffix {
+        "" => 0,
+        "K" | "k" => 1,
+        "M" => 2,
+        "G" => 3,
+        "T" => 4,
+        _ => return None,
+    };
+    number.parse::<i64>().ok()?.checked_mul(base.pow(power))
+}
+
+/// Some providers answer "34+".
+fn leading_number(version: &str) -> u32 {
+    let end = version
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(version.len());
+    version[..end].parse().unwrap_or(0)
+}
+
+fn function_resources(pod: &PodSpec) -> Option<&ResourceRequirements> {
+    pod.containers
+        .iter()
+        .find(|container| container.name == FUNCTION_CONTAINER_NAME)?
+        .resources
+        .as_ref()
+}
+
+/// What must change in `current` for it to have all the `wanted` limits, or
+/// `None` when it has them.
+fn difference(
+    wanted: ContainerLimits,
+    current: Option<&ResourceRequirements>,
+) -> Option<serde_json::Value> {
+    let limits = current.and_then(|current| current.limits.as_ref());
+    let requests = current.and_then(|current| current.requests.as_ref());
+    let mut change = json!({});
+    let mut compare = |resource: &str,
+                       wanted: i64,
+                       limit: Option<i64>,
+                       request: Option<i64>,
+                       quantity: String| {
+        if limit == Some(wanted) {
+            return;
+        }
+        // Read from the pod, not the spec: Kubernetes gives a pod that declares
+        // only a limit a request equal to it, and keeping them equal is what
+        // keeps the pod's QoS class.
+        if limit.is_some() && limit == request {
+            change["requests"][resource] = quantity.clone().into();
+        }
+        change["limits"][resource] = quantity.into();
+    };
+    if let Some(milli) = wanted.cpu {
+        compare(
+            "cpu",
+            milli,
+            cpu(limits),
+            cpu(requests),
+            cpu_quantity(milli),
+        );
+    }
+    if let Some(mib) = wanted.memory_mib {
+        let (limit, request) = (memory(limits), memory(requests));
+        compare("memory", mebibytes(mib), limit, request, format!("{mib}Mi"));
+    }
+    (change != json!({})).then_some(change)
 }
 
 fn completed_replicas(deployment: &Deployment) -> Option<i32> {

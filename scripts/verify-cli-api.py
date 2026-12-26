@@ -14,7 +14,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-JAVA_COMMIT = "019b3bc6de72fb4f30fd0e242802c871f5c87804"
+JAVA_COMMIT = "bf859ec6ae54e922bc1bd53c56e60bc72dbeb528"
 
 
 def verify_reference(actual: str, expected: str) -> None:

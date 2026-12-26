@@ -30,14 +30,14 @@ pub(crate) use nanofaas_execution_runtime::deployment::ProvisionResult;
 ))]
 pub(crate) use nanofaas_execution_runtime::deployment::ReplicaStatus;
 
-/// Replicas of a function, and how many already run with its CPU limit.
+/// Replicas of a function, and how many already run with all its limits.
 #[cfg(any(
     test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-pub(crate) use nanofaas_execution_runtime::deployment::CpuStatus;
+pub(crate) use nanofaas_execution_runtime::deployment::ResourceStatus;
 
 /// A live observation. The caller still validates catalog generation and
 /// commit state after the provider read.
@@ -160,9 +160,9 @@ pub(crate) enum ProvisionFailure {
 pub(crate) struct DeploymentTarget<'a> {
     /// The effective spec: what the backend must enforce.
     pub(crate) spec: std::borrow::Cow<'a, nanofaas_protocol::FunctionSpec>,
-    /// The CPU limit was changed after the registration, so a running replica
-    /// may still have another one.
-    pub(crate) cpu_changed: bool,
+    /// The limits were changed after the registration, so a running replica
+    /// may still have others.
+    pub(crate) limits_changed: bool,
     pub(crate) desired_replicas: i32,
     pub(crate) objects: &'a BTreeMap<String, String>,
 }
@@ -199,6 +199,19 @@ pub(crate) enum DeploymentUpdate {
     ConfirmRollout,
 }
 
+/// Why limits were refused before they were saved.
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+#[cfg_attr(not(feature = "k8s-deployment-provider"), allow(dead_code))]
+pub(crate) enum LimitsRefused {
+    Invalid(String),
+    /// The backend could not tell.
+    Unavailable(String),
+}
+
 /// Lifecycle with compensating cleanup. The caller still owns serialization,
 /// durable catalog writes, and publication of the active generation.
 #[cfg(any(
@@ -220,22 +233,24 @@ pub(crate) trait ManagedLifecycle {
         replicas: i32,
     ) -> impl std::future::Future<Output = Result<(), LifecycleOperationFailed>> + Send;
 
-    /// Refuse a CPU limit the backend can never apply, before it is saved.
-    fn validate_cpu(
+    /// Refuse limits the backend can never apply, before they are saved.
+    /// `spec` already has them.
+    fn validate_limits(
         &self,
-        limit: &serde_json::Number,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+        spec: &nanofaas_protocol::FunctionSpec,
+        limits: &nanofaas_protocol::ResourceQuantity,
+    ) -> impl std::future::Future<Output = Result<(), LimitsRefused>> + Send;
 
-    /// Move the running replicas to the CPU of `spec` without restarting them.
-    fn set_cpu(
+    /// Move the running replicas to the limits of `spec` without restarting them.
+    fn set_resources(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 
-    fn cpu_status(
+    fn resource_status(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
-    ) -> impl std::future::Future<Output = Result<CpuStatus, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<ResourceStatus, String>> + Send;
 
     fn update_spec(
         &self,
@@ -378,24 +393,24 @@ pub(crate) trait JournaledLifecycle: ReplicaObserver {
         max_bytes: usize,
     ) -> impl std::future::Future<Output = Result<RecoveredJournal<Self::Ready>, String>> + Send;
 
-    /// Refuse a CPU limit the backend can never apply, before it is saved.
-    fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String>;
+    /// Refuse limits the backend can never apply, before they are saved.
+    fn validate_limits(&self, limits: &nanofaas_protocol::ResourceQuantity) -> Result<(), String>;
 
-    /// Move the replicas in `objects` to the CPU of `spec` without restarting
-    /// them.
-    fn set_cpu(
+    /// Move the replicas in `objects` to the limits of `spec` without
+    /// restarting them.
+    fn set_resources(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 
-    fn cpu_status(
+    fn resource_status(
         &self,
         spec: &nanofaas_protocol::FunctionSpec,
         objects: &BTreeMap<String, String>,
         max_bytes: usize,
-    ) -> impl std::future::Future<Output = Result<CpuStatus, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<ResourceStatus, String>> + Send;
 
     /// Recheck live membership only after the caller validates the same
     /// catalog snapshot. The returned status can then be exposed publicly.

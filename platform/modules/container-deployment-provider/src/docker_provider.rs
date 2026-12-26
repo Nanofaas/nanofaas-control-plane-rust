@@ -45,11 +45,11 @@ use nanofaas_execution_runtime::container_env::runtime_environment;
 use nanofaas_execution_runtime::container_one_shot::{OneShotLease, OneShotReplica};
 use nanofaas_execution_runtime::container_ports::HostPortAllocator;
 use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
-use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores};
-use nanofaas_execution_runtime::deployment::{CpuStatus, ProvisionResult, ReplicaStatus};
+use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus, ResourceStatus};
 use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
+use nanofaas_execution_runtime::resource_limits::{ContainerLimits, check_held_memory, mebibytes};
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
 pub const BACKEND_ID: &str = "container-local";
@@ -75,7 +75,7 @@ pub enum DockerProviderError {
     },
     Cleanup(Vec<CleanupFailure>),
     NotDeployed(String),
-    CpuUnchanged(String),
+    LimitsUnchanged(String),
 }
 
 impl fmt::Display for DockerProviderError {
@@ -99,7 +99,7 @@ impl fmt::Display for DockerProviderError {
                 formatter,
                 "Function '{function}' is not deployed on backend '{BACKEND_ID}'"
             ),
-            Self::CpuUnchanged(reason) => formatter.write_str(reason),
+            Self::LimitsUnchanged(reason) => formatter.write_str(reason),
             Self::DrainPending(name) => {
                 write!(
                     formatter,
@@ -206,10 +206,10 @@ struct ObservedReplica {
     base_url: String,
     ready: bool,
     template: String,
-    /// The CPU limit this process last gave the container, in millicores.
-    /// `None` when there is none or the last change was not confirmed.
+    /// The limits this process last gave the container. `None` when nobody
+    /// knows: the last change was not confirmed.
     // ponytail: a limit changed behind its back is not seen. Inspect the containers if that matters.
-    cpu: Option<i64>,
+    limits: Option<ContainerLimits>,
     /// The physical occupancy owner for a one-shot replica. Occupancy is never
     /// mirrored outside this slot.
     slot: Option<Arc<OneShotReplica>>,
@@ -907,7 +907,7 @@ impl DockerProvider {
                     base_url,
                     ready: true,
                     template: desired_template.clone(),
-                    cpu: cpu_limit_millis(spec),
+                    limits: Some(limits_of(spec)),
                     slot,
                 },
             );
@@ -1195,39 +1195,27 @@ impl DockerProvider {
         Ok(())
     }
 
-    /// Move every running replica to the CPU of `spec` without restarting it.
-    /// Each one is attempted: one that is gone must not keep the others on the
-    /// old limit.
-    pub async fn set_cpu(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
-        let containers: Vec<(i32, String)> = {
-            let mut state = self.state();
+    /// Move every running replica to the limits of `spec` without restarting
+    /// it. Each one is attempted: one that is gone must not keep the others on
+    /// the old limits.
+    pub async fn set_resources(&self, spec: &FunctionSpec) -> Result<(), DockerProviderError> {
+        let containers: Vec<i32> = {
+            let state = self.state();
             if !matches!(state.phase, ObservedPhase::Ready { .. }) {
                 return Err(DockerProviderError::NotDeployed(self.function.clone()));
             }
-            state
-                .replicas
-                .iter_mut()
-                .map(|(&index, replica)| {
-                    replica.cpu = None;
-                    (index, replica.id.clone())
-                })
-                .collect()
+            state.replicas.keys().copied().collect()
         };
         let mut failures = Vec::new();
-        for (index, id) in &containers {
-            match self.update_cpu(spec, id).await {
-                Ok(cpu) => {
-                    if let Some(replica) = self.state().replicas.get_mut(index) {
-                        replica.cpu = cpu;
-                    }
-                }
-                Err(error) => failures.push(error),
+        for index in &containers {
+            if let Err(reason) = self.update_resources(spec, *index).await {
+                failures.push(reason);
             }
         }
         match failures.first() {
             None => Ok(()),
-            Some(first) => Err(DockerProviderError::CpuUnchanged(format!(
-                "The CPU limit of {} of {} replicas of function '{}' was not changed: {first}",
+            Some(first) => Err(DockerProviderError::LimitsUnchanged(format!(
+                "The limits of {} of {} replicas of function '{}' were not changed: {first}",
                 failures.len(),
                 containers.len(),
                 self.function
@@ -1235,22 +1223,48 @@ impl DockerProvider {
         }
     }
 
-    async fn update_cpu(&self, spec: &FunctionSpec, id: &str) -> Result<Option<i64>, RuntimeError> {
-        if let Some(resources) = &spec.resources {
-            self.runtime.update_cpu(id, resources).await?;
+    /// Gives one replica all the limits, or none: memory below what it holds
+    /// would make the kernel kill it.
+    async fn update_resources(&self, spec: &FunctionSpec, index: i32) -> Result<(), String> {
+        let limits = limits_of(spec);
+        // Until the runtime confirms, nobody knows what the container has.
+        let Some((id, name)) = self.state().replicas.get_mut(&index).map(|replica| {
+            replica.limits = None;
+            (replica.id.clone(), replica.name.clone())
+        }) else {
+            return Ok(());
+        };
+        if let Some(memory) = limits.memory_mib {
+            let failed = |error: RuntimeError| error.to_string();
+            // Asked each time: an adopted container, or one whose last update
+            // failed, may have any limit.
+            let current = self.runtime.memory_limit(&id).await.map_err(failed)?;
+            if mebibytes(memory) < current {
+                let held = self.runtime.memory_usage(&id).await.map_err(failed)?;
+                check_held_memory(&name, held, memory)?;
+            }
         }
-        Ok(cpu_limit_millis(spec))
+        if let Some(resources) = &spec.resources {
+            self.runtime
+                .update_resources(&id, resources, self.strict_memory)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(replica) = self.state().replicas.get_mut(&index) {
+            replica.limits = Some(limits);
+        }
+        Ok(())
     }
 
-    /// Replicas, and how many run with the CPU limit of `spec`.
-    pub fn cpu_status(&self, spec: &FunctionSpec) -> CpuStatus {
-        let limit = cpu_limit_millis(spec);
+    /// Replicas, and how many run with the limits of `spec`.
+    pub fn resource_status(&self, spec: &FunctionSpec) -> ResourceStatus {
+        let limits = Some(limits_of(spec));
         let state = self.state();
         let applied = state
             .replicas
             .values()
-            .filter(|replica| replica.cpu == limit);
-        CpuStatus {
+            .filter(|replica| replica.limits == limits);
+        ResourceStatus {
             replicas: i32::try_from(state.replicas.len()).unwrap_or(i32::MAX),
             applied_replicas: i32::try_from(applied.count()).unwrap_or(i32::MAX),
         }
@@ -1318,7 +1332,7 @@ impl DockerProvider {
                 base_url: handle.base_url,
                 ready: true,
                 template: template_fingerprint(spec),
-                cpu: cpu_limit_millis(spec),
+                limits: Some(limits_of(spec)),
                 slot,
             },
         );
@@ -1404,7 +1418,7 @@ impl DockerProvider {
                         base_url,
                         ready: true,
                         template: template_fingerprint(spec),
-                        cpu: cpu_limit_millis(spec),
+                        limits: Some(limits_of(spec)),
                         slot: None,
                     },
                 )
@@ -1737,7 +1751,7 @@ impl DockerProvider {
                     base_url: handle.base_url.clone(),
                     ready: true,
                     template: template_fingerprint(spec),
-                    cpu: cpu_limit_millis(spec),
+                    limits: Some(limits_of(spec)),
                     slot,
                 },
             ));
@@ -1854,8 +1868,8 @@ fn ordinary_backends(replicas: &BTreeMap<i32, ObservedReplica>) -> Vec<String> {
         .collect()
 }
 
-fn cpu_limit_millis(spec: &FunctionSpec) -> Option<i64> {
-    cpu_limit(spec.resources.as_ref()).and_then(|limit| millicores(limit).ok())
+fn limits_of(spec: &FunctionSpec) -> ContainerLimits {
+    ContainerLimits::of(spec.resources.as_ref())
 }
 
 fn function_timeout(spec: &FunctionSpec) -> Duration {

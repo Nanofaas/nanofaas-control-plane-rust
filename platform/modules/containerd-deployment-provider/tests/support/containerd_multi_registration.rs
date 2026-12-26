@@ -25,8 +25,8 @@ const LIMITS: CatalogLimits = CatalogLimits {
     max_bytes: 64 * 1024,
 };
 
-#[path = "containerd_cpu.rs"]
-mod cpu;
+#[path = "containerd_limits.rs"]
+mod limits;
 
 async fn register(router: &axum::Router, body: Value) -> (u16, Value) {
     let response = router

@@ -403,11 +403,69 @@ impl CliContainerRuntime {
         Ok(None)
     }
 
-    /// Moves a running container to the CPU of `resources` without restarting it.
-    pub async fn update_cpu(&self, id: &str, resources: &ResourceSpec) -> Result<(), CliError> {
+    /// The memory limit a running container has now, in bytes.
+    pub async fn memory_limit(&self, id: &str) -> Result<i64, CliError> {
+        validate_container_id(id)?;
+        let format = "{{.HostConfig.Memory}} {{.HostConfig.Runtime}}";
+        let args = ["container", "inspect", "--format", format, id].map(OsString::from);
+        let mut output = self.run_success("inspect", args.into()).await?;
+        // "oci" is Podman: up to version 4 it goes on showing the limit the
+        // container was created with. Docker has no such field in its
+        // statistics, which take it a second.
+        if output.stdout.trim_ascii_end().ends_with(b" oci") {
+            let args =
+                ["stats", "--no-stream", "--format", "{{.MemLimit}}", id].map(OsString::from);
+            output = self.run_success("stats", args.into()).await?;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.split_whitespace()
+            .next()
+            .and_then(|limit| limit.parse().ok())
+            .filter(|limit| *limit > 0)
+            .ok_or_else(|| {
+                CliError::InvalidSpec(format!(
+                    "cannot read the memory limit of the container: {}",
+                    text.trim()
+                ))
+            })
+    }
+
+    /// The bytes a running container holds, as `stats` prints them.
+    pub async fn memory_usage(&self, id: &str) -> Result<i64, CliError> {
+        validate_container_id(id)?;
+        let args = ["stats", "--no-stream", "--format", "{{.MemUsage}}", id].map(OsString::from);
+        let output = self.run_success("stats", args.into()).await?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        // A container that runs holds some memory: zero is what a stopped one prints.
+        printed_bytes(&text)
+            .filter(|bytes| *bytes > 0)
+            .ok_or_else(|| {
+                CliError::InvalidSpec(format!(
+                    "cannot read the memory of the container: {}",
+                    text.trim()
+                ))
+            })
+    }
+
+    /// Moves a running container to the limits of `resources` without restarting it.
+    pub async fn update_resources(
+        &self,
+        id: &str,
+        resources: &ResourceSpec,
+        strict_memory: bool,
+    ) -> Result<(), CliError> {
         validate_container_id(id)?;
         let mut args = vec![OsString::from("update")];
         args.extend(cpu_args(Some(resources))?);
+        args.extend(memory_args(Some(resources)));
+        if let Some(memory) = memory_limit(Some(resources)) {
+            // Docker refuses a memory limit above the swap limit, so both move.
+            // Twice the memory is what the runtime gives a container created
+            // without one.
+            let swap = i64::from(memory) * if strict_memory { 1 } else { 2 };
+            args.push(OsString::from("--memory-swap"));
+            args.push(OsString::from(format!("{swap}m")));
+        }
         args.push(OsString::from(id));
         self.run_success("update", args).await?;
         Ok(())
@@ -646,38 +704,16 @@ fn create_argv(spec: &CliRunSpec, binding: SocketAddr) -> Result<Vec<OsString>, 
     args.push(OsString::from("-p"));
     args.push(OsString::from(format!("{binding}:{FUNCTION_PORT}")));
 
-    let requests = spec
-        .resources
-        .as_ref()
-        .and_then(|spec| spec.requests.as_ref());
-    let limits = spec
-        .resources
-        .as_ref()
-        .and_then(|spec| spec.limits.as_ref());
-    args.extend(cpu_args(spec.resources.as_ref())?);
-    let memory_limit = limits.and_then(|quantity| quantity.memory_mib);
-    let memory_reservation = match (
-        requests.and_then(|quantity| quantity.memory_mib),
-        memory_limit,
-    ) {
-        (Some(request), Some(limit)) if request == limit => None,
-        (Some(request), _) => Some(request),
-        (None, _) => None,
-    };
-    if let Some(memory) = memory_reservation {
-        args.push(OsString::from("--memory-reservation"));
-        args.push(OsString::from(format!("{memory}m")));
-    }
+    let resources = spec.resources.as_ref();
+    args.extend(cpu_args(resources)?);
+    args.extend(memory_args(resources));
     if spec.strict_memory {
-        let memory = memory_limit.filter(|memory| *memory > 0).ok_or_else(|| {
-            CliError::InvalidSpec("strict memory requires a positive memory limit".into())
-        })?;
-        args.push(OsString::from("--memory"));
-        args.push(OsString::from(format!("{memory}m")));
+        let memory = memory_limit(resources)
+            .filter(|memory| *memory > 0)
+            .ok_or_else(|| {
+                CliError::InvalidSpec("strict memory requires a positive memory limit".into())
+            })?;
         args.push(OsString::from("--memory-swap"));
-        args.push(OsString::from(format!("{memory}m")));
-    } else if let Some(memory) = memory_limit {
-        args.push(OsString::from("--memory"));
         args.push(OsString::from(format!("{memory}m")));
     }
     if let Some(cpuset) = spec.cpuset.as_deref().filter(|cpuset| !cpuset.is_empty()) {
@@ -713,6 +749,46 @@ fn cpu_args(resources: Option<&ResourceSpec>) -> Result<Vec<OsString>, CliError>
         args.push(OsString::from(format_cpus(cpu_millicores(cpu)?)?));
     }
     Ok(args)
+}
+
+fn memory_limit(resources: Option<&ResourceSpec>) -> Option<i32> {
+    resources?.limits.as_ref()?.memory_mib
+}
+
+/// The memory flags `create` and `update` share. A request equal to the limit
+/// needs no reservation.
+fn memory_args(resources: Option<&ResourceSpec>) -> Vec<OsString> {
+    let limit = memory_limit(resources);
+    let request = resources
+        .and_then(|resources| resources.requests.as_ref())
+        .and_then(|quantity| quantity.memory_mib)
+        .filter(|request| Some(*request) != limit);
+    [("--memory-reservation", request), ("--memory", limit)]
+        .into_iter()
+        .filter_map(|(flag, memory)| Some([flag.into(), format!("{}m", memory?).into()]))
+        .flatten()
+        .collect()
+}
+
+/// The leading quantity of a line such as `1.5MiB / 64MiB`, rounded up: Docker
+/// prints binary units, Podman decimal ones.
+fn printed_bytes(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let number = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (value, unit) = text.split_at(number);
+    let unit = unit
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()?;
+    let power = "BKMGT".find(unit.chars().next()?.to_ascii_uppercase())?;
+    let base = if unit.contains('i') {
+        1024_f64
+    } else {
+        1000_f64
+    };
+    let bytes = value.parse::<f64>().ok()? * base.powi(i32::try_from(power).ok()?);
+    // Exact far beyond the memory of a container.
+    Some(bytes.ceil() as i64)
 }
 
 fn cpu_millicores(cpu: &serde_json::Number) -> Result<i64, CliError> {

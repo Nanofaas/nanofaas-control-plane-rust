@@ -34,7 +34,7 @@ use crate::deployment_result::ImageValidationError;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use crate::deployment_result::{CpuStatus, ProvisionResult};
+use crate::deployment_result::{ProvisionResult, ResourceStatus};
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::invocation::InvocationShared;
 #[cfg(any(
@@ -60,14 +60,14 @@ use crate::resolve::ResolvedFunctionSpec;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, with_cpu_limit};
+use nanofaas_execution_runtime::resource_limits::with_limits;
+use nanofaas_protocol::FunctionResponse;
 #[cfg(any(
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use nanofaas_protocol::ExecutionMode;
-use nanofaas_protocol::FunctionResponse;
+use nanofaas_protocol::{ExecutionMode, ResourceQuantity};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -218,9 +218,9 @@ enum Mutation {
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    SetCpu {
+    SetResources {
         name: String,
-        limit: serde_json::Number,
+        limits: ResourceQuantity,
     },
     #[cfg(all(
         feature = "autoscaler",
@@ -270,6 +270,13 @@ enum Planned {
 #[derive(Debug)]
 pub(crate) enum MutationOutcome {
     Function(FunctionResponse),
+    /// The limits in force after a change.
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        feature = "containerd-backend",
+    ))]
+    Limits(ResourceQuantity),
     Updated(UpdateResult),
     Removed(FunctionResponse),
     NotFound,
@@ -443,17 +450,7 @@ impl CatalogCoordinator {
     ) -> Result<FunctionResponse, MutationError> {
         match self.submit(Mutation::Register(Box::new(spec))).await? {
             MutationOutcome::Function(response) => Ok(response),
-            MutationOutcome::Updated(_)
-            | MutationOutcome::Removed(_)
-            | MutationOutcome::NotFound => {
-                unreachable!("a register mutation must return a function")
-            }
-            #[cfg(offload_one_shot)]
-            MutationOutcome::PreparedOneShot(_)
-            | MutationOutcome::PublishedOneShot
-            | MutationOutcome::ReleasedOneShot => {
-                unreachable!("one-shot result in registration")
-            }
+            _ => unreachable!("a register mutation must return a function"),
         }
     }
 
@@ -471,15 +468,7 @@ impl CatalogCoordinator {
         {
             MutationOutcome::Updated(result) => Ok(result),
             MutationOutcome::NotFound => Err(MutationError::NotFound),
-            MutationOutcome::Function(_) | MutationOutcome::Removed(_) => {
-                unreachable!("an update mutation must return a PATCH result")
-            }
-            #[cfg(offload_one_shot)]
-            MutationOutcome::PreparedOneShot(_)
-            | MutationOutcome::PublishedOneShot
-            | MutationOutcome::ReleasedOneShot => {
-                unreachable!("one-shot result in update")
-            }
+            _ => unreachable!("an update mutation must return a PATCH result"),
         }
     }
 
@@ -515,57 +504,70 @@ impl CatalogCoordinator {
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    pub(crate) async fn set_cpu(
+    pub(crate) async fn set_resources(
         self: &Arc<Self>,
         name: &str,
-        limit: serde_json::Number,
-    ) -> Result<(), MutationError> {
-        self.submit(Mutation::SetCpu {
-            name: name.into(),
-            limit,
-        })
-        .await?;
-        Ok(())
+        limits: ResourceQuantity,
+    ) -> Result<ResourceQuantity, MutationError> {
+        let outcome = self
+            .submit(Mutation::SetResources {
+                name: name.into(),
+                limits,
+            })
+            .await?;
+        match outcome {
+            MutationOutcome::Limits(limits) => Ok(limits),
+            _ => Err(MutationError::Provider),
+        }
     }
 
-    /// The CPU limit of a function and how many of its replicas run with it.
+    /// The limits of a function and how many of its replicas run with them.
     #[cfg(any(
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    pub(crate) async fn cpu_status(
+    pub(crate) async fn resource_status(
         &self,
         name: &str,
-    ) -> Result<(serde_json::Number, CpuStatus), MutationError> {
+    ) -> Result<(ResourceQuantity, ResourceStatus), MutationError> {
         let entry = self.lock_registry().replica_target(name)?.entry.clone();
         let spec = entry.effective_spec();
-        let limit = cpu_limit(spec.resources.as_ref()).ok_or_else(|| {
-            invalid_cpu(format!(
-                "Function '{name}' does not declare resources.limits.cpu"
-            ))
-        })?;
+        let limits = spec
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.limits.clone())
+            .filter(|limits| limits.cpu.is_some() || limits.memory_mib.is_some())
+            .ok_or_else(|| {
+                invalid_limits(format!(
+                    "Function '{name}' does not declare resources.limits"
+                ))
+            })?;
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
         if let Some(provider) = self.managed_backend() {
             let status = provider
-                .cpu_status(&spec)
+                .resource_status(&spec)
                 .await
-                .map_err(|reason| cpu_failure(name, reason))?;
-            return Ok((limit.clone(), status));
+                .map_err(|reason| limits_failure(name, reason))?;
+            return Ok((limits, status));
         }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(provider) = self.containerd_backend(name) {
             let objects = &entry.deployment_metadata.deployment_objects;
-            let status =
-                JournaledLifecycle::cpu_status(&provider, &spec, objects, self.limits.max_bytes)
-                    .await
-                    .map_err(|reason| cpu_failure(name, reason))?;
-            return Ok((limit.clone(), status));
+            let status = JournaledLifecycle::resource_status(
+                &provider,
+                &spec,
+                objects,
+                self.limits.max_bytes,
+            )
+            .await
+            .map_err(|reason| limits_failure(name, reason))?;
+            return Ok((limits, status));
         }
-        let _ = limit;
+        let _ = limits;
         Err(MutationError::ProviderUnavailable {
             function: name.to_owned(),
         })
@@ -784,15 +786,7 @@ impl CatalogCoordinator {
         {
             MutationOutcome::Removed(response) => Ok(Some(response)),
             MutationOutcome::NotFound => Ok(None),
-            MutationOutcome::Function(_) | MutationOutcome::Updated(_) => {
-                unreachable!("a remove mutation cannot return a function")
-            }
-            #[cfg(offload_one_shot)]
-            MutationOutcome::PreparedOneShot(_)
-            | MutationOutcome::PublishedOneShot
-            | MutationOutcome::ReleasedOneShot => {
-                unreachable!("one-shot result in removal")
-            }
+            _ => unreachable!("a remove mutation cannot return a function"),
         }
     }
 
@@ -1048,8 +1042,10 @@ impl CatalogCoordinator {
                 .retain(|name, phase| registry.generation(name) == Some(phase.target.id));
             let affected = match &mutation {
                 // A lease holder planned its replicas on the capacity they
-                // have at the current CPU.
-                Mutation::Update { name, .. } | Mutation::SetCpu { name, .. } => Some((name, true)),
+                // have with the current limits.
+                Mutation::Update { name, .. } | Mutation::SetResources { name, .. } => {
+                    Some((name, true))
+                }
                 Mutation::Scale { name, source, .. } => {
                     Some((name, *source == ScaleSource::Explicit))
                 }
@@ -1093,9 +1089,9 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider",
             feature = "containerd-backend",
         ))]
-        if let Mutation::SetCpu { name, limit } = &mutation {
+        if let Mutation::SetResources { name, limits } = &mutation {
             // Kept out of the future of every other mutation, like a scale.
-            return Box::pin(self.run_cpu(name, limit)).await;
+            return Box::pin(self.run_resources(name, limits)).await;
         }
         #[cfg(any(
             feature = "k8s-deployment-provider",
@@ -1276,7 +1272,7 @@ impl CatalogCoordinator {
                 feature = "container-deployment-provider",
                 feature = "containerd-backend",
             ))]
-            Mutation::Scale { .. } | Mutation::SetCpu { .. } => {
+            Mutation::Scale { .. } | Mutation::SetResources { .. } => {
                 unreachable!("handled under the serial lock")
             }
             #[cfg(all(
@@ -1335,7 +1331,7 @@ impl CatalogCoordinator {
                     feature = "container-deployment-provider",
                     feature = "containerd-backend",
                 ))]
-                Mutation::Scale { .. } | Mutation::SetCpu { .. } => {
+                Mutation::Scale { .. } | Mutation::SetResources { .. } => {
                     unreachable!("handled under the serial lock")
                 }
                 #[cfg(all(
@@ -1529,55 +1525,75 @@ impl CatalogCoordinator {
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    async fn run_cpu(
+    async fn run_resources(
         &self,
         name: &str,
-        limit: &serde_json::Number,
+        changed: &ResourceQuantity,
     ) -> Result<MutationOutcome, MutationError> {
-        let (mut entry, response) = {
-            let registry = self.lock_registry();
-            let record = registry.replica_target(name)?;
-            (record.entry.clone(), record.response.clone())
-        };
+        let mut entry = self.lock_registry().replica_target(name)?.entry.clone();
         // Validated on the declared resources, and in the form they keep it.
-        let resources =
-            with_cpu_limit(entry.spec.resources.as_ref(), limit).map_err(invalid_cpu)?;
-        let limit = cpu_limit(Some(&resources)).expect("the limit just set");
+        let valid = with_limits(entry.spec.resources.as_ref(), changed)
+            .map_err(invalid_limits)?
+            .limits
+            .expect("the limits just set");
+        let metadata = &mut entry.deployment_metadata;
+        let before = metadata.desired_limits();
+        if changed.cpu.is_some() {
+            metadata.desired_cpu = valid.cpu;
+        }
+        if changed.memory_mib.is_some() {
+            metadata.desired_memory_mib = valid.memory_mib;
+        }
+        let dirty = metadata.desired_limits() != before;
+        let spec = entry.effective_spec().into_owned();
+        let limits = spec
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.limits.clone())
+            .expect("the limits just set");
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
         if let Some(provider) = self.managed_backend() {
-            provider.validate_cpu(limit).await.map_err(invalid_cpu)?;
-            self.save_cpu(name, &mut entry, limit).await?;
             provider
-                .set_cpu(&entry.effective_spec())
+                .validate_limits(&spec, &limits)
                 .await
-                .map_err(|reason| cpu_failure(name, reason))?;
-            return Ok(MutationOutcome::Function(response));
+                .map_err(|refusal| {
+                    use crate::deployment_result::LimitsRefused;
+                    match refusal {
+                        LimitsRefused::Invalid(message) => invalid_limits(message),
+                        LimitsRefused::Unavailable(reason) => limits_failure(name, reason),
+                    }
+                })?;
+            self.save_limits(name, &entry, dirty).await?;
+            provider
+                .set_resources(&spec)
+                .await
+                .map_err(|reason| limits_failure(name, reason))?;
+            return Ok(MutationOutcome::Limits(limits));
         }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(provider) = self.containerd_backend(name) {
-            JournaledLifecycle::validate_cpu(&provider, limit).map_err(invalid_cpu)?;
-            self.save_cpu(name, &mut entry, limit).await?;
-            let objects = &entry.deployment_metadata.deployment_objects;
-            JournaledLifecycle::set_cpu(
+            JournaledLifecycle::validate_limits(&provider, &limits).map_err(invalid_limits)?;
+            self.save_limits(name, &entry, dirty).await?;
+            JournaledLifecycle::set_resources(
                 &provider,
-                &entry.effective_spec(),
-                objects,
+                &spec,
+                &entry.deployment_metadata.deployment_objects,
                 self.limits.max_bytes,
             )
             .await
-            .map_err(|reason| cpu_failure(name, reason))?;
-            return Ok(MutationOutcome::Function(response));
+            .map_err(|reason| limits_failure(name, reason))?;
+            return Ok(MutationOutcome::Limits(limits));
         }
-        let _ = (&mut entry, response, limit);
+        let _ = (dirty, limits);
         Err(MutationError::ProviderUnavailable {
             function: name.to_owned(),
         })
     }
 
-    /// Durable first, like the replica target. The caller applies the limit
+    /// Durable first, like the replica target. The caller applies the limits
     /// even when nothing changed: repeating a request is how a failed
     /// application is retried.
     #[cfg(any(
@@ -1585,25 +1601,31 @@ impl CatalogCoordinator {
         feature = "container-deployment-provider",
         feature = "containerd-backend",
     ))]
-    async fn save_cpu(
+    async fn save_limits(
         &self,
         name: &str,
-        entry: &mut CatalogEntry,
-        limit: &serde_json::Number,
+        entry: &CatalogEntry,
+        dirty: bool,
     ) -> Result<(), MutationError> {
-        let saved = entry.deployment_metadata.desired_cpu.replace(limit.clone());
-        if saved.as_ref() == Some(limit) {
+        if !dirty {
             return Ok(());
         }
         let mut entries = self.lock_registry().catalog_entries();
-        entries
+        let DeploymentMetadata {
+            desired_cpu,
+            desired_memory_mib,
+            ..
+        } = &entry.deployment_metadata;
+        let saved = &mut entries
             .iter_mut()
             .find(|entry| entry.spec.name.as_deref() == Some(name))
             .expect("validated function in catalog snapshot")
-            .deployment_metadata
-            .desired_cpu = Some(limit.clone());
+            .deployment_metadata;
+        saved.desired_cpu.clone_from(desired_cpu);
+        saved.desired_memory_mib = *desired_memory_mib;
         self.save_optional(entries).await?;
-        self.lock_registry().stage_cpu(name, limit.clone());
+        self.lock_registry()
+            .stage_limits(name, desired_cpu.clone(), *desired_memory_mib);
         Ok(())
     }
 
@@ -2969,7 +2991,7 @@ impl CatalogCoordinator {
     feature = "container-deployment-provider",
     feature = "containerd-backend",
 ))]
-fn invalid_cpu(message: String) -> MutationError {
+fn invalid_limits(message: String) -> MutationError {
     RegistryError::InvalidUpdate { message }.into()
 }
 
@@ -2978,7 +3000,7 @@ fn invalid_cpu(message: String) -> MutationError {
     feature = "container-deployment-provider",
     feature = "containerd-backend",
 ))]
-fn cpu_failure(name: &str, reason: String) -> MutationError {
+fn limits_failure(name: &str, reason: String) -> MutationError {
     RegistryError::ManagedUnavailable {
         name: name.to_owned(),
         reason,
@@ -3026,6 +3048,7 @@ fn managed_entry(spec: &ResolvedFunctionSpec, result: &ProvisionResult) -> Catal
         deployment_objects: result.deployment_objects.clone(),
         desired_replicas: None,
         desired_cpu: None,
+        desired_memory_mib: None,
     };
     CatalogEntry::new(function_spec, Some(metadata))
 }
@@ -3079,7 +3102,7 @@ impl<'a> From<&'a CatalogEntry> for DeploymentTarget<'a> {
     fn from(entry: &'a CatalogEntry) -> Self {
         Self {
             spec: entry.effective_spec(),
-            cpu_changed: entry.deployment_metadata.desired_cpu.is_some(),
+            limits_changed: entry.deployment_metadata.desired_limits().is_some(),
             desired_replicas: desired_replicas(entry),
             objects: &entry.deployment_metadata.deployment_objects,
         }

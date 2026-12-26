@@ -165,7 +165,7 @@ jobs:
     name: Rust CLI API parity
     uses: ./.github/workflows/cli-api.yml
     with:
-      java-sha: 019b3bc6de72fb4f30fd0e242802c871f5c87804
+      java-sha: bf859ec6ae54e922bc1bd53c56e60bc72dbeb528
 
   providers:
     needs: plan

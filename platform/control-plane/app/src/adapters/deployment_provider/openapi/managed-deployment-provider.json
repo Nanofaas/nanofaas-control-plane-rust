@@ -154,10 +154,10 @@
         }
       }
     },
-    "/v1/functions/{name}/cpu": {
+    "/v1/functions/{name}/resources": {
       "get": {
-        "summary": "Get the CPU limit the replicas of a function run with",
-        "operationId": "getFunctionCpu",
+        "summary": "Get the CPU and memory limits the replicas of a function run with",
+        "operationId": "getFunctionResources",
         "parameters": [
           {
             "$ref": "#/components/parameters/FunctionName"
@@ -165,17 +165,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Desired CPU limit and how many replicas already run with it",
+            "description": "Desired limits and how many replicas already run with all of them",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CpuStatusResponse"
+                  "$ref": "#/components/schemas/ResourcesStatusResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "The function does not use a managed deployment backend, or declares no CPU limit",
+            "description": "The function does not use a managed deployment backend, or declares no limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -205,7 +205,7 @@
             }
           },
           "500": {
-            "description": "The deployment provider could not complete the CPU status read",
+            "description": "The deployment provider could not complete the resource status read",
             "content": {
               "application/json": {
                 "schema": {
@@ -215,7 +215,7 @@
             }
           },
           "501": {
-            "description": "The deployment backend cannot change the CPU of running replicas (CPU_CONTROL_UNSUPPORTED)",
+            "description": "The deployment backend cannot change the resources of running replicas (RESOURCE_CONTROL_UNSUPPORTED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -225,7 +225,7 @@
             }
           },
           "503": {
-            "description": "The deployment backend could not report the CPU status",
+            "description": "The deployment backend could not report the resource status",
             "content": {
               "application/json": {
                 "schema": {
@@ -237,9 +237,9 @@
         }
       },
       "put": {
-        "summary": "Change the CPU limit of a running function",
-        "description": "Changes the CPU limit of the running replicas without restarting them. The function must\ndeclare `resources.limits.cpu`. A declared CPU request equal to the limit moves with it; a\ndifferent one stays, and the new limit must be greater. The declared spec does not change.\nThe limit is saved before it is applied: after a 5xx, repeat the request to apply it again.\n",
-        "operationId": "setFunctionCpu",
+        "summary": "Change the CPU and memory limits of a running function",
+        "description": "Changes the limits of the running replicas without restarting them. Send one limit or both;\nthe one left out stays as it is. The function must declare each limit it changes in\n`resources.limits`. A declared request equal to the limit moves with it; a different one\nstays, and the new limit must be greater. The declared spec does not change.\n\nA replica that holds as much memory as the new limit, or more, is left as it is, CPU\nincluded, because the kernel would kill it. The limits are saved before they are applied:\nafter a 5xx, repeat the request to apply them again. Kubernetes answers 200 and retries by\nitself; `appliedReplicas` tells how many replicas have them.\n",
+        "operationId": "setFunctionResources",
         "parameters": [
           {
             "$ref": "#/components/parameters/FunctionName"
@@ -250,24 +250,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CpuRequest"
+                "$ref": "#/components/schemas/ResourcesRequest"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "CPU limit accepted by the backend, which may apply it to some replicas later",
+            "description": "Limits in force, accepted by the backend, which may apply them to some replicas later",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CpuResponse"
+                  "$ref": "#/components/schemas/ResourcesResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid limit, no declared CPU limit, or unmanaged function",
+            "description": "No limit, an invalid or undeclared one, or unmanaged function",
             "content": {
               "application/json": {
                 "schema": {
@@ -307,7 +307,7 @@
             }
           },
           "501": {
-            "description": "The deployment backend cannot change the CPU of running replicas (CPU_CONTROL_UNSUPPORTED)",
+            "description": "The deployment backend cannot change the resources of running replicas (RESOURCE_CONTROL_UNSUPPORTED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -317,7 +317,7 @@
             }
           },
           "503": {
-            "description": "The limit is saved but the deployment backend could not apply it",
+            "description": "The limits are saved but the deployment backend could not apply them to every replica",
             "content": {
               "application/json": {
                 "schema": {
@@ -385,41 +385,59 @@
           }
         }
       },
-      "CpuRequest": {
+      "ResourceLimits": {
         "type": "object",
-        "required": [
-          "limit"
-        ],
+        "minProperties": 1,
         "properties": {
-          "limit": {
+          "cpu": {
             "type": "number",
+            "nullable": true,
             "description": "CPU limit in cores, in increments of 0.001",
             "exclusiveMinimum": true,
             "minimum": 0,
             "example": 1.5
+          },
+          "memoryMiB": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true,
+            "description": "Memory limit in MiB",
+            "minimum": 1,
+            "example": 512
           }
         }
       },
-      "CpuResponse": {
+      "ResourcesRequest": {
+        "type": "object",
+        "required": [
+          "limits"
+        ],
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          }
+        }
+      },
+      "ResourcesResponse": {
         "type": "object",
         "required": [
           "function",
-          "limit"
+          "limits"
         ],
         "properties": {
           "function": {
             "type": "string"
           },
-          "limit": {
-            "type": "number"
+          "limits": {
+            "$ref": "#/components/schemas/ResourceLimits"
           }
         }
       },
-      "CpuStatusResponse": {
+      "ResourcesStatusResponse": {
         "type": "object",
         "required": [
           "function",
-          "limit",
+          "limits",
           "replicas",
           "appliedReplicas"
         ],
@@ -427,9 +445,8 @@
           "function": {
             "type": "string"
           },
-          "limit": {
-            "type": "number",
-            "description": "Desired CPU limit in cores"
+          "limits": {
+            "$ref": "#/components/schemas/ResourceLimits"
           },
           "replicas": {
             "type": "integer",

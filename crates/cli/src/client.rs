@@ -74,7 +74,7 @@ struct Response {
 pub(crate) struct Capabilities {
     function_update: bool,
     replicas: bool,
-    cpu: bool,
+    resources: bool,
     pub(crate) async_invocation: bool,
     pub(crate) build_metadata: bool,
     pub(crate) runtime_config: bool,
@@ -87,11 +87,11 @@ impl Capabilities {
         let paths = &spec["paths"];
         let has = |path: &str, method: &str| paths[path].get(method).is_some();
         let replicas = "/v1/functions/{name}/replicas";
-        let cpu = "/v1/functions/{name}/cpu";
+        let resources = "/v1/functions/{name}/resources";
         Ok(Self {
             function_update: has("/v1/functions/{name}", "patch"),
             replicas: has(replicas, "get") && has(replicas, "put"),
-            cpu: has(cpu, "get") && has(cpu, "put"),
+            resources: has(resources, "get") && has(resources, "put"),
             async_invocation: paths["/v1/functions/{name}:enqueue"]["post"]["responses"]
                 .get("202")
                 .is_some(),
@@ -221,10 +221,10 @@ impl ControlPlaneClient {
         .await
     }
 
-    pub(crate) async fn require_cpu_control(&self) -> Result<(), ClientError> {
+    pub(crate) async fn require_resource_control(&self) -> Result<(), ClientError> {
         self.require_capability(
-            |caps| caps.cpu,
-            "CPU control is not supported by this control-plane build",
+            |caps| caps.resources,
+            "resource control is not supported by this control-plane build",
         )
         .await
     }
@@ -334,20 +334,20 @@ impl ControlPlaneClient {
             .await
     }
 
-    /// Sets the CPU limit when there is one, and reads the status otherwise.
-    pub(crate) async fn cpu(
+    /// Sets the limits when there are some, and reads the status otherwise.
+    pub(crate) async fn resources(
         &self,
         name: &str,
-        limit: Option<&serde_json::Number>,
+        limits: &serde_json::Map<String, Value>,
     ) -> Result<serde_json::Map<String, Value>, ClientError> {
-        let Some(limit) = limit else {
+        if limits.is_empty() {
             return self
-                .function_management(Method::GET, name, "/cpu", None, "get CPU limit")
+                .function_management(Method::GET, name, "/resources", None, "get resources")
                 .await;
-        };
-        let body = serde_json::to_vec(&serde_json::json!({"limit":limit}))
-            .map_err(|_| ClientError::Parse("Failed to serialize CPU limit"))?;
-        self.function_management(Method::PUT, name, "/cpu", Some(body), "set CPU limit")
+        }
+        let body = serde_json::to_vec(&serde_json::json!({"limits":limits}))
+            .map_err(|_| ClientError::Parse("Failed to serialize resource limits"))?;
+        self.function_management(Method::PUT, name, "/resources", Some(body), "set resources")
             .await
     }
 

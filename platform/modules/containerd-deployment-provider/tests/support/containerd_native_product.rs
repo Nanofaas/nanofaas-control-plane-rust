@@ -574,7 +574,7 @@ async fn product_launch_on_native_daemon() {
                 sdk
             );
             run_case!(crate::containerd_scaling_tests::verify_scaling, sdk);
-            run_case!(crate::containerd_scaling_tests::verify_cpu, sdk);
+            run_case!(crate::containerd_scaling_tests::verify_limits, sdk);
             run_case!(
                 crate::containerd_catalog_intent_tests::verify_failed_start_cleanup,
                 sdk
