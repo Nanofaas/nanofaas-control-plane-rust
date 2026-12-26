@@ -12,6 +12,7 @@ mod lease;
 mod metadata;
 mod network_attachment;
 mod oci_spec;
+mod owner;
 mod snapshot;
 mod task;
 
@@ -33,6 +34,7 @@ pub use oci_spec::{
     OciProcessOverrides, OciResourceSettings, RuntimeOptions, compose_oci_spec_any,
     stored_cpu_quota, with_cpu,
 };
+pub use owner::Owner;
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
 pub use task::{Task, TaskError, TaskObservation};
 

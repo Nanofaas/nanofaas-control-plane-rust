@@ -15,6 +15,7 @@ use crate::{
     catalog::{Catalog, CatalogEntry, CatalogLimits},
     containerd_lifecycle::{ContainerdConfig, recover_desired_membership},
     containerd_recovery::{AttemptIntent, AttemptPhase, read},
+    containerd_replica::owner,
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     registry::DispatchLookup,
 };
@@ -1255,7 +1256,7 @@ cat > "$fixture/del-input"
         &namespace,
         &unrelated.container_id,
         &unrelated.snapshot_key,
-        unrelated.token,
+        owner(unrelated.token),
     )
     .unwrap();
     assert!(
@@ -1510,7 +1511,7 @@ async fn containerd_delete_removes_only_the_owned_snapshot_when_runtime_is_absen
         &namespace,
         &foreign_identity.container_id,
         &foreign_identity.snapshot_key,
-        foreign_identity.token,
+        owner(foreign_identity.token),
     )
     .unwrap();
     assert!(matches!(
@@ -1848,7 +1849,7 @@ pub(crate) async fn verify_multi_registration(
             &namespace,
             &attempt.identity.container_id,
             &attempt.identity.snapshot_key,
-            attempt.identity.token,
+            owner(attempt.identity.token),
         )
         .unwrap();
         assert!(

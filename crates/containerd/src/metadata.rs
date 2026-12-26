@@ -17,16 +17,17 @@ use containerd_client::{
 };
 use prost_types::{Any, FieldMask};
 
-use crate::SNAPSHOTTER;
-
-const OWNER_LABEL: &str = "io.nanofaas.container-owner";
+use crate::{
+    SNAPSHOTTER,
+    owner::{Owner, OwnerLabel},
+};
 
 /// One uniquely identified replica attempt in a namespace.
 pub struct ContainerRecord<'a> {
     namespace: &'a AsciiMetadataValue,
     id: &'a str,
     snapshot_key: &'a str,
-    owner: String,
+    owner: OwnerLabel,
 }
 
 #[derive(Debug)]
@@ -61,7 +62,7 @@ impl<'a> ContainerRecord<'a> {
         namespace: &'a AsciiMetadataValue,
         id: &'a str,
         snapshot_key: &'a str,
-        owner: [u8; 16],
+        owner: Owner<'_>,
     ) -> Result<Self, MetadataError> {
         if !namespace
             .to_str()
@@ -75,7 +76,7 @@ impl<'a> ContainerRecord<'a> {
             namespace,
             id,
             snapshot_key,
-            owner: format!("{:032x}", u128::from_be_bytes(owner)),
+            owner: owner.label("container"),
         })
     }
 
@@ -93,9 +94,7 @@ impl<'a> ContainerRecord<'a> {
         {
             return Err(MetadataError::InvalidIdentity);
         }
-        container
-            .labels
-            .insert(OWNER_LABEL.to_owned(), self.owner.clone());
+        container.labels.extend([self.owner.entry()]);
         let request = crate::request(
             self.namespace,
             CreateContainerRequest {
@@ -201,7 +200,7 @@ impl<'a> ContainerRecord<'a> {
         container.id == self.id
             && container.snapshot_key == self.snapshot_key
             && container.snapshotter == SNAPSHOTTER
-            && container.labels.get(OWNER_LABEL) == Some(&self.owner)
+            && self.owner.marks(&container.labels)
     }
 }
 
@@ -236,11 +235,16 @@ mod tests {
     use prost_types::Any;
     use tokio::net::UnixListener;
 
-    use super::{ContainerRecord, MetadataError, OWNER_LABEL};
+    use super::{ContainerRecord, MetadataError};
 
     const CREATE: &str = "/containerd.services.containers.v1.Containers/Create";
     const GET: &str = "/containerd.services.containers.v1.Containers/Get";
     const DELETE: &str = "/containerd.services.containers.v1.Containers/Delete";
+    const OWNER_LABEL: &str = "org.example.container-owner";
+    const OWNED: crate::Owner = crate::Owner {
+        label_prefix: "org.example",
+        token: [1; 16],
+    };
     const OWNER: &str = "01010101010101010101010101010101";
 
     fn response(code: Code, message: impl Message) -> Response<Body> {
@@ -292,7 +296,7 @@ mod tests {
     }
 
     fn record<'a>(namespace: &'a AsciiMetadataValue, id: &'a str) -> ContainerRecord<'a> {
-        ContainerRecord::new(namespace, id, id, [1; 16]).unwrap()
+        ContainerRecord::new(namespace, id, id, OWNED).unwrap()
     }
 
     #[test]
@@ -300,15 +304,15 @@ mod tests {
         let namespace: AsciiMetadataValue = "edge".parse().unwrap();
         let blank_namespace: AsciiMetadataValue = " ".parse().unwrap();
         assert!(matches!(
-            ContainerRecord::new(&namespace, " ", "key", [1; 16]),
+            ContainerRecord::new(&namespace, " ", "key", OWNED),
             Err(MetadataError::InvalidIdentity)
         ));
         assert!(matches!(
-            ContainerRecord::new(&namespace, "id", "\t", [1; 16]),
+            ContainerRecord::new(&namespace, "id", "\t", OWNED),
             Err(MetadataError::InvalidIdentity)
         ));
         assert!(matches!(
-            ContainerRecord::new(&blank_namespace, "id", "key", [1; 16]),
+            ContainerRecord::new(&blank_namespace, "id", "key", OWNED),
             Err(MetadataError::InvalidIdentity)
         ));
     }

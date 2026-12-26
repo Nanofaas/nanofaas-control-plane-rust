@@ -9,7 +9,7 @@ dello stato, superficie da mantenere e costo sulle build edge.
 | --- | --- | --- |
 | 1 | Compatibilità wire ScaleCube | Estratta nel crate privato `nanofaas-scalecube-wire`, con prove di interoperabilità Java. |
 | 2 | Solver di allocazione delle repliche | Calcolo LSP/LSPr, tipi di input e output, limiti di lavoro e memoria, clock monotono passato dal chiamante. Il solver alloca soltanto lo stato del calcolo. L’asta, la quantizzazione dei flussi, la scelta dei peer e l’attuazione restano nel control plane. Valutare l’estrazione quando serve un simulatore o uno strumento di analisi. |
-| 3 | Supporto Linux containerd | [`nanofaas-containerd`](../../crates/containerd/Cargo.toml) è un crate autonomo usato in produzione dal provider, senza dipendenze da altri pacchetti NanoFaaS. Valutare un repository separato quando serve a un secondo consumatore o quando l’API è stabile. Il [runner CNI](../../platform/modules/containerd-deployment-provider/src/containerd_cni.rs) è un confine successivo per un secondo consumatore Linux. Il control plane possiede ancora identità, compensazione, catalogo e recupero. |
+| 3 | Supporto Linux containerd | [`nanofaas-containerd`](../../crates/containerd/Cargo.toml) è un crate autonomo usato in produzione dal provider, senza dipendenze da altri pacchetti NanoFaaS. Il prefisso delle etichette di proprietà arriva dal chiamante. Valutare un repository separato quando serve a un secondo consumatore o quando l’API è stabile. Il [runner CNI](../../platform/modules/containerd-deployment-provider/src/containerd_cni.rs) è un confine successivo per un secondo consumatore Linux. Il control plane possiede ancora identità, compensazione, catalogo e recupero. |
 
 ## Primo confine ScaleCube
 

@@ -7,7 +7,7 @@ use nanofaas_containerd::{
 
 use crate::containerd_replica::{
     AttemptError, CleanupFailure, CleanupRequest, LaunchFailure, LaunchRequest, MayExist,
-    begin_attempt, cleanup_attempt, launch, observe_running_attempt, quiesce_owned_task,
+    begin_attempt, cleanup_attempt, launch, observe_running_attempt, owner, quiesce_owned_task,
     release_runtime_artifacts, scratch_path,
 };
 
@@ -180,7 +180,7 @@ async fn product_launch_on_native_daemon() {
             ..MayExist::default()
         }
     );
-    let record = ContainerRecord::new(&metadata_namespace, id, id, [1; 16]).unwrap();
+    let record = ContainerRecord::new(&metadata_namespace, id, id, owner([1; 16])).unwrap();
     assert!(
         record
             .observe_owned(&client, timeout)
@@ -368,7 +368,7 @@ async fn product_launch_on_native_daemon() {
             Err(CniAttachmentError::Missing)
         ));
         assert!(
-            ContainerRecord::new(&metadata_namespace, id, id, live_request.token)
+            ContainerRecord::new(&metadata_namespace, id, id, owner(live_request.token))
                 .unwrap()
                 .observe_owned(&client, timeout)
                 .await
@@ -412,7 +412,7 @@ async fn product_launch_on_native_daemon() {
         }
         other => panic!("unexpected begin failure: {other:?}"),
     }
-    let invalid_record = ContainerRecord::new(&metadata_namespace, id, id, [3; 16]).unwrap();
+    let invalid_record = ContainerRecord::new(&metadata_namespace, id, id, owner([3; 16])).unwrap();
     assert!(
         invalid_record
             .observe_owned(&client, timeout)
@@ -616,7 +616,7 @@ async fn product_launch_on_native_daemon() {
             &metadata_namespace,
             &identity.container_id,
             &identity.snapshot_key,
-            identity.token,
+            owner(identity.token),
         )
         .unwrap();
         let task = Task::new(&metadata_namespace, &identity.container_id).unwrap();

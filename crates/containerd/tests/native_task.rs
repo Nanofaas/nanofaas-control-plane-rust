@@ -15,7 +15,7 @@ use containerd_client::{
 };
 use nanofaas_containerd::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
-    OciResourceSettings, RuntimeOptions, Snapshot, Task, TaskStatus, compose_oci_spec_any,
+    OciResourceSettings, Owner, RuntimeOptions, Snapshot, Task, TaskStatus, compose_oci_spec_any,
     connect_version, first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
 };
 use tokio::{
@@ -26,6 +26,13 @@ use tokio::{
 const TIMEOUT: Duration = Duration::from_secs(8);
 const NAMESPACE: &str = "nanofaas-test";
 const ID: &str = "native-task-example-r1";
+
+fn owner(byte: u8) -> Owner<'static> {
+    Owner {
+        label_prefix: "org.example",
+        token: [byte; 16],
+    }
+}
 
 #[tokio::test]
 #[ignore = "requires a disposable containerd daemon, OCI registry and crun"]
@@ -76,14 +83,14 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     .await
     .unwrap();
     let lease_id = "nanofaas-task-test-lease";
-    let lease = LeaseRecord::new(&namespace, lease_id, [1; 16]).unwrap();
-    let foreign_lease = LeaseRecord::new(&namespace, lease_id, [2; 16]).unwrap();
+    let lease = LeaseRecord::new(&namespace, lease_id, owner(1)).unwrap();
+    let foreign_lease = LeaseRecord::new(&namespace, lease_id, owner(2)).unwrap();
     lease.create(&client, TIMEOUT).await.unwrap();
     assert!(matches!(
         foreign_lease.create(&client, TIMEOUT).await,
         Err(LeaseError::Rpc(Code::AlreadyExists))
     ));
-    let snapshot = Snapshot::new(NAMESPACE, ID, &image.snapshot_parent, [1; 16]).unwrap();
+    let snapshot = Snapshot::new(NAMESPACE, ID, &image.snapshot_parent, owner(1)).unwrap();
     let mounts = snapshot.prepare(&client, lease_id, TIMEOUT).await.unwrap();
 
     // Read the account files from this synthetic overlayfs before giving the
@@ -153,8 +160,8 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
         root: dir.join("crun").to_str().unwrap().to_owned(),
         ..RuntimeOptions::default()
     };
-    let record = ContainerRecord::new(&namespace, ID, ID, [1; 16]).unwrap();
-    let foreign = ContainerRecord::new(&namespace, ID, ID, [2; 16]).unwrap();
+    let record = ContainerRecord::new(&namespace, ID, ID, owner(1)).unwrap();
+    let foreign = ContainerRecord::new(&namespace, ID, ID, owner(2)).unwrap();
     let container = Container {
         id: ID.to_owned(),
         image: image_reference.to_owned(),

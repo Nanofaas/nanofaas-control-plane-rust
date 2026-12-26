@@ -25,6 +25,7 @@ use crate::{
         AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, AttemptsRecord, RecordError,
         RecoveryLocation, read, read_single, store, store_single,
     },
+    containerd_replica::owner,
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
     registry::{DispatchLookup, Registry, RegistryError},
@@ -189,8 +190,13 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
         .unwrap();
         assert_eq!(record.phase, AttemptPhase::Pending);
         let id = &record.identity;
-        let metadata =
-            ContainerRecord::new(&namespace, &id.container_id, &id.snapshot_key, id.token).unwrap();
+        let metadata = ContainerRecord::new(
+            &namespace,
+            &id.container_id,
+            &id.snapshot_key,
+            crate::containerd_replica::owner(id.token),
+        )
+        .unwrap();
         let task = Task::new(&namespace, &id.container_id).unwrap();
         assert!(
             metadata
@@ -784,7 +790,7 @@ pub(crate) async fn verify_published_startup(
         &namespace,
         &identity.container_id,
         &identity.snapshot_key,
-        identity.token,
+        owner(identity.token),
     )
     .unwrap();
     let cgroup_path = |container: nanofaas_containerd::Container| {
@@ -851,7 +857,7 @@ pub(crate) async fn verify_published_startup(
         &namespace,
         &untracked_id.container_id,
         &untracked_id.snapshot_key,
-        untracked_id.token,
+        owner(untracked_id.token),
     )
     .unwrap();
     let untracked_before = untracked_task
@@ -2154,7 +2160,7 @@ async fn verify_multi_replica_delete_with_fault(
             &namespace,
             &identity.container_id,
             &identity.snapshot_key,
-            identity.token,
+            owner(identity.token),
         )
         .unwrap();
         assert_eq!(
@@ -2482,8 +2488,13 @@ exec "$fixture/real-bridge" "$@"
     )
     .await
     .unwrap();
-    let metadata =
-        ContainerRecord::new(&namespace, &id.container_id, &id.snapshot_key, id.token).unwrap();
+    let metadata = ContainerRecord::new(
+        &namespace,
+        &id.container_id,
+        &id.snapshot_key,
+        owner(id.token),
+    )
+    .unwrap();
     assert!(
         metadata
             .observe_owned(&client, config.timeout)

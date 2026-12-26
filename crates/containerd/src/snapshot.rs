@@ -12,8 +12,10 @@ use containerd_client::{
     types::Mount,
 };
 
-use crate::{SNAPSHOTTER, is_sha256};
-const OWNER_LABEL: &str = "io.nanofaas.snapshot-owner";
+use crate::{
+    SNAPSHOTTER, is_sha256,
+    owner::{Owner, OwnerLabel},
+};
 const OVERLAYFS_PARENT_LABEL: &str = "containerd.io/gc.ref.snapshot.overlayfs";
 
 /// The lifecycle supplies a unique key and a persisted token for the attempt.
@@ -22,7 +24,7 @@ pub struct Snapshot {
     namespace: AsciiMetadataValue,
     key: String,
     parent: String,
-    owner: String,
+    owner: OwnerLabel,
 }
 
 #[derive(Debug)]
@@ -65,7 +67,7 @@ impl Snapshot {
         namespace: &str,
         key: &str,
         parent: &str,
-        owner: [u8; 16],
+        owner: Owner<'_>,
     ) -> Result<Self, SnapshotError> {
         if namespace.trim().is_empty() || key.trim().is_empty() || key == parent {
             return Err(SnapshotError::InvalidIdentity);
@@ -76,7 +78,7 @@ impl Snapshot {
                 .map_err(|_| SnapshotError::InvalidIdentity)?,
             key: key.to_owned(),
             parent: parent.to_owned(),
-            owner: format!("{:032x}", u128::from_be_bytes(owner)),
+            owner: owner.label("snapshot"),
         })
     }
 
@@ -100,7 +102,7 @@ impl Snapshot {
                 snapshotter: SNAPSHOTTER.to_owned(),
                 key: self.key.clone(),
                 parent: self.parent.clone(),
-                labels: HashMap::from([(OWNER_LABEL.to_owned(), self.owner.clone())]),
+                labels: HashMap::from([self.owner.entry()]),
             },
             timeout,
         )
@@ -140,7 +142,7 @@ impl Snapshot {
         if info.name != self.key
             || info.parent != self.parent
             || info.kind != Kind::Active as i32
-            || info.labels.get(OWNER_LABEL) != Some(&self.owner)
+            || !self.owner.marks(&info.labels)
         {
             return Err(SnapshotError::OwnershipMismatch);
         }
@@ -229,6 +231,11 @@ mod tests {
     const STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
     const REMOVE: &str = "/containerd.services.snapshots.v1.Snapshots/Remove";
     const CONTENT_INFO: &str = "/containerd.services.content.v1.Content/Info";
+    const OWNER_LABEL: &str = "org.example.snapshot-owner";
+    const OWNED: crate::Owner = crate::Owner {
+        label_prefix: "org.example",
+        token: [1; 16],
+    };
     const OWNER_DIGEST: &str = "01010101010101010101010101010101";
 
     fn response(code: Code, message: impl Message) -> Response<Body> {
@@ -264,7 +271,7 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
-        Snapshot::new("edge", "replica-attempt", "sha256:parent", [1; 16]).unwrap()
+        Snapshot::new("edge", "replica-attempt", "sha256:parent", OWNED).unwrap()
     }
 
     #[tokio::test]
@@ -284,7 +291,7 @@ mod tests {
                         ),
                         ("overlayfs", "replica-attempt", "sha256:parent")
                     );
-                    assert_eq!(request.labels["io.nanofaas.snapshot-owner"], OWNER_DIGEST);
+                    assert_eq!(request.labels[OWNER_LABEL], OWNER_DIGEST);
                     response(
                         Code::Ok,
                         PrepareSnapshotResponse {
@@ -313,10 +320,7 @@ mod tests {
                                 name: request.key,
                                 parent: "sha256:parent".into(),
                                 kind: Kind::Active as i32,
-                                labels: HashMap::from([(
-                                    "io.nanofaas.snapshot-owner".into(),
-                                    OWNER_DIGEST.into(),
-                                )]),
+                                labels: HashMap::from([(OWNER_LABEL.into(), OWNER_DIGEST.into())]),
                                 ..Info::default()
                             }),
                         },
@@ -372,10 +376,7 @@ mod tests {
                                 name: "replica-attempt".into(),
                                 parent: "sha256:parent".into(),
                                 kind: Kind::Active as i32,
-                                labels: HashMap::from([(
-                                    "io.nanofaas.snapshot-owner".into(),
-                                    "other-owner".into(),
-                                )]),
+                                labels: HashMap::from([(OWNER_LABEL.into(), "other-owner".into())]),
                                 ..Info::default()
                             }),
                         },
