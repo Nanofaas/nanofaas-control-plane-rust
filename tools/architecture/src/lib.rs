@@ -446,8 +446,9 @@ fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference
             (control_plane_source(source), control_plane_source(target)),
             (Some("core/http/api.rs"), Some("adapters/build_metadata/mod.rs" | "adapters/runtime_config/runtime_config.rs"))
             | (Some("core/catalog/catalog_coordinator.rs" | "bootstrap/state.rs"), Some("adapters/deployment_provider/managed.rs"))
-            | (Some("bootstrap/state.rs"), Some("adapters/autoscaler/autoscaler.rs"))
-            | (Some("bootstrap/state.rs" | "core/http/management.rs"), Some("adapters/runtime_config/runtime_config.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/autoscaler/autoscaler.rs" | "adapters/autoscaler/scaling_metrics.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/scheduler/queue_metrics.rs"))
+            | (Some("bootstrap/state.rs"), Some("adapters/runtime_config/runtime_config.rs"))
                 | (
                     Some("adapters/scheduler/queue.rs"),
                     Some("adapters/sync_queue/sync_queue.rs")
@@ -556,6 +557,7 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
         ) | (
             Some(
                 "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/autoscaler/scaling_metrics.rs"
                     | "adapters/autoscaler/scaling_observation.rs"
                     | "adapters/concurrency_control/concurrency_governor.rs"
                     | "adapters/scheduler/scheduler_engine.rs"
@@ -583,6 +585,7 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
         ) | (
             Some(
                 "adapters/autoscaler/autoscaler.rs"
+                    | "adapters/autoscaler/scaling_metrics.rs"
                     | "adapters/concurrency_control/concurrency_governor.rs"
                     | "adapters/offload/epoch_host.rs"
             ),
@@ -1222,6 +1225,19 @@ mod ownership_tests {
         assert!(!allows(
             "core/invocation/retry_state.rs",
             "adapters/scheduler/queue.rs"
+        ));
+        // A module's metrics reach the endpoint through the composed list only.
+        for source in [
+            "adapters/autoscaler/scaling_metrics.rs",
+            "adapters/scheduler/queue_metrics.rs",
+            "adapters/runtime_config/runtime_config.rs",
+        ] {
+            assert!(allows("bootstrap/state.rs", source));
+            assert!(!allows("core/http/management.rs", source));
+        }
+        assert!(!allows(
+            "adapters/autoscaler/scaling_metrics.rs",
+            "bootstrap/state.rs"
         ));
     }
 }
