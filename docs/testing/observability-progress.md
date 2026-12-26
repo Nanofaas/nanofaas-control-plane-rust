@@ -50,7 +50,16 @@ These Java families have no Rust counterpart:
 | `reactor_netty_eventloop_pending_tasks` | Tokio reports the local queue depth only in builds with `tokio_unstable`. The stable `global_queue_depth` leaves out tasks woken on the runtime thread, so it would read near zero under load |
 | `system_cpu_usage` outside Linux | Read from `/proc/stat` or the cgroup. Other systems only run development builds |
 
-## Switching metrics off
+## Declaring a metric
+
+A component that writes metrics implements `MetricSource`: it declares its
+families (`nanofaas_core_api::metrics::Family`: Micrometer name, exported name,
+type, level) next to the code that reads their values, and writes the samples by
+name. `AppState` composes the list of sources; the endpoint walks it. A sample
+without a declared family, or a family written by two sources, fails the debug
+build at the first scrape.
+
+## Choosing metrics
 
 The Spring settings used with Java have the same effect, from the command line
 or the environment:
@@ -60,7 +69,8 @@ or the environment:
 | `management.endpoint.prometheus.enabled=false` | `/actuator/prometheus` answers 404 |
 | `management.prometheus.metrics.export.enabled=false` | Same |
 | `management.endpoints.web.exposure.include`, `.exclude` | Select `health`, `prometheus` or `*`. An empty include leaves only health |
-| `management.metrics.enable.<meter>=false` | Drops a meter. The most specific setting wins, then `all` |
+| `management.metrics.enable.<meter>=true` or `=false` | Shows or hides a meter whatever the profile. The most specific setting wins |
+| `management.metrics.enable.all=false` | Hides every meter that no other setting names. `all=true` changes nothing |
 
 `<meter>` is the Micrometer name. Dotted meters such as `http.server.requests` or
 `process.cpu.usage` can be switched by prefix (`http`, `process.cpu`). Meters named
@@ -68,12 +78,20 @@ with underscores match only by their whole name, for example
 `--management.metrics.enable[execution_store_size]=false`; an environment name
 cannot express them, because Spring reads each underscore as a dot.
 
+Buckets follow the profile, not these settings: a timer shown in `basic` has its
+count, sum and maximum. The three detailed function timers (queue wait,
+initialization, completion) are kept only when at least one is shown.
+
 `management.endpoint.prometheus.access` is refused at startup, as in Java, and so
 is a request to expose an endpoint this server does not have. When nothing can
 read the inbound HTTP families, exchanges are not measured. The autoscaler and
-the concurrency governor keep their own measurements whatever is switched off. In
-Java the governor reads the meter registry, so switching off
-`function_latency_ms` or `function_e2e_latency_ms` leaves it without a signal.
+the concurrency governor keep their own measurements whatever is switched off, as
+in Java.
+
+The Kubernetes HPA reads `function_queue_depth`, `function_inFlight` and
+`function_dispatch_total` from Prometheus. When a function scales on one that is
+hidden, or that the build does not record, the control plane logs a warning at
+its registration, at every change and at startup.
 
 On the release build, the added recording costs 0.8 µs of CPU per synchronous
 invocation (34.2 to 35.0 µs) and 1.2 µs on the cheapest `GET` (6.7 to 7.9 µs).
