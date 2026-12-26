@@ -378,6 +378,25 @@ pub(crate) trait JournaledLifecycle: ReplicaObserver {
         max_bytes: usize,
     ) -> impl std::future::Future<Output = Result<RecoveredJournal<Self::Ready>, String>> + Send;
 
+    /// Refuse a CPU limit the backend can never apply, before it is saved.
+    fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String>;
+
+    /// Move the replicas in `objects` to the CPU of `spec` without restarting
+    /// them.
+    fn set_cpu(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+
+    fn cpu_status(
+        &self,
+        spec: &nanofaas_protocol::FunctionSpec,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Result<CpuStatus, String>> + Send;
+
     /// Recheck live membership only after the caller validates the same
     /// catalog snapshot. The returned status can then be exposed publicly.
     fn confirm_replica_status(

@@ -10,10 +10,10 @@ use crate::containerd_lifecycle::{
     PreparedDeployment, ReadyMembership, StartupRestore,
 };
 use crate::deployment_result::{
-    DispatchReplica, JournalPreparationFailure, JournaledLifecycle, JournaledReplicaTarget,
-    JournaledScale, JournaledScaleFailure, LifecycleOperationFailed, PreparedJournal,
-    RecoveredJournal, RecoveryAction, ReplicaAdmission, ReplicaAttempt, ReplicaObserver,
-    ReplicaReleaseWait, ReplicaStatus,
+    CpuStatus, DispatchReplica, JournalPreparationFailure, JournaledLifecycle,
+    JournaledReplicaTarget, JournaledScale, JournaledScaleFailure, LifecycleOperationFailed,
+    PreparedJournal, RecoveredJournal, RecoveryAction, ReplicaAdmission, ReplicaAttempt,
+    ReplicaObserver, ReplicaReleaseWait, ReplicaStatus,
 };
 
 impl ReplicaObserver for ContainerdDriver<'_> {
@@ -108,6 +108,28 @@ impl JournaledLifecycle for ContainerdDriver<'_> {
         max_bytes: usize,
     ) -> Result<RecoveredJournal<Self::Ready>, String> {
         ContainerdDriver::complete_recovery(self, prepared, spec, objects, max_bytes).await
+    }
+
+    fn validate_cpu(&self, limit: &serde_json::Number) -> Result<(), String> {
+        ContainerdDriver::validate_cpu(self, limit)
+    }
+
+    async fn set_cpu(
+        &self,
+        spec: &FunctionSpec,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<(), String> {
+        ContainerdDriver::set_cpu(self, spec, objects, max_bytes).await
+    }
+
+    async fn cpu_status(
+        &self,
+        spec: &FunctionSpec,
+        objects: &BTreeMap<String, String>,
+        max_bytes: usize,
+    ) -> Result<CpuStatus, String> {
+        ContainerdDriver::cpu_status(self, spec, objects, max_bytes).await
     }
 
     fn confirm_replica_status(

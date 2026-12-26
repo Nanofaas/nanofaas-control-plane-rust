@@ -3217,9 +3217,10 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     let Ok(desired) = u32::try_from(desired) else {
         return Ok(Err("invalid containerd desired replica count".to_owned()));
     };
+    let spec = entry.effective_spec().into_owned();
     let (plan, must_save) = match provider
         .prepare_recovery(
-            &entry.spec,
+            &spec,
             &mut entry.deployment_metadata.deployment_objects,
             desired,
             limits.max_bytes,
@@ -3242,7 +3243,7 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
     let mut restored = match provider
         .finish_recovery(
             plan,
-            &entry.spec,
+            &spec,
             &mut entry.deployment_metadata.deployment_objects,
             limits.max_bytes,
         )
@@ -3251,6 +3252,23 @@ async fn reconcile_containerd_desired<P: JournaledLifecycle>(
         Ok(restored) => restored,
         Err(reason) => return Ok(Err(reason)),
     };
+    // An adopted replica may predate the saved limit. A refusal is only logged:
+    // the replicas are serving, and failing here would take the whole function
+    // down for its CPU limit.
+    if entry.deployment_metadata.desired_cpu.is_some()
+        && let Err(error) = provider
+            .set_cpu(
+                &spec,
+                &entry.deployment_metadata.deployment_objects,
+                limits.max_bytes,
+            )
+            .await
+    {
+        nanofaas_core_api::log_events::stderr(
+            nanofaas_core_api::log_events::Level::Warn,
+            format_args!("{error}; set the limit again to retry"),
+        );
+    }
     restored.changed |= entry.spec.endpoint_url != restored.endpoint
         || entry.deployment_metadata.effective_endpoint_url != restored.endpoint;
     entry.spec.endpoint_url.clone_from(&restored.endpoint);

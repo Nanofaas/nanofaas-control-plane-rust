@@ -556,6 +556,15 @@ impl CatalogCoordinator {
                 .map_err(|reason| cpu_failure(name, reason))?;
             return Ok((limit.clone(), status));
         }
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Some(provider) = self.containerd_backend(name) {
+            let objects = &entry.deployment_metadata.deployment_objects;
+            let status =
+                JournaledLifecycle::cpu_status(&provider, &spec, objects, self.limits.max_bytes)
+                    .await
+                    .map_err(|reason| cpu_failure(name, reason))?;
+            return Ok((limit.clone(), status));
+        }
         let _ = limit;
         Err(MutationError::ProviderUnavailable {
             function: name.to_owned(),
@@ -791,6 +800,18 @@ impl CatalogCoordinator {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The containerd provider, when it owns the function.
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    fn containerd_backend(&self, name: &str) -> Option<ContainerdDriver<'_>> {
+        let config = self.containerd.as_deref()?;
+        (self.lock_registry().deployment_backend(name) == Some(CONTAINERD_BACKEND_ID)).then_some(
+            ContainerdDriver {
+                config,
+                admission: self.invocation.containerd_admission.as_ref(),
+            },
+        )
     }
 
     #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
@@ -1073,7 +1094,8 @@ impl CatalogCoordinator {
             feature = "containerd-backend",
         ))]
         if let Mutation::SetCpu { name, limit } = &mutation {
-            return self.run_cpu(name, limit).await;
+            // Kept out of the future of every other mutation, like a scale.
+            return Box::pin(self.run_cpu(name, limit)).await;
         }
         #[cfg(any(
             feature = "k8s-deployment-provider",
@@ -1533,6 +1555,22 @@ impl CatalogCoordinator {
                 .set_cpu(&entry.effective_spec())
                 .await
                 .map_err(|reason| cpu_failure(name, reason))?;
+            return Ok(MutationOutcome::Function(response));
+        }
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Some(provider) = self.containerd_backend(name) {
+            JournaledLifecycle::validate_cpu(&provider, limit).map_err(invalid_cpu)?;
+            self.save_cpu(name, limit).await?;
+            entry.deployment_metadata.desired_cpu = Some(limit.clone());
+            let objects = &entry.deployment_metadata.deployment_objects;
+            JournaledLifecycle::set_cpu(
+                &provider,
+                &entry.effective_spec(),
+                objects,
+                self.limits.max_bytes,
+            )
+            .await
+            .map_err(|reason| cpu_failure(name, reason))?;
             return Ok(MutationOutcome::Function(response));
         }
         let _ = (&mut entry, response, limit);

@@ -29,9 +29,9 @@ use std::{
 
 use nanofaas_containerd_transport_probe::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
-    MountedUserError, OciProcessOverrides, Runtime, RuntimeOptions, Snapshot, SnapshotError, Task,
-    TaskError, TaskObservation, TaskStatus, compose_oci_spec_any, release_scratch_mountpoint,
-    resolve_user_in_overlayfs_mount,
+    MountedUserError, OciProcessOverrides, OciResourceSettings, Runtime, RuntimeOptions, Snapshot,
+    SnapshotError, Task, TaskError, TaskObservation, TaskStatus, compose_oci_spec_any,
+    release_scratch_mountpoint, resolve_user_in_overlayfs_mount, stored_cpu_quota, with_cpu,
 };
 use nanofaas_protocol::ResourceSpec;
 
@@ -331,6 +331,8 @@ pub enum CleanupFailure {
     InvalidNamespace,
     /// The metadata check failed, including a foreign or malformed record.
     Metadata(MetadataError),
+    /// The stored runtime specification cannot be read.
+    Spec(io::Error),
     Snapshot(SnapshotError),
     Lease(LeaseError),
     /// No owned metadata exists, but a task still uses this container id.
@@ -348,6 +350,7 @@ impl fmt::Display for CleanupFailure {
         match self {
             Self::InvalidNamespace => out.write_str("invalid containerd namespace"),
             Self::Metadata(error) => write!(out, "container metadata operation failed ({error})"),
+            Self::Spec(error) => write!(out, "invalid stored runtime specification ({error})"),
             Self::Snapshot(error) => write!(out, "snapshot cleanup failed ({error})"),
             Self::Lease(error) => write!(out, "lease cleanup failed ({error})"),
             Self::MetadataAbsentTaskPresent => {
@@ -368,6 +371,7 @@ impl std::error::Error for CleanupFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Metadata(error) => Some(error),
+            Self::Spec(error) => Some(error),
             Self::Snapshot(error) => Some(error),
             Self::Lease(error) => Some(error),
             Self::Task(error) => Some(error),
@@ -433,6 +437,77 @@ pub async fn quiesce_owned_task(
         Ok(Some(_)) => Err(CleanupFailure::TaskStillPresent),
         Err(error) => Err(CleanupFailure::Task(error)),
     }
+}
+
+/// Change the CPU of one attempt without restarting its task. `false` when it
+/// has no container.
+///
+/// The task comes first: a value the runtime refuses must not wait in the
+/// stored spec for a later start. Without a live task only the spec changes.
+pub async fn update_cpu(
+    client: &Client,
+    request: CleanupRequest<'_>,
+    resources: OciResourceSettings,
+) -> Result<bool, CleanupFailure> {
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| CleanupFailure::InvalidNamespace)?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(CleanupFailure::Metadata)?;
+    let task = Task::new(&namespace, request.container_id).map_err(CleanupFailure::Task)?;
+    let Some(container) = record
+        .observe_owned(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Metadata)?
+    else {
+        return Ok(false);
+    };
+    let (spec, change) =
+        with_cpu(&container.spec.unwrap_or_default(), resources).map_err(CleanupFailure::Spec)?;
+    let live = task
+        .observe(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Task)?
+        .is_some_and(|task| task.status != TaskStatus::Stopped);
+    if live {
+        task.update(client, change, request.timeout)
+            .await
+            .map_err(CleanupFailure::Task)?;
+    }
+    record
+        .update_spec(client, spec, request.timeout)
+        .await
+        .map_err(CleanupFailure::Metadata)?;
+    Ok(true)
+}
+
+/// The CPU quota in the stored spec of one attempt, if it has a container.
+pub async fn stored_quota(
+    client: &Client,
+    request: CleanupRequest<'_>,
+) -> Result<Option<i64>, CleanupFailure> {
+    let namespace = request
+        .namespace
+        .parse()
+        .map_err(|_| CleanupFailure::InvalidNamespace)?;
+    let record = ContainerRecord::new(
+        &namespace,
+        request.container_id,
+        request.snapshot_id,
+        request.owner,
+    )
+    .map_err(CleanupFailure::Metadata)?;
+    let container = record
+        .observe_owned(client, request.timeout)
+        .await
+        .map_err(CleanupFailure::Metadata)?;
+    Ok(container.and_then(|container| stored_cpu_quota(&container.spec?)))
 }
 
 async fn owned_task_status(
