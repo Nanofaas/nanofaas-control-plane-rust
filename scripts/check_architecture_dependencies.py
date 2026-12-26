@@ -335,7 +335,7 @@ class ViolationFixtures(unittest.TestCase):
         profiles = list(feature_matrix(policy, ROOT))
         self.assertIn((provider,), profiles)
         self.assertFalse(any(provider in profile and {docker, kubernetes}.intersection(profile) for profile in profiles))
-        packages = ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"]
+        packages = ["containerd-client", "nanofaas-containerd", "reqwest"]
         self.assertEqual(forbidden(packages, policy, (provider,)), [])
         self.assertEqual(forbidden(packages, policy, (docker,)), sorted(packages[:2]))
         self.assertEqual(forbidden(packages, policy, (kubernetes,)), sorted(packages))

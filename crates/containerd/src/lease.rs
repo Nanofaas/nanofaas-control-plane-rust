@@ -20,13 +20,13 @@ use containerd_client::{
     tonic::{Code, metadata::AsciiMetadataValue},
 };
 
-const OWNER_LABEL: &str = "io.nanofaas.lease-owner";
+use crate::owner::{Owner, OwnerLabel};
 
 /// One uniquely identified lease in a namespace.
 pub struct LeaseRecord<'a> {
     namespace: &'a AsciiMetadataValue,
     id: &'a str,
-    owner: String,
+    owner: OwnerLabel,
 }
 
 #[derive(Debug)]
@@ -62,7 +62,7 @@ impl<'a> LeaseRecord<'a> {
     pub fn new(
         namespace: &'a AsciiMetadataValue,
         id: &'a str,
-        owner: [u8; 16],
+        owner: Owner<'_>,
     ) -> Result<Self, LeaseError> {
         if !namespace
             .to_str()
@@ -74,7 +74,7 @@ impl<'a> LeaseRecord<'a> {
         Ok(Self {
             namespace,
             id,
-            owner: format!("{:032x}", u128::from_be_bytes(owner)),
+            owner: owner.label("lease"),
         })
     }
 
@@ -86,7 +86,7 @@ impl<'a> LeaseRecord<'a> {
             self.namespace,
             CreateRequest {
                 id: self.id.to_owned(),
-                labels: HashMap::from([(OWNER_LABEL.to_owned(), self.owner.clone())]),
+                labels: HashMap::from([self.owner.entry()]),
             },
             timeout,
         )
@@ -98,7 +98,7 @@ impl<'a> LeaseRecord<'a> {
         if lease.id != self.id {
             return Err(LeaseError::InconsistentResponse);
         }
-        if lease.labels.get(OWNER_LABEL).map(String::as_str) != Some(self.owner.as_str()) {
+        if !self.owner.marks(&lease.labels) {
             return Err(LeaseError::OwnershipMismatch);
         }
         Ok(())
@@ -131,7 +131,7 @@ impl<'a> LeaseRecord<'a> {
             [lease] if lease.id == self.id => lease,
             _ => return Err(LeaseError::InconsistentResponse),
         };
-        if lease.labels.get(OWNER_LABEL).map(String::as_str) != Some(self.owner.as_str()) {
+        if !self.owner.marks(&lease.labels) {
             return Err(LeaseError::OwnershipMismatch);
         }
         let request = crate::request(
@@ -188,11 +188,16 @@ mod tests {
     use prost::Message;
     use tokio::net::UnixListener;
 
-    use super::{LeaseError, LeaseRecord, OWNER_LABEL};
+    use super::{LeaseError, LeaseRecord};
 
     const CREATE: &str = "/containerd.services.leases.v1.Leases/Create";
     const LIST: &str = "/containerd.services.leases.v1.Leases/List";
     const DELETE: &str = "/containerd.services.leases.v1.Leases/Delete";
+    const OWNER_LABEL: &str = "org.example.lease-owner";
+    const OWNED: crate::Owner = crate::Owner {
+        label_prefix: "org.example",
+        token: [1; 16],
+    };
     const OWNER: &str = "01010101010101010101010101010101";
     const ID: &str = "nanofaas-task-test-lease";
     const FILTER: &str = "id==nanofaas-task-test-lease";
@@ -244,7 +249,7 @@ mod tests {
     }
 
     fn record<'a>(namespace: &'a AsciiMetadataValue, id: &'a str) -> LeaseRecord<'a> {
-        LeaseRecord::new(namespace, id, [1; 16]).unwrap()
+        LeaseRecord::new(namespace, id, OWNED).unwrap()
     }
 
     #[test]
@@ -252,7 +257,7 @@ mod tests {
         let namespace: AsciiMetadataValue = "edge".parse().unwrap();
         let blank: AsciiMetadataValue = " ".parse().unwrap();
         assert!(matches!(
-            LeaseRecord::new(&blank, ID, [1; 16]),
+            LeaseRecord::new(&blank, ID, OWNED),
             Err(LeaseError::InvalidIdentity)
         ));
         for id in [
@@ -260,13 +265,13 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    LeaseRecord::new(&namespace, id, [1; 16]),
+                    LeaseRecord::new(&namespace, id, OWNED),
                     Err(LeaseError::InvalidIdentity)
                 ),
                 "{id:?} must be rejected"
             );
         }
-        LeaseRecord::new(&namespace, ID, [1; 16]).unwrap();
+        LeaseRecord::new(&namespace, ID, OWNED).unwrap();
     }
 
     #[tokio::test]

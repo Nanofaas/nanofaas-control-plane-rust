@@ -13,7 +13,7 @@ from selected_host_paths import HOSTS, MODULES, host_paths, module_owner
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_CRATES = (*HOSTS.values(), Path("xtask"), Path("platform/libs/scheduler"))
 # Generated host compositions supply this probe crate to the provider adapter.
-HOST_ADAPTER_IMPORTS = {"nanofaas_containerd_transport_probe"}
+HOST_ADAPTER_IMPORTS = {"nanofaas_containerd"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
 
 
@@ -238,7 +238,7 @@ def self_test() -> bool:
                 print(f"self-test passed: {label}")
         finally:
             temp.cleanup()
-    temp, root = fixture(module_source="use nanofaas_containerd_transport_probe::Client;\n")
+    temp, root = fixture(module_source="use nanofaas_containerd::Client;\n")
     try:
         if check(root, ["sample"]):
             print("self-test failed: generated host adapter import was rejected", file=sys.stderr)

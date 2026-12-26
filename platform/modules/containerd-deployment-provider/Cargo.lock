@@ -745,28 +745,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
-name = "nanofaas-containerd-deployment-provider"
-version = "0.1.0"
-dependencies = [
- "nanofaas-containerd-transport-probe",
- "nanofaas-core-api",
- "nanofaas-core-services",
- "nanofaas-execution-runtime",
- "nanofaas-protocol",
- "rand",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "nanofaas-containerd-transport-probe"
+name = "nanofaas-containerd"
 version = "0.1.0"
 dependencies = [
  "containerd-client",
  "prost",
  "prost-types",
  "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "nanofaas-containerd-deployment-provider"
+version = "0.1.0"
+dependencies = [
+ "nanofaas-containerd",
+ "nanofaas-core-api",
+ "nanofaas-core-services",
+ "nanofaas-execution-runtime",
+ "nanofaas-protocol",
+ "rand",
  "serde",
  "serde_json",
  "tokio",

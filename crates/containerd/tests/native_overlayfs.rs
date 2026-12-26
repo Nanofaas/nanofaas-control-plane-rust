@@ -6,11 +6,18 @@ use containerd_client::{
     tonic::Request,
     types::Platform,
 };
-use nanofaas_containerd_transport_probe::{Snapshot, load_image, pull_overlayfs};
+use nanofaas_containerd::{Owner, Snapshot, load_image, pull_overlayfs};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const IMAGE: &str = "registry.invalid/nanofaas/probe:fixture";
 const SINGLE_IMAGE: &str = "registry.invalid/nanofaas/probe:single";
+
+fn owner(byte: u8) -> Owner<'static> {
+    Owner {
+        label_prefix: "org.example",
+        token: [byte; 16],
+    }
+}
 
 // Run through tests/native-overlayfs.sh, which owns the daemon and registry.
 #[tokio::test]
@@ -103,7 +110,7 @@ async fn pulls_and_prepares_an_owned_overlayfs_snapshot() {
         .insert("containerd-namespace", namespace.clone());
     lease.set_timeout(TIMEOUT);
     client.leases().create(lease).await.unwrap();
-    let snapshot = Snapshot::new("nanofaas-test", "example-r1", &parent, [1; 16]).unwrap();
+    let snapshot = Snapshot::new("nanofaas-test", "example-r1", &parent, owner(1)).unwrap();
     let mounts = snapshot.prepare(&client, lease_id, TIMEOUT).await.unwrap();
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].r#type, "overlay");
@@ -122,10 +129,10 @@ async fn pulls_and_prepares_an_owned_overlayfs_snapshot() {
     assert!(resources.resources.iter().any(|resource| {
         resource.id == "example-r1" && resource.r#type == "snapshots/overlayfs"
     }));
-    let foreign = Snapshot::new("nanofaas-test", "example-r1", &parent, [2; 16]).unwrap();
+    let foreign = Snapshot::new("nanofaas-test", "example-r1", &parent, owner(2)).unwrap();
     assert!(matches!(
         foreign.remove_checked(&client, TIMEOUT).await,
-        Err(nanofaas_containerd_transport_probe::SnapshotError::OwnershipMismatch)
+        Err(nanofaas_containerd::SnapshotError::OwnershipMismatch)
     ));
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();

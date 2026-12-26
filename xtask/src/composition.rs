@@ -141,6 +141,7 @@ impl Composition {
             "xtask",
             "platform/control-plane/core",
             "platform/libs",
+            "crates/containerd",
             "crates/protocol",
             "crates/scalecube-wire",
             "tools",

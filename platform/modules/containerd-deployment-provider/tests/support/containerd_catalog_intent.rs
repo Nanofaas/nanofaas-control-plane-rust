@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     ContainerRecord, OciProcessOverrides, Task, TaskStatus, connect_version,
 };
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
@@ -25,6 +25,7 @@ use crate::{
         AttemptIdentity, AttemptIntent, AttemptPhase, AttemptRecord, AttemptsRecord, RecordError,
         RecoveryLocation, read, read_single, store, store_single,
     },
+    containerd_replica::owner,
     deployment_result::{CONTAINERD_ATTEMPT_RECORD_KEY, CONTAINERD_BACKEND_ID},
     invocation::InvocationShared,
     registry::{DispatchLookup, Registry, RegistryError},
@@ -189,8 +190,13 @@ pub(crate) async fn verify_pending_catalog(fixture: &Path, config: &ContainerdCo
         .unwrap();
         assert_eq!(record.phase, AttemptPhase::Pending);
         let id = &record.identity;
-        let metadata =
-            ContainerRecord::new(&namespace, &id.container_id, &id.snapshot_key, id.token).unwrap();
+        let metadata = ContainerRecord::new(
+            &namespace,
+            &id.container_id,
+            &id.snapshot_key,
+            crate::containerd_replica::owner(id.token),
+        )
+        .unwrap();
         let task = Task::new(&namespace, &id.container_id).unwrap();
         assert!(
             metadata
@@ -784,10 +790,10 @@ pub(crate) async fn verify_published_startup(
         &namespace,
         &identity.container_id,
         &identity.snapshot_key,
-        identity.token,
+        owner(identity.token),
     )
     .unwrap();
-    let cgroup_path = |container: nanofaas_containerd_transport_probe::Container| {
+    let cgroup_path = |container: nanofaas_containerd::Container| {
         let spec = container
             .spec
             .expect("the daemon stores the OCI specification");
@@ -851,7 +857,7 @@ pub(crate) async fn verify_published_startup(
         &namespace,
         &untracked_id.container_id,
         &untracked_id.snapshot_key,
-        untracked_id.token,
+        owner(untracked_id.token),
     )
     .unwrap();
     let untracked_before = untracked_task
@@ -2154,7 +2160,7 @@ async fn verify_multi_replica_delete_with_fault(
             &namespace,
             &identity.container_id,
             &identity.snapshot_key,
-            identity.token,
+            owner(identity.token),
         )
         .unwrap();
         assert_eq!(
@@ -2292,7 +2298,7 @@ pub(crate) async fn verify_failed_start_cleanup(
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     use axum::{body::Body, http::Request};
-    use nanofaas_containerd_transport_probe::first_task_address;
+    use nanofaas_containerd::first_task_address;
     use tower::ServiceExt;
 
     use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
@@ -2482,8 +2488,13 @@ exec "$fixture/real-bridge" "$@"
     )
     .await
     .unwrap();
-    let metadata =
-        ContainerRecord::new(&namespace, &id.container_id, &id.snapshot_key, id.token).unwrap();
+    let metadata = ContainerRecord::new(
+        &namespace,
+        &id.container_id,
+        &id.snapshot_key,
+        owner(id.token),
+    )
+    .unwrap();
     assert!(
         metadata
             .observe_owned(&client, config.timeout)

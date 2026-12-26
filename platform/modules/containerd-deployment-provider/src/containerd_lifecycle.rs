@@ -12,7 +12,7 @@ use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, sleep, timeout_at};
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     Client, ImageConfigError, ImageProcess, OciProcessOverrides, Platform, RuntimeOptions,
     TransferError, connect_version, load_image, pull_overlayfs,
 };
@@ -1237,7 +1237,7 @@ fn owned_process_overrides<'a>(
 #[cfg(test)]
 #[test]
 fn configured_cpuset_reaches_the_oci_cpu_resources() {
-    use nanofaas_containerd_transport_probe::{ImageUser, compose_oci_spec_any};
+    use nanofaas_containerd::{ImageUser, compose_oci_spec_any};
 
     let placement = "user.slice:nanofaas:nanofaas-test";
     for (cpuset, per_attempt, expected) in [
@@ -1290,7 +1290,7 @@ fn replica_cgroups_path_distinguishes_systemd_and_cgroupfs() {
 #[cfg(test)]
 #[test]
 fn containerd_systemd_scopes_are_distinct_and_survive_catalog_reload() {
-    use nanofaas_containerd_transport_probe::{ImageUser, compose_oci_spec_any};
+    use nanofaas_containerd::{ImageUser, compose_oci_spec_any};
     use std::collections::BTreeSet;
 
     let location = RecoveryLocation {
@@ -2319,13 +2319,10 @@ async fn ready_endpoint(
 #[test]
 fn containerd_brackets_ipv6_endpoint_from_a_cni_result() {
     let result = serde_json::json!({"ips": [{"address": "fd00::2/64"}]});
-    let address = nanofaas_containerd_transport_probe::first_task_address(
-        &result,
-        Path::new("/run/netns/replica"),
-        "eth0",
-    )
-    .unwrap()
-    .expect("CNI result must yield a replica address");
+    let address =
+        nanofaas_containerd::first_task_address(&result, Path::new("/run/netns/replica"), "eth0")
+            .unwrap()
+            .expect("CNI result must yield a replica address");
     assert_eq!(
         host_url(address.to_canonical(), FUNCTION_PORT),
         "http://[fd00::2]:8080"

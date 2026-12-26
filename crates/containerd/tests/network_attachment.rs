@@ -1,6 +1,6 @@
 use std::{net::IpAddr, path::Path};
 
-use nanofaas_containerd_transport_probe::first_task_address;
+use nanofaas_containerd::first_task_address;
 use serde_json::json;
 
 #[test]

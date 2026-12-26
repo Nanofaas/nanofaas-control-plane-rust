@@ -7,7 +7,7 @@
 //! registration validation; this conversion rejects negative input defensively
 //! without normalizing it.
 
-use nanofaas_containerd_transport_probe::OciResourceSettings;
+use nanofaas_containerd::OciResourceSettings;
 use nanofaas_protocol::ResourceSpec;
 
 use nanofaas_execution_runtime::cpu_quantity::{CpuQuantityError, millicores};

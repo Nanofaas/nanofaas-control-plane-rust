@@ -1,9 +1,14 @@
 [package]
-name = "nanofaas-containerd-transport-probe"
+name = "nanofaas-containerd"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false
+description = "containerd operations used by the NanoFaaS containerd provider"
+
+[[bin]]
+name = "containerd-probe"
+path = "src/main.rs"
 
 [dependencies]
 containerd-client = "=0.9.0"

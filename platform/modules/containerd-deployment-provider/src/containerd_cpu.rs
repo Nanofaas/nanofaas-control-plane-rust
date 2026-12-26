@@ -4,7 +4,7 @@
 use super::{AttemptPhase, ContainerdDriver, catalog_record};
 use crate::containerd_replica::{stored_quota, update_cpu};
 use crate::containerd_resources::oci_resource_settings;
-use nanofaas_containerd_transport_probe::OciResourceSettings;
+use nanofaas_containerd::OciResourceSettings;
 use nanofaas_execution_runtime::cpu_quantity::check_container_limit;
 use nanofaas_execution_runtime::deployment::CpuStatus;
 use nanofaas_protocol::FunctionSpec;

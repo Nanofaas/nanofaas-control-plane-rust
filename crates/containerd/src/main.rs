@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use containerd_client::services::v1::{GetRequest, ListContainersRequest};
 use containerd_client::tonic::{Code, Request, metadata::AsciiMetadataValue};
-use nanofaas_containerd_transport_probe::connect_version;
+use nanofaas_containerd::connect_version;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 

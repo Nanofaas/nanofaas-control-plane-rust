@@ -160,7 +160,7 @@ i due report. Sul totale disgiunto, **67.625/74.347 righe (90,96%)**.
 Per riprodurre la misura, installare `cargo-llvm-cov` e
 `llvm-tools-preview`, rendere `protoc` disponibile a Cargo, esportare i
 percorsi dei tool descritti nella
-[fixture containerd](../../tools/containerd-transport-probe/README.md#riavvio-del-daemon-con-cgroup-delegato)
+[fixture containerd](../../crates/containerd/README.md#riavvio-del-daemon-con-cgroup-delegato)
 e usare l’eseguibile dell’SDK originale. BusyBox deve essere statico
 e leggibile dal namespace della prova. Per l’host con linker Zig
 vale lo [shim già documentato](../architecture/tool-evaluation.md#reproduction-without-private-local-files).
@@ -179,7 +179,7 @@ stata eseguita in almeno una composizione. Le prove native contribuiscono
 al target LLVM del workspace cui appartengono.
 
 `product-lines.json` classifica come prodotto i sorgenti Rust sotto
-`crates/`, `xtask/` e `tools/containerd-transport-probe/`. Conta a parte
+`crates/` e `xtask/`. Conta a parte
 `tests/`, `benches/` e gli item inline riconosciuti da `syn` come esclusivi
 del test harness. Distingue gli item condizionati da `test` da quelli che
 possono compilare con una feature anche fuori dal test harness. Il report

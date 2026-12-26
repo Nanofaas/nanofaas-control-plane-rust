@@ -1,4 +1,4 @@
-use nanofaas_containerd_transport_probe::{ImageUserError, resolve_image_user};
+use nanofaas_containerd::{ImageUserError, resolve_image_user};
 
 const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1001::/app:/bin/sh\n";
 const GROUP: &str = "root:x:0:\nprimary:x:1001:app\nstaff:x:1002:app\nvideo:x:1003:other,app\n";
@@ -54,7 +54,7 @@ fn unknown_or_invalid_explicit_user_never_becomes_root() {
 fn finds_image_accounts_without_following_symlinks_out_of_rootfs() {
     use std::{fs, io::ErrorKind, os::unix::fs::symlink};
 
-    use nanofaas_containerd_transport_probe::resolve_rootfs_user;
+    use nanofaas_containerd::resolve_rootfs_user;
 
     let fixture = std::env::temp_dir().join(format!("nanofaas-oci-user-{}", std::process::id()));
     let image = fixture.join("image");

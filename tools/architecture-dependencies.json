@@ -33,8 +33,8 @@
     "concurrency-control": ["async-queue", "sync-queue"]
   },
   "provider_packages": {
-    "containerd-backend": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
-    "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd-transport-probe", "reqwest"],
+    "containerd-backend": ["containerd-client", "nanofaas-containerd", "reqwest"],
+    "containerd-deployment-provider": ["containerd-client", "nanofaas-containerd", "reqwest"],
     "container-deployment-provider": ["reqwest"],
     "forecasting": ["jiff", "jiff-core", "nanofaas-forecasting-math"],
     "p2p-discovery": ["jiff", "jiff-core", "nanofaas-scalecube-wire", "serde-saphyr"],
@@ -63,7 +63,7 @@
     "kube-core",
     "kube-runtime",
     "k8s-openapi",
-    "nanofaas-containerd-transport-probe",
+    "nanofaas-containerd",
     "nanofaas-forecasting-math",
     "nanofaas-scalecube-wire",
     "reqwest",

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     with tempfile.TemporaryDirectory(prefix="nanofaas-architecture-") as directory:
         root = Path(directory)
-        for folder in ("crates", "platform", "xtask", "tools/containerd-transport-probe"):
+        for folder in ("crates", "platform", "xtask"):
             shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("target", ".git"))
         source = (ROOT / "Cargo.toml").read_text()
         workspace = tomllib.loads(source)["workspace"]

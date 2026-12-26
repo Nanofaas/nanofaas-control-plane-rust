@@ -24,7 +24,7 @@ La prova nativa con IP mancante usa `native-delegated.sh` con
 `NANOFAAS_NATIVE_CONTROL_PLANE=1` e `NANOFAAS_NATIVE_ONE_SHOT_ROOTFS`
 impostato al rootfs della fixture SDK. Servono BusyBox statico, crun con
 le sue librerie, i plugin CNI e `iptables` nel PATH.
-[Configurazione della fixture containerd](../../../tools/containerd-transport-probe/README.md)
+[Configurazione della fixture containerd](../../../crates/containerd/README.md)
 
 Serve `protoc` sul PATH oppure il percorso del compilatore in `PROTOC`.
 Per le fixture con socket Unix, usare un `TMPDIR` corto. Un alias
@@ -45,5 +45,5 @@ Nel checkout Rust:
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features containerd-deployment-provider --lib containerd
-cargo test --manifest-path tools/containerd-transport-probe/Cargo.toml --locked --offline
+cargo test --manifest-path crates/containerd/Cargo.toml --locked --offline
 ```

@@ -9,7 +9,7 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use nanofaas_containerd_transport_probe::{ContainerRecord, Task, TaskStatus, connect_version};
+use nanofaas_containerd::{ContainerRecord, Task, TaskStatus, connect_version};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -18,6 +18,7 @@ use crate::{
     catalog::{Catalog, CatalogEntry, CatalogLimits, test_hooks::FaultPoint},
     containerd_lifecycle::{ContainerdConfig, recover_desired_membership},
     containerd_recovery::{AttemptIntent, AttemptPhase, AttemptRecord, read},
+    containerd_replica::owner,
     deployment_result::CONTAINERD_BACKEND_ID,
     registry::DispatchLookup,
 };
@@ -113,7 +114,7 @@ async fn shutdown(state: AppState) {
 }
 
 async fn running_pid(
-    client: &nanofaas_containerd_transport_probe::Client,
+    client: &nanofaas_containerd::Client,
     namespace: &str,
     attempt: &AttemptRecord,
     timeout: std::time::Duration,
@@ -123,7 +124,7 @@ async fn running_pid(
         &namespace,
         &attempt.identity.container_id,
         &attempt.identity.snapshot_key,
-        attempt.identity.token,
+        owner(attempt.identity.token),
     )
     .unwrap();
     assert!(
@@ -145,7 +146,7 @@ async fn running_pid(
 }
 
 async fn assert_task_gone(
-    client: &nanofaas_containerd_transport_probe::Client,
+    client: &nanofaas_containerd::Client,
     namespace: &str,
     attempt: &AttemptRecord,
     timeout: std::time::Duration,
@@ -155,7 +156,7 @@ async fn assert_task_gone(
         &namespace,
         &attempt.identity.container_id,
         &attempt.identity.snapshot_key,
-        attempt.identity.token,
+        owner(attempt.identity.token),
     )
     .unwrap();
     assert!(
@@ -274,12 +275,17 @@ fi
     .await
     .unwrap();
     assert!(
-        ContainerRecord::new(&namespace, &id, &id, owner)
-            .unwrap()
-            .observe_owned(&client, config.timeout)
-            .await
-            .unwrap()
-            .is_none()
+        ContainerRecord::new(
+            &namespace,
+            &id,
+            &id,
+            crate::containerd_replica::owner(owner)
+        )
+        .unwrap()
+        .observe_owned(&client, config.timeout)
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(
         Task::new(&namespace, &id)

@@ -78,7 +78,7 @@ container-deployment-provider = [
 containerd-deployment-provider = ["containerd-backend"]
 # Linux-only containerd runtime and CNI lifecycle.
 containerd-backend = [
-    "dep:nanofaas-containerd-transport-probe",
+    "dep:nanofaas-containerd",
     "dep:reqwest",
     "nanofaas-execution-runtime/journaled-deployment",
     "nanofaas-execution-runtime/bounded-command",
@@ -165,7 +165,7 @@ libc = "0.2"
 # optional `containerd-backend` feature is selected, so `containerd-client`
 # stays out of the core, Kubernetes and Docker normal/build graphs.
 [target.'cfg(target_os = "linux")'.dependencies]
-nanofaas-containerd-transport-probe = { path = "../../../tools/containerd-transport-probe", optional = true }
+nanofaas-containerd = { path = "../../../crates/containerd", optional = true }
 
 [dev-dependencies]
 # Integration tests launch the Cargo-built child process. Enable its test

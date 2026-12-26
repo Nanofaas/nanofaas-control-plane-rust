@@ -27,10 +27,10 @@ use std::{
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
-    MountedUserError, OciProcessOverrides, OciResourceSettings, Runtime, RuntimeOptions, Snapshot,
-    SnapshotError, Task, TaskError, TaskObservation, TaskStatus, compose_oci_spec_any,
+    MountedUserError, OciProcessOverrides, OciResourceSettings, Owner, Runtime, RuntimeOptions,
+    Snapshot, SnapshotError, Task, TaskError, TaskObservation, TaskStatus, compose_oci_spec_any,
     release_scratch_mountpoint, resolve_user_in_overlayfs_mount, stored_cpu_quota, with_cpu,
 };
 use nanofaas_protocol::ResourceSpec;
@@ -42,6 +42,15 @@ use crate::containerd_resources::{ContainerdResourceError, oci_resource_settings
 
 const SNAPSHOTTER: &str = "overlayfs";
 const RUNTIME_NAME: &str = "io.containerd.runc.v2";
+
+/// Marks the resources of one attempt. A later version must keep the prefix, or
+/// it would not recognize the replicas that are already running.
+pub fn owner(token: [u8; 16]) -> Owner<'static> {
+    Owner {
+        label_prefix: "io.nanofaas",
+        token,
+    }
+}
 
 /// Caller-owned identities and inputs for one launch attempt.
 pub struct LaunchRequest<'a> {
@@ -176,20 +185,20 @@ pub async fn launch(
     let resources = oci_resource_settings(request.resources)
         .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Resources(error)))?;
 
-    let lease = LeaseRecord::new(&namespace, request.lease_id, request.owner)
+    let lease = LeaseRecord::new(&namespace, request.lease_id, owner(request.owner))
         .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Lease(error)))?;
     let snapshot = Snapshot::new(
         request.namespace,
         request.snapshot_id,
         request.snapshot_parent,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Snapshot(error)))?;
     let record = ContainerRecord::new(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(|error| LaunchError::new(MayExist::default(), LaunchFailure::Metadata(error)))?;
     let task = Task::new(&namespace, request.container_id)
@@ -405,7 +414,7 @@ pub async fn quiesce_owned_task(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(CleanupFailure::Metadata)?;
     let task = Task::new(&namespace, request.container_id).map_err(CleanupFailure::Task)?;
@@ -457,7 +466,7 @@ pub async fn update_cpu(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(CleanupFailure::Metadata)?;
     let task = Task::new(&namespace, request.container_id).map_err(CleanupFailure::Task)?;
@@ -500,7 +509,7 @@ pub async fn stored_quota(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(CleanupFailure::Metadata)?;
     let container = record
@@ -548,18 +557,18 @@ pub async fn release_runtime_artifacts(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(CleanupFailure::Metadata)?;
     let snapshot = Snapshot::new(
         request.namespace,
         request.snapshot_id,
         snapshot_parent,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(CleanupFailure::Snapshot)?;
-    let lease =
-        LeaseRecord::new(&namespace, lease_id, request.owner).map_err(CleanupFailure::Lease)?;
+    let lease = LeaseRecord::new(&namespace, lease_id, owner(request.owner))
+        .map_err(CleanupFailure::Lease)?;
 
     record
         .remove_checked(client, request.timeout)
@@ -706,7 +715,7 @@ pub async fn observe_running_attempt(
         &namespace,
         request.container_id,
         request.snapshot_id,
-        request.owner,
+        owner(request.owner),
     )
     .map_err(|error| AttemptError::ObserveTask(CleanupFailure::Metadata(error)))?;
     let task = Task::new(&namespace, request.container_id)
