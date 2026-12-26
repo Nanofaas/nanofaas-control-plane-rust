@@ -13,7 +13,7 @@ use containerd_client::{
     },
     types::{Descriptor, Platform},
 };
-use nanofaas_containerd_transport_probe::{Client, ImageConfigError, load_image};
+use nanofaas_containerd::{Client, ImageConfigError, load_image};
 use prost::Message;
 use serde_json::json;
 use tokio::net::UnixListener;

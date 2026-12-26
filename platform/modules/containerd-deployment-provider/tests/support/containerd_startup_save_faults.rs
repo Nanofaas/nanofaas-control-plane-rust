@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use nanofaas_containerd_transport_probe::{Task, TaskStatus, connect_version};
+use nanofaas_containerd::{Task, TaskStatus, connect_version};
 use serde_json::json;
 use tower::ServiceExt;
 

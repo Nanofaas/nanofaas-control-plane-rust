@@ -5,7 +5,7 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use axum::{body::Body, http::Request};
-use nanofaas_containerd_transport_probe::{Task, TaskStatus, connect_version};
+use nanofaas_containerd::{Task, TaskStatus, connect_version};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

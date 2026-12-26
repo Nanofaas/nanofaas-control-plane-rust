@@ -312,10 +312,7 @@ pub fn core_dependency_check(
         .iter()
         .filter(|package| {
             let name = package.as_str();
-            let reviewed_containerd = matches!(
-                name,
-                "containerd-client" | "nanofaas-containerd-transport-probe"
-            );
+            let reviewed_containerd = matches!(name, "containerd-client" | "nanofaas-containerd");
             FORBIDDEN_CORE_PACKAGES.contains(&name)
                 || (reviewed_containerd && !containerd_enabled)
                 || (name.starts_with("containerd-") && !reviewed_containerd)
@@ -1127,7 +1124,7 @@ mod tests {
     fn only_the_selected_containerd_provider_allows_its_reviewed_packages() {
         let module = "containerd-deployment-provider";
         let requested = [module.to_string()];
-        let transport = ["containerd-client", "nanofaas-containerd-transport-probe"];
+        let transport = ["containerd-client", "nanofaas-containerd"];
         let mut packages: BTreeSet<_> = transport.into_iter().map(str::to_owned).collect();
         assert!(core_dependency_check(&packages, &requested).is_ok());
         for selection in [

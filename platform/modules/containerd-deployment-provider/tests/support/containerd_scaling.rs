@@ -9,7 +9,7 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use nanofaas_containerd_transport_probe::{ContainerRecord, Task, TaskStatus, connect_version};
+use nanofaas_containerd::{ContainerRecord, Task, TaskStatus, connect_version};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -113,7 +113,7 @@ async fn shutdown(state: AppState) {
 }
 
 async fn running_pid(
-    client: &nanofaas_containerd_transport_probe::Client,
+    client: &nanofaas_containerd::Client,
     namespace: &str,
     attempt: &AttemptRecord,
     timeout: std::time::Duration,
@@ -145,7 +145,7 @@ async fn running_pid(
 }
 
 async fn assert_task_gone(
-    client: &nanofaas_containerd_transport_probe::Client,
+    client: &nanofaas_containerd::Client,
     namespace: &str,
     attempt: &AttemptRecord,
     timeout: std::time::Duration,

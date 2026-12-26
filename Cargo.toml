@@ -1,6 +1,6 @@
 [workspace]
 members = ["platform/control-plane/core/execution-runtime", "platform/libs/scheduler", "platform/libs/forecasting", "platform/control-plane/core/core-api", "crates/protocol", "platform/control-plane/app", "crates/scalecube-wire", "crates/cli", "xtask", "platform/control-plane/core/core-services"]
-exclude = ["platform/modules", "tools/containerd-transport-probe", "target/one-shot-catalog"]
+exclude = ["platform/modules", "crates/containerd", "target/one-shot-catalog"]
 resolver = "2"
 
 [workspace.package]

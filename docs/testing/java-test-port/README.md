@@ -4825,7 +4825,7 @@ cargo test --locked --offline --no-default-features \
   un’altra invocazione con l’identità originale. La fixture
   usa un daemon, una rete e un cgroup locali isolati e
   richiede BusyBox statico.
-  [Prova nativa delegata](../../../tools/containerd-transport-probe/README.md#riavvio-del-daemon-con-cgroup-delegato)
+  [Prova nativa delegata](../../../crates/containerd/README.md#riavvio-del-daemon-con-cgroup-delegato)
 - Passano 40 test Rust di lifecycle gestito, quattro
   riferimenti JUnit di rollback e priorità e dieci regole
   architetturali. DeepSeek ha rivisto le fixture tramite

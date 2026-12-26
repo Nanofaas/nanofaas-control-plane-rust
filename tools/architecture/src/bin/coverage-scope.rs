@@ -99,9 +99,7 @@ fn product_component(path: &Path) -> Option<&str> {
     if let Ok(path) = path.strip_prefix("crates") {
         return path.components().next()?.as_os_str().to_str();
     }
-    ["xtask", "tools/containerd-transport-probe"]
-        .into_iter()
-        .find(|prefix| path.starts_with(prefix))
+    path.starts_with("xtask").then_some("xtask")
 }
 
 fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>> {

@@ -6,7 +6,7 @@ use containerd_client::{
     tonic::Request,
     types::Platform,
 };
-use nanofaas_containerd_transport_probe::{Snapshot, load_image, pull_overlayfs};
+use nanofaas_containerd::{Snapshot, load_image, pull_overlayfs};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const IMAGE: &str = "registry.invalid/nanofaas/probe:fixture";
@@ -125,7 +125,7 @@ async fn pulls_and_prepares_an_owned_overlayfs_snapshot() {
     let foreign = Snapshot::new("nanofaas-test", "example-r1", &parent, [2; 16]).unwrap();
     assert!(matches!(
         foreign.remove_checked(&client, TIMEOUT).await,
-        Err(nanofaas_containerd_transport_probe::SnapshotError::OwnershipMismatch)
+        Err(nanofaas_containerd::SnapshotError::OwnershipMismatch)
     ));
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();
     snapshot.remove_checked(&client, TIMEOUT).await.unwrap();

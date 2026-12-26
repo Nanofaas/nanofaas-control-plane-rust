@@ -1318,7 +1318,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nanofaas-containerd-transport-probe"
+name = "nanofaas-containerd"
 version = "0.1.0"
 dependencies = [
  "containerd-client",
@@ -1347,7 +1347,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "libc",
- "nanofaas-containerd-transport-probe",
+ "nanofaas-containerd",
  "nanofaas-control-plane",
  "nanofaas-core-api",
  "nanofaas-core-services",

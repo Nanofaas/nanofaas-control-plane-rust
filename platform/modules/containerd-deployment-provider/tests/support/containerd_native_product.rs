@@ -1,6 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     ContainerRecord, ImageProcess, MetadataError, MountedUserError, OciProcessOverrides,
     RuntimeOptions, Task, TaskStatus,
 };
@@ -20,7 +20,7 @@ async fn product_launch_on_native_daemon() {
     use crate::containerd_recovery::{
         AttemptIntent, AttemptPhase, RecordError, RecoveryLocation, read_single, store_single,
     };
-    use nanofaas_containerd_transport_probe::{
+    use nanofaas_containerd::{
         Platform, connect_version, first_task_address, load_image, pull_overlayfs,
     };
     use std::env;

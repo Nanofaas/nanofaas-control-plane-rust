@@ -25,6 +25,6 @@ Image config.User=1000:1001 -> OCI process.user=1000:1001
 Image config.User=app -> OCI process.user=0:0
 ```
 
-The [Rust runtime probe](../../containerd-transport-probe/README.md#prova-locale-del-task-con-crun)
+The [Rust runtime probe](../../../crates/containerd/README.md#prova-locale-del-task-con-crun)
 uses the selected snapshot's synthetic account files and asserts the UID,
 primary GID and supplementary group observed inside a real crun task.

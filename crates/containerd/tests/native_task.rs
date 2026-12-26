@@ -13,7 +13,7 @@ use containerd_client::{
     tonic::{Code, Request, metadata::AsciiMetadataValue},
     types::{Platform, v1::Status},
 };
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     ContainerRecord, LeaseError, LeaseRecord, MetadataError, OciProcessOverrides,
     OciResourceSettings, RuntimeOptions, Snapshot, Task, TaskStatus, compose_oci_spec_any,
     connect_version, first_task_address, load_image, pull_overlayfs, resolve_rootfs_user,
@@ -115,9 +115,9 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
     );
     let account = resolve_rootfs_user(&rootfs, Some("app"), 65_536);
     let user = resolve_rootfs_user(&rootfs, image.process.user.as_deref(), 65_536);
-    nanofaas_containerd_transport_probe::release_scratch_mountpoint(&rootfs).unwrap();
+    nanofaas_containerd::release_scratch_mountpoint(&rootfs).unwrap();
     assert!(!rootfs.exists());
-    nanofaas_containerd_transport_probe::release_scratch_mountpoint(&rootfs).unwrap();
+    nanofaas_containerd::release_scratch_mountpoint(&rootfs).unwrap();
     let account = account.unwrap();
     assert_eq!(
         (account.uid, account.gid, account.additional_gids),
@@ -331,7 +331,7 @@ async fn starts_an_image_process_and_removes_the_exited_task() {
 }
 
 fn observed_inventory(socket: &Path, daemon_version: &str) -> serde_json::Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_nanofaas-containerd-transport-probe"))
+    let output = Command::new(env!("CARGO_BIN_EXE_containerd-probe"))
         .arg(socket)
         .args([NAMESPACE, "--json"])
         .output()

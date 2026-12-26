@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use axum::{body::Body, http::Request};
-use nanofaas_containerd_transport_probe::{ContainerRecord, Task, TaskStatus, connect_version};
+use nanofaas_containerd::{ContainerRecord, Task, TaskStatus, connect_version};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -1395,7 +1395,7 @@ test -f "$fixture/allow-del"
 #[tokio::test]
 async fn containerd_delete_removes_only_the_owned_snapshot_when_runtime_is_absent() {
     use crate::containerd_recovery::{AttemptIdentity, AttemptRecord};
-    use nanofaas_containerd_transport_probe::MetadataError;
+    use nanofaas_containerd::MetadataError;
     use std::{
         sync::{
             Mutex,

@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     Client, Container, ContainerRecord, ImageProcess, LeaseError, LeaseRecord, MetadataError,
     MountedUserError, OciProcessOverrides, OciResourceSettings, Runtime, RuntimeOptions, Snapshot,
     SnapshotError, Task, TaskError, TaskObservation, TaskStatus, compose_oci_spec_any,

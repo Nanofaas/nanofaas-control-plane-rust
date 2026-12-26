@@ -37,5 +37,5 @@ descriptor and body mediaType: chainId=sha256:1111111111111111111111111111111111
 descriptor mediaType only: unsupported manifest media type:
 ```
 
-The [native containerd test](../../containerd-transport-probe/README.md#prova-locale-con-un-daemon)
+The [native containerd test](../../../crates/containerd/README.md#prova-locale-con-un-daemon)
 uses a multiarch index whose child manifests omit the body field.

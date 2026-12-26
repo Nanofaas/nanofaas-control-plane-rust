@@ -58,13 +58,13 @@ fixture SDK, che include scala, dispatch e recupero del catalogo.
 Se crun viene eseguito da un pacchetto
 estratto localmente, le librerie del pacchetto devono essere risolvibili
 dal runtime, inclusa `libyajl.so.2` per il binario usato qui.
-I [comandi delle fixture](../../../tools/containerd-transport-probe/README.md#prova-locale-della-catena-cni-in-rust)
+I [comandi delle fixture](../../../crates/containerd/README.md#prova-locale-della-catena-cni-in-rust)
 richiedono gli strumenti di rete nel `PATH`.
 
 ```sh
 cargo test --locked --offline -p nanofaas-control-plane --no-default-features \
   --features containerd-deployment-provider --lib containerd
-cargo test --manifest-path tools/containerd-transport-probe/Cargo.toml --locked --offline
+cargo test --manifest-path crates/containerd/Cargo.toml --locked --offline
 ```
 
 Il test sui pull secret usa una fixture gRPC locale. La validazione si

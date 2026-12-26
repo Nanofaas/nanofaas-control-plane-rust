@@ -178,7 +178,7 @@ creation, CNI and restart cleanup before accepting the transport. `nerdctl`
 already drives CNI and would introduce an executable prerequisite and its own
 network and lifecycle state. Check those differences against the rootless
 deployment before considering a public CLI adapter.
-[Reproducible transport probe](../../../tools/containerd-transport-probe/README.md) · [nerdctl rootless](https://github.com/containerd/nerdctl/blob/main/docs/rootless.md)
+[Reproducible transport probe](../../../crates/containerd/README.md) · [nerdctl rootless](https://github.com/containerd/nerdctl/blob/main/docs/rootless.md)
 
 The first protocol fixture covers version availability, namespace on every
 request, creation and CNI address discovery, failed start, and teardown that
@@ -210,7 +210,7 @@ With a delegated cgroup, the fixture verifies the configured CPU and memory
 attributes, restarts containerd, and confirms the same owner, PID and
 reachable address. The Rust address selector follows the CNI interface
 index and sandbox. The same fixture reproduces Java choosing a host-side
-address. [Runtime evidence](../../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/338)
+address. [Runtime evidence](../../../crates/containerd/README.md#prova-locale-del-task-con-crun) · [Java issue #338](https://github.com/Nanofaas/nanofaas-control-plane-java/issues/338)
 
 The native control-plane fixture joins the Rust network and task
 operations for one attempt and confirms that releasing it preserves a

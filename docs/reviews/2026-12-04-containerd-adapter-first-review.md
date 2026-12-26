@@ -36,7 +36,7 @@ prototipo Rust.
 Le configurazioni supportate e gli scenari già usati sono nel
 [piano containerd](../superpowers/plans/2026-12-04-local-container-providers.md#rootless-containerd-acceptance).
 Sul sistema di test non è stato trovato un socket containerd utilizzabile.
-Resta versionata la [prova di trasporto in sola lettura](../../tools/containerd-transport-probe/README.md).
+Resta versionata la [prova di trasporto in sola lettura](../../crates/containerd/README.md).
 Il codice sperimentale resta isolato finché non soddisfa i contratti sopra.
 
 ## Aggiornamento del 5 dicembre
@@ -46,7 +46,7 @@ padre proviene dal riferimento `overlayfs` sulla configurazione OCI già
 scompattata. L’operazione prende la lease dal chiamante e usa un token
 distinto per verificare la rimozione. Il futuro lifecycle resta responsabile
 della durata della lease e della sua persistenza in caso di errore.
-[Prove riproducibili su socket locale](../../tools/containerd-transport-probe/README.md)
+[Prove riproducibili su socket locale](../../crates/containerd/README.md)
 
 Per il pull, la prova usa `Transfer` con la stessa richiesta documentata dal
 bytecode di `ImagesServiceImpl` e `TypeUrls` in `containerd-java` 0.25.0.
@@ -63,7 +63,7 @@ L’implementazione accettata usa `source` e `destination` di tipo `Any`,
 `RegistryResolver.host_dir` e `ImageStore.unpacks`, verificati contro il
 client generato e la dipendenza Java 0.25.0.
 
-Il [test con daemon](../../tools/containerd-transport-probe/README.md#prova-locale-con-un-daemon)
+Il [test con daemon](../../crates/containerd/README.md#prova-locale-con-un-daemon)
 passa su Linux x86_64 con containerd 2.2.2. Ha verificato il download da
 un registry locale, lo scompattamento, il chain ID, i mount e la presenza
 dello snapshot nella lease restituita dal daemon. La rimozione con token
@@ -96,7 +96,7 @@ con containerd e shim 2.2.2 e crun 1.8.1. Dopo l’avvio attende il codice
 metadati e snapshot, nell’ordine. I cgroup sono disabilitati nel wrapper
 del test. L’identità, la lease e il momento in cui rilasciarla restano
 responsabilità del lifecycle del provider.
-[Prova riproducibile con crun](../../tools/containerd-transport-probe/README.md#prova-locale-del-task-con-crun)
+[Prova riproducibile con crun](../../crates/containerd/README.md#prova-locale-del-task-con-crun)
 
 La revisione della consegna DeepSeek per `Tasks` ha sostituito il wrapper
 protobuf del root filesystem con `CreateTaskRequest.rootfs`, il campo
@@ -150,7 +150,7 @@ La prova reale avvia `bridge`, `firewall` e `loopback` e verifica il rilascio
 del lease `host-local`. Il test con il task e gateway resta una prova
 separata. La produzione richiede ancora l’innesto di questo esecutore
 nel lifecycle e il recupero del collegamento di rete dopo riavvio.
-[Comandi locali riproducibili](../../tools/containerd-transport-probe/README.md#prova-locale-della-catena-cni-in-rust)
+[Comandi locali riproducibili](../../crates/containerd/README.md#prova-locale-della-catena-cni-in-rust)
 
 ## Arresto del task
 
@@ -203,7 +203,7 @@ Le impostazioni OCI per comando, ambiente, namespace, `cgroupsPath` e
 kernel quota e peso CPU, riserva e limite di memoria. La maschera CPU e il
 flag protobuf `systemd_cgroup` sono verificati in serializzazione. La prova
 delegata usa cgroupfs.
-[Fixture dei cgroup](../../tools/containerd-transport-probe/tests/native-delegated.sh)
+[Fixture dei cgroup](../../crates/containerd/tests/native-delegated.sh)
 
 Il runner carica la rete per nome dichiarato, con precedenza alle
 `.conflist` ordinate e fallback a `.conf` e `.json`. Può ricostruire gli
@@ -289,7 +289,7 @@ ldd "$workload" |
     install -D -m 755 "$library" "$rootfs$library"
   done
 NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
-  sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
+  sh crates/containerd/tests/native-delegated.sh "$containerd"
 ```
 
 ### Dispatch ordinario dalle API
@@ -859,12 +859,12 @@ NANOFAAS_NATIVE_CONTROL_PLANE=1 NANOFAAS_NATIVE_RESTART=0 \
   NANOFAAS_NATIVE_CONTROL_PLANE_BINARY="$binary" \
   NANOFAAS_NATIVE_CONTAINERD_INSPECTOR="$inspector" \
   NANOFAAS_NATIVE_ONE_SHOT_ROOTFS="$rootfs" \
-  sh tools/containerd-transport-probe/tests/native-delegated.sh "$containerd"
+  sh crates/containerd/tests/native-delegated.sh "$containerd"
 ```
 
 `binary` è il percorso assoluto dell’eseguibile appena compilato.
 Impostando `NANOFAAS_NATIVE_CONTAINERD_INSPECTOR` sul percorso assoluto
-del [probe diagnostico](../../tools/containerd-transport-probe/README.md),
+del [probe diagnostico](../../crates/containerd/README.md),
 la fixture interroga anche il daemon. Verifica gli stessi ID e PID
 all'avvio dopo il riavvio del control plane, la sola replica attesa dopo
 la riduzione e l'assenza di container dopo il DELETE. Il probe è stato

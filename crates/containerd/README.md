@@ -1,6 +1,6 @@
-# Prova del trasporto Unix di containerd
+# nanofaas-containerd
 
-La libreria di questo workspace è usata dal provider containerd della
+Operazioni native di containerd sul socket Unix. Questo crate è usato dal provider containerd della
 [ricetta Linux](../../recipes/containerd.yaml). Le prove del primo probe
 riportano i relativi checkpoint. Lo
 [stato della composizione pubblica](../../docs/ROADMAP.md#composizione-pubblica-e-lavoro-residuo)
@@ -13,7 +13,7 @@ richiesta e correla l'ID del container con il task richiesto. `NotFound`
 indica un task assente. `Unavailable` interrompe la lettura dell'inventario.
 Il server in prova rappresenta tre namespace. Non serve un daemon.
 
-Il binario diagnostico accetta anche `probe SOCKET NAMESPACE --json`.
+Il binario diagnostico `containerd-probe` accetta anche `probe SOCKET NAMESPACE --json`.
 La risposta riporta la versione del daemon e i container con ID, stato
 in esecuzione e PID del task. Il PID è `null` quando il daemon indica
 che il task è assente. La forma testuale dei due argomenti resta
@@ -31,10 +31,10 @@ compilazione. La verifica ha usato Protobuf 33.1 dal pacchetto Linux x86_64
 
 ```sh
 export PROTOC=/percorso/assoluto/protoc
-cargo test --locked --offline --manifest-path tools/containerd-transport-probe/Cargo.toml
-cargo clippy --locked --offline --manifest-path tools/containerd-transport-probe/Cargo.toml \
+cargo test --locked --offline --manifest-path crates/containerd/Cargo.toml
+cargo clippy --locked --offline --manifest-path crates/containerd/Cargo.toml \
   --all-targets -- -D warnings
-cargo build --locked --offline --manifest-path tools/containerd-transport-probe/Cargo.toml \
+cargo build --locked --offline --manifest-path crates/containerd/Cargo.toml \
   --release --config 'profile.release.strip="symbols"'
 ```
 
@@ -55,7 +55,7 @@ numero di pacchetti che verrebbe aggiunto dopo l'unione dei grafi.
 ```sh
 cargo tree --locked --offline --no-default-features -p nanofaas-control-plane \
   --prefix none --format '{p}' -e normal,build
-cargo tree --locked --offline --manifest-path tools/containerd-transport-probe/Cargo.toml \
+cargo tree --locked --offline --manifest-path crates/containerd/Cargo.toml \
   --prefix none --format '{p}' -e normal,build
 ```
 
@@ -91,7 +91,7 @@ cache Cargo e `PROTOC`, esegui il comando dalla radice del repository.
 [Release containerd 2.2.2](https://github.com/containerd/containerd/releases/tag/v2.2.2)
 
 ```sh
-sh tools/containerd-transport-probe/tests/native-overlayfs.sh /percorso/assoluto/containerd
+sh crates/containerd/tests/native-overlayfs.sh /percorso/assoluto/containerd
 ```
 
 Lo script avvia il daemon e un registry HTTP con una sola immagine sintetica
@@ -122,10 +122,10 @@ BusyBox statico per l’architettura locale. Per la prova senza cgroup delegati
 usa il wrapper eseguibile del repository e indica il percorso di `crun`.
 
 ```sh
-NANOFAAS_NATIVE_CRUN="$PWD/tools/containerd-transport-probe/tests/crun-no-cgroup.sh" \
+NANOFAAS_NATIVE_CRUN="$PWD/crates/containerd/tests/crun-no-cgroup.sh" \
   NANOFAAS_NATIVE_CRUN_BINARY=/percorso/crun \
   NANOFAAS_NATIVE_BUSYBOX=/percorso/busybox-static \
-  sh tools/containerd-transport-probe/tests/native-overlayfs.sh /percorso/containerd
+  sh crates/containerd/tests/native-overlayfs.sh /percorso/containerd
 ```
 
 La prova crea metadati container e snapshot, rilascia la lease dopo aver
@@ -169,7 +169,7 @@ visibile a crun soltanto il sottalbero di quello scope.
 NANOFAAS_NATIVE_CRUN=/percorso/crun \
 NANOFAAS_NATIVE_BUSYBOX=/percorso/busybox \
 NANOFAAS_NATIVE_CNI=/percorso/plugin-cni \
-sh tools/containerd-transport-probe/tests/native-delegated.sh /percorso/containerd
+sh crates/containerd/tests/native-delegated.sh /percorso/containerd
 ```
 
 La prova autentica prima il PID con `Tasks/ListPids`, termina il solo
@@ -251,5 +251,5 @@ e il rilascio del lease `host-local`. Il lock di `iptables` risiede nella
 directory temporanea della fixture.
 
 ```sh
-sh tools/containerd-transport-probe/tests/native-cni.sh /percorso/plugin-cni
+sh crates/containerd/tests/native-cni.sh /percorso/plugin-cni
 ```

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use nanofaas_containerd_transport_probe::{
+use nanofaas_containerd::{
     ContainerRecord, OciProcessOverrides, Task, TaskStatus, connect_version,
 };
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
@@ -787,7 +787,7 @@ pub(crate) async fn verify_published_startup(
         identity.token,
     )
     .unwrap();
-    let cgroup_path = |container: nanofaas_containerd_transport_probe::Container| {
+    let cgroup_path = |container: nanofaas_containerd::Container| {
         let spec = container
             .spec
             .expect("the daemon stores the OCI specification");
@@ -2292,7 +2292,7 @@ pub(crate) async fn verify_failed_start_cleanup(
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     use axum::{body::Body, http::Request};
-    use nanofaas_containerd_transport_probe::first_task_address;
+    use nanofaas_containerd::first_task_address;
     use tower::ServiceExt;
 
     use crate::containerd_cni_attachment::{CniAttachmentError, CniAttachmentStore};
