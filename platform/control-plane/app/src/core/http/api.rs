@@ -319,7 +319,10 @@ async fn register(
     }
 
     match state.register_function(resolved).await {
-        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Ok(response) => {
+            state.warn_of_hidden_hpa_metrics(&response);
+            (StatusCode::CREATED, Json(response)).into_response()
+        }
         Err(error) => mutation_error_response(error),
     }
 }
@@ -571,6 +574,9 @@ async fn update_function(
                     response.max_retries,
                 );
                 LogEvent::new(LogLevel::Info, FUNCTION_SERVICE_LOGGER, &message).emit(logging);
+            }
+            if update.changed {
+                state.warn_of_hidden_hpa_metrics(&response);
             }
             (StatusCode::OK, Json(response)).into_response()
         }

@@ -1,12 +1,12 @@
 //! Metrics of the core: executions, the outbound connection pool, the calls of each
 //! function and wake-ups.
 
-use crate::capacity::CapacityRegistry;
+use crate::capacity::{CapacityRegistry, TimerDetail};
 use crate::core_api::WorkloadMetricsSource;
 use crate::invocation::InvocationShared;
-use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
+use crate::prometheus::{Collecting, Exposition, MetricSource, Selection, collected};
 use crate::timer::{TimerOutcome, TimerPath};
-use nanofaas_core_api::metrics::{Family, Level};
+use nanofaas_core_api::metrics::{Family, Kind, Level};
 use std::sync::Arc;
 
 pub(crate) struct ExecutionMetrics(pub(crate) Arc<InvocationShared>);
@@ -226,6 +226,19 @@ const fn timer(meter: &'static str, name: &'static str, help: &'static str) -> F
     Family::summary(name, help)
         .meter(meter)
         .histogram_from(Level::Advanced)
+}
+
+/// What is worth keeping: a timer nobody is shown costs memory for each function.
+pub(crate) fn function_timers(selection: Selection<'_>) -> TimerDetail {
+    let timers = || {
+        FUNCTIONS
+            .iter()
+            .filter(|family| family.kind == Kind::Summary)
+    };
+    TimerDetail {
+        detailed: timers().any(|timer| timer.level > Level::Basic && selection.shows(timer)),
+        histogram: timers().any(|timer| selection.histogram(timer)),
+    }
 }
 
 impl MetricSource for FunctionMetrics {

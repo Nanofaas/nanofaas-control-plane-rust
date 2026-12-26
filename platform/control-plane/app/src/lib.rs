@@ -124,6 +124,8 @@ mod deployment_result;
 mod execution_runtime_api;
 #[path = "shared/generation.rs"]
 mod generation;
+#[path = "core/observability/hidden_hpa_metric.rs"]
+mod hidden_hpa_metric;
 #[path = "core/observability/http_server.rs"]
 mod http_server;
 #[path = "core/invocation/idempotency.rs"]

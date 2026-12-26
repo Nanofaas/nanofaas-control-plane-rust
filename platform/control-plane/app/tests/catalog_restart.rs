@@ -1919,6 +1919,43 @@ async fn function_patch_logs_only_the_applied_update_as_one_record() {
 }
 
 #[tokio::test]
+async fn an_hpa_that_cannot_see_its_metric_is_reported_at_every_registration_and_restart() {
+    let catalog = TempCatalog::new("hidden-hpa-metric");
+    let hidden = "--management.metrics.enable.function_dispatch_total=false";
+    let expected = "Function scaled scales on rps through the HPA, which cannot see \
+        function_dispatch_total: set management.metrics.enable.function_dispatch_total=true";
+    for restarted in [false, true] {
+        let (api, management) = free_addr_pair();
+        let mut args = persistent_args(api, management, &catalog.path);
+        args.push(hidden.into());
+        let mut process = ServerProcess::spawn(&args, &[("NANOFAAS_LOG_FORMAT", "json")]);
+        wait_until_ready(management).await;
+        if !restarted {
+            let body = json!({
+                "name":"scaled", "image":"img", "executionMode":"ECHO",
+                "scalingConfig":{"strategy":"HPA","minReplicas":1,"maxReplicas":2,
+                    "metrics":[{"type":"rps","target":"5"}]},
+            });
+            assert_eq!(post_function(api, &body).await.status, 201);
+            let patched = patch_function(api, "scaled", &json!({"concurrency":2})).await;
+            assert_eq!(patched.status, 200, "{patched:?}");
+        }
+        process.sigterm();
+        let output = process.wait(WAIT).await;
+        assert!(output.status.success());
+        let warnings: Vec<String> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["level"] == "WARN")
+            .map(|event| event["message"].as_str().unwrap().to_owned())
+            .collect();
+        let times = if restarted { 1 } else { 2 };
+        assert_eq!(warnings, vec![expected; times]);
+    }
+}
+
+#[tokio::test]
 async fn patch_survives_restart_and_a_noop_patch_does_not_rewrite_the_file() {
     let catalog = TempCatalog::new("restart-patch");
     let (first, api, _management) = start(&catalog).await;

@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn timer_owner_is_released_at_retirement_while_physical_capacity_still_drains() {
     for replacement in [false, true] {
-        let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        let registry = CapacityRegistry::with_timers(TimerDetail::ALL);
         let generation = registry.register("fn", 1).unwrap();
         let lease = registry.try_acquire(&generation, || {}).unwrap();
         let owner = {

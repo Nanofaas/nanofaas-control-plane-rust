@@ -5,7 +5,7 @@ use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
 use crate::concurrency_governor::{ConcurrencyGovernor, ControllerMetrics};
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, LogLevel};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdAdmission, ContainerdConfig, ContainerdDriver, ContainerdSettings,
@@ -32,6 +32,7 @@ use crate::forecast_observations::{ForecastModel, ForecastObservations, Forecast
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(feature = "forecasting")]
 use crate::forecasting::Forecasting;
+use crate::hidden_hpa_metric;
 use crate::http_pool::MaintenancePolicy;
 use crate::http_server::HttpServerMetrics;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
@@ -41,9 +42,10 @@ use crate::invocation::{InvocationShared, InvocationSnapshot};
     feature = "container-deployment-provider"
 ))]
 use crate::invocation_metrics::WakeUpMetrics;
-use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics};
+use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics, function_timers};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
+use crate::log_event::LogEvent;
 use crate::persistence::ModuleRecordStore;
 use crate::process::ProcessMetrics;
 use crate::prometheus::MetricSource;
@@ -540,7 +542,9 @@ impl AppState {
         // Only AVAILABLE restored specs own capacity and address references.
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
-        let capacity = Arc::new(CapacityRegistry::with_profile(config.metrics_profile));
+        let capacity = Arc::new(CapacityRegistry::with_timers(function_timers(
+            config.metric_selection(),
+        )));
         let http_metrics = Arc::new(HttpServerMetrics::new(
             config.metrics_export.exposes_prometheus(),
             config.metric_selection(),
@@ -709,7 +713,7 @@ impl AppState {
             ))]
             metric_sources.push(Arc::new(WakeUpMetrics(Arc::clone(&capacity))));
         }
-        Ok(Self {
+        let state = Self {
             inner: Arc::new(AppStateInner {
                 module_records: (!config.experimental_in_memory).then(|| {
                     Arc::new(FileModuleRecordStore::new(&config.catalog_path))
@@ -752,7 +756,26 @@ impl AppState {
                 #[cfg(offload_one_shot)]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
-        })
+        };
+        for function in &state.list_functions() {
+            state.warn_of_hidden_hpa_metrics(function);
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn warn_of_hidden_hpa_metrics(&self, function: &FunctionResponse) {
+        let families = self.metric_sources().iter().map(|it| it.families());
+        let families: Vec<_> = families.flatten().collect();
+        let warnings = hidden_hpa_metric::warnings(
+            &function.name,
+            function.scaling_config.as_ref(),
+            &families,
+            self.config().metric_selection(),
+        );
+        for warning in &warnings {
+            LogEvent::new(LogLevel::Warn, hidden_hpa_metric::LOGGER, warning)
+                .emit(&self.config().logging);
+        }
     }
 
     #[cfg(offload_one_shot)]

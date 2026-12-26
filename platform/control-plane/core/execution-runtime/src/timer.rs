@@ -367,9 +367,8 @@ pub enum ActiveTiming {
     Attempt(AttemptTiming),
 }
 
-/// Per-generation timer ownership. BASIC allocates only the two required
-/// summaries; detailed profiles allocate the remaining timers and fixed
-/// histograms once per function.
+/// Per-generation timer ownership. The two latencies are always kept; the
+/// remaining timers and the fixed histograms are allocated only when asked.
 #[derive(Debug)]
 pub struct FunctionTimers {
     latency: TimerState,
@@ -378,28 +377,28 @@ pub struct FunctionTimers {
 }
 
 impl FunctionTimers {
-    pub fn new(wall_ms: i64, detailed: bool) -> Self {
+    pub fn new(wall_ms: i64, detailed: bool, histogram: bool) -> Self {
         let detailed_storage = detailed.then(|| {
             Box::new(DetailedTimers {
-                init: TimerState::new(wall_ms, true),
-                queue_wait: TimerState::new(wall_ms, true),
+                init: TimerState::new(wall_ms, histogram),
+                queue_wait: TimerState::new(wall_ms, histogram),
                 completion: [
                     [
-                        TimerState::new(wall_ms, true),
-                        TimerState::new(wall_ms, true),
-                        TimerState::new(wall_ms, true),
+                        TimerState::new(wall_ms, histogram),
+                        TimerState::new(wall_ms, histogram),
+                        TimerState::new(wall_ms, histogram),
                     ],
                     [
-                        TimerState::new(wall_ms, true),
-                        TimerState::new(wall_ms, true),
-                        TimerState::new(wall_ms, true),
+                        TimerState::new(wall_ms, histogram),
+                        TimerState::new(wall_ms, histogram),
+                        TimerState::new(wall_ms, histogram),
                     ],
                 ],
             })
         });
         Self {
-            latency: TimerState::new(wall_ms, detailed),
-            e2e: TimerState::new(wall_ms, detailed),
+            latency: TimerState::new(wall_ms, histogram),
+            e2e: TimerState::new(wall_ms, histogram),
             detailed: detailed_storage,
         }
     }
