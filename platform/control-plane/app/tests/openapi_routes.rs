@@ -395,7 +395,7 @@ async fn real_route_presence_and_absence_match_the_document() {
     .await;
     assert_eq!(patched.status, 200, "{}", patched.text());
     assert_eq!(patched.json()["concurrency"], 5);
-    for route in ["replicas", "cpu"] {
+    for route in ["replicas", "resources"] {
         let path = format!("/v1/functions/echo/{route}");
         assert_eq!(
             request(server.api_addr, "GET", &path, &[], &[])
