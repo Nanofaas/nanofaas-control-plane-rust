@@ -73,7 +73,7 @@ use crate::runtime_config::RuntimeConfigMetrics;
 use crate::scaling_metrics::ScalingMetrics;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
-use nanofaas_protocol::FunctionResponse;
+use nanofaas_protocol::{FunctionResponse, ScalingConfig};
 use std::fmt;
 #[cfg(any(test, feature = "forecasting"))]
 use std::sync::Weak;
@@ -757,18 +757,24 @@ impl AppState {
                 offload_invocation: std::sync::OnceLock::new(),
             }),
         };
-        for function in &state.list_functions() {
-            state.warn_of_hidden_hpa_metrics(function);
+        // Unavailable ones too: a cluster out of reach at startup hides what scales on it.
+        for entry in state.with_registry(|registry| registry.catalog_entries()) {
+            let name = entry.spec.name.as_deref().unwrap_or_default();
+            state.warn_of_hidden_hpa_metrics(name, entry.spec.scaling_config.as_ref());
         }
         Ok(state)
     }
 
-    pub(crate) fn warn_of_hidden_hpa_metrics(&self, function: &FunctionResponse) {
+    pub(crate) fn warn_of_hidden_hpa_metrics(
+        &self,
+        function: &str,
+        scaling: Option<&ScalingConfig>,
+    ) {
         let families = self.metric_sources().iter().map(|it| it.families());
         let families: Vec<_> = families.flatten().collect();
         let warnings = hidden_hpa_metric::warnings(
-            &function.name,
-            function.scaling_config.as_ref(),
+            function,
+            scaling,
             &families,
             self.config().metric_selection(),
         );

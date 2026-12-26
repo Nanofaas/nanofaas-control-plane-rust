@@ -178,9 +178,7 @@ fn count_of_bucket_lines(text: &str, family: &str) -> usize {
         .count()
 }
 
-/// Every timer header precedes the samples, which are grouped by function. A
-/// filter that follows the line above a sample would keep the disabled timer and
-/// lose the enabled ones.
+/// Hiding one timer leaves neither its header nor its samples and keeps the others.
 #[tokio::test]
 async fn a_disabled_timer_leaves_the_export_without_taking_the_others() {
     let timers = [

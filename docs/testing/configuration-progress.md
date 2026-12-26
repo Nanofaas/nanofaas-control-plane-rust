@@ -25,7 +25,7 @@ The canonical environment spellings are exactly those frozen in
 | `nanofaas.metrics.profile` | `NANOFAAS_METRICS_PROFILE` | `metrics_profile` | Java `String.trim` (chars `<= U+0020`) then `Locale.ROOT` uppercase; `basic`, `advanced` or `soak` |
 | `management.endpoint.prometheus.enabled`, `management.prometheus.metrics.export.enabled` | `MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED`, `MANAGEMENT_PROMETHEUS_METRICS_EXPORT_ENABLED` | `metrics_export` | Spring boolean; either `false` removes the endpoint |
 | `management.endpoints.web.exposure.include`, `.exclude` | `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE`, `_EXCLUDE` | `metrics_export` | Comma-separated ids; an unknown requested id fails startup |
-| `management.metrics.enable.<meter>` | `MANAGEMENT_METRICS_ENABLE_<METER>` | `metrics_export.enable` | Spring boolean; see [metrics](observability-progress.md#switching-metrics-off) |
+| `management.metrics.enable.<meter>` | `MANAGEMENT_METRICS_ENABLE_<METER>` | `metrics_export.enable` | Spring boolean; see [metrics](observability-progress.md#choosing-metrics) |
 | `nanofaas.rate.max-per-second` | `NANOFAAS_RATE_MAXPERSECOND` | `rate_max_per_second: i32` | Java `int`; no normalization; zero and negative are valid and refuse invocations at admission; global fixed epoch-second window |
 | `nanofaas.defaults.timeout-ms` | `NANOFAAS_DEFAULTS_TIMEOUTMS` | `function_defaults.timeout_ms` | Java `int`; D13 startup bound `>= 1`; explicit function values win |
 | `nanofaas.defaults.concurrency` | `NANOFAAS_DEFAULTS_CONCURRENCY` | `function_defaults.concurrency` | Java `int`; D13 startup bound `>= 1`; explicit function values win |

@@ -11,9 +11,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-#[cfg(offload_one_shot)]
 use nanofaas_core_api::metrics::Family;
 use serde_json::{Map, Value};
+#[cfg(offload_one_shot)]
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_blocking};
 

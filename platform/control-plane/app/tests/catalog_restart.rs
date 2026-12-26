@@ -1943,16 +1943,43 @@ async fn an_hpa_that_cannot_see_its_metric_is_reported_at_every_registration_and
         process.sigterm();
         let output = process.wait(WAIT).await;
         assert!(output.status.success());
-        let warnings: Vec<String> = std::str::from_utf8(&output.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|event| event["level"] == "WARN")
-            .map(|event| event["message"].as_str().unwrap().to_owned())
-            .collect();
         let times = if restarted { 1 } else { 2 };
-        assert_eq!(warnings, vec![expected; times]);
+        assert_eq!(logged_warnings(&output.stdout), vec![expected; times]);
     }
+}
+
+fn logged_warnings(stdout: &[u8]) -> Vec<String> {
+    std::str::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["level"] == "WARN")
+        .map(|event| event["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The functions that scale through the HPA are the ones a cluster out of reach hides.
+#[cfg(not(feature = "k8s-deployment-provider"))]
+#[tokio::test]
+async fn an_unavailable_function_is_reported_too_when_its_hpa_cannot_see_the_metric() {
+    let catalog = TempCatalog::new("hidden-hpa-metric-unavailable");
+    catalog.write(&managed_catalog().replace(
+        r#""scalingConfig":null"#,
+        r#""scalingConfig":{"strategy":"HPA","minReplicas":1,"maxReplicas":2,
+            "metrics":[{"type":"rps","target":"5"}]}"#,
+    ));
+    let (api, management) = free_addr_pair();
+    let mut args = persistent_args(api, management, &catalog.path);
+    args.push("--management.metrics.enable.all=false".into());
+    let mut process = ServerProcess::spawn(&args, &[("NANOFAAS_LOG_FORMAT", "json")]);
+    wait_until_ready(management).await;
+    process.sigterm();
+    let output = process.wait(WAIT).await;
+    assert!(output.status.success());
+    let warnings = logged_warnings(&output.stdout);
+    let expected = "Function managed scales on rps through the HPA";
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with(expected), "{warnings:?}");
 }
 
 #[tokio::test]

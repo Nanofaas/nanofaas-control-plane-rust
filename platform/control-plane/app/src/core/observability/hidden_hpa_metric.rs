@@ -120,6 +120,18 @@ mod tests {
     }
 
     #[test]
+    fn a_function_name_cannot_start_a_line_of_the_log() {
+        let scaling = json!({"strategy": "HPA", "metrics": [{"type": "rps", "target": "5"}]});
+        let scaling = serde_json::from_value(scaling).unwrap();
+        let selection = Selection {
+            profile: Level::Basic,
+            enable: &BTreeMap::new(),
+        };
+        let warned = warnings("echo\nERROR forged", Some(&scaling), &[], selection);
+        assert!(warned[0].starts_with(r"Function echo\nERROR forged scales"));
+    }
+
+    #[test]
     fn stays_silent_when_the_hpa_can_read_the_metric_or_does_not_need_it() {
         let none: [String; 0] = [];
         let every = ["queue_depth", "in_flight", "rps"];

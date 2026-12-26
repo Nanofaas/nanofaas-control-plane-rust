@@ -186,7 +186,7 @@ fn print_usage() {
         "  --management.endpoints.web.exposure.exclude IDS   Endpoints to hide (MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_EXCLUDE)."
     );
     println!(
-        "  --management.metrics.enable.METER BOOL   Export a meter or dotted group such as http, process.cpu or all (MANAGEMENT_METRICS_ENABLE_*)."
+        "  --management.metrics.enable.METER BOOL   Show or hide a meter or dotted group such as http or process.cpu whatever the profile; all=false hides the rest (MANAGEMENT_METRICS_ENABLE_*)."
     );
     println!(
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
