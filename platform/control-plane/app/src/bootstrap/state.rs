@@ -775,10 +775,13 @@ impl AppState {
                 .keys()
                 .filter_map(|name| {
                     let record = registry.replica_target(name).ok()?;
+                    let mut function = record.response.clone();
+                    // A profile holds for the CPU the replicas run with.
+                    function.resources = record.entry.effective_spec().resources.clone();
                     Some((
                         name.as_str(),
                         ReplicaRegistration {
-                            function: record.response.clone(),
+                            function,
                             generation: record.generation,
                             physical_control: !record.pending_update
                                 && DockerLifecycle::has_one_shot_profile(&record.entry.spec),
