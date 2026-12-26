@@ -715,3 +715,106 @@ pub(crate) async fn verify_scaling(fixture: &Path, config: Arc<ContainerdConfig>
     shutdown(state).await;
     std::fs::remove_file(path).unwrap();
 }
+
+/// The kernel's own values, for replicas that never restart.
+pub(crate) async fn verify_cpu(fixture: &Path, config: Arc<ContainerdConfig>, image: &str) {
+    let namespace = &config.location.namespace;
+    let socket = Path::new(&config.location.socket_path);
+    let (client, _) = connect_version(socket, &namespace.parse().unwrap(), config.timeout)
+        .await
+        .unwrap();
+    let path = fixture.join("containerd-cpu.json");
+    let catalog = Catalog::new(path.clone());
+    let start = async || {
+        let settings = Config {
+            experimental_in_memory: false,
+            catalog_path: path.clone(),
+            ..Config::default()
+        };
+        AppState::new_with_containerd_provider(settings, Arc::clone(&config))
+            .await
+            .unwrap()
+    };
+    // PID, CPU quota and CPU weight of each published replica.
+    let replicas = async || {
+        let entries = catalog.load(LIMITS).unwrap();
+        let objects = &entries[0].deployment_metadata.deployment_objects;
+        let record = read(objects, LIMITS.max_bytes).unwrap().unwrap();
+        let mut replicas = Vec::new();
+        for attempt in record.attempts.values() {
+            let pid = running_pid(&client, namespace, attempt, config.timeout).await;
+            let parent = config.cgroups_path.as_deref().unwrap();
+            let cgroup = Path::new("/sys/fs/cgroup")
+                .join(parent.trim_matches('/'))
+                .join(&attempt.identity.container_id);
+            let value = |file| std::fs::read_to_string(cgroup.join(file)).unwrap();
+            let max = value("cpu.max").trim().to_owned();
+            replicas.push((pid, max, value("cpu.weight")));
+        }
+        replicas
+    };
+    let request = async |router: &axum::Router, limit: Option<f64>| {
+        let builder = Request::builder().uri("/v1/functions/containerd-cpu/cpu");
+        let request = match limit {
+            None => builder.body(Body::empty()),
+            Some(limit) => builder
+                .method("PUT")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"limit": limit}).to_string())),
+        };
+        let response = router.clone().oneshot(request.unwrap()).await.unwrap();
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+
+    let name = "containerd-cpu";
+    let state = start().await;
+    let router = crate::api::router(state.clone());
+    let function = json!({
+        "name": name, "image": image, "executionMode": "DEPLOYMENT", "concurrency": 1,
+        "resources": {"requests": {"cpu": 0.25}, "limits": {"cpu": 0.5}},
+        "scalingConfig": {"minReplicas": 2, "maxReplicas": 3}
+    });
+    let (status, registered) = register(&router, function).await;
+    assert_eq!(status, 201, "{registered}");
+    let born = replicas().await;
+    assert_eq!(born.len(), 2);
+    assert!(born.iter().all(|(_, max, _)| max == "50000 100000"));
+    let with_max = |max: &str| -> Vec<_> {
+        let kept = born.iter().cloned();
+        kept.map(|(pid, _, weight)| (pid, max.to_owned(), weight))
+            .collect()
+    };
+
+    let changed = request(&router, Some(1.5)).await;
+    assert_eq!(changed, (200, json!({"function": name, "limit": 1.5})));
+    assert_eq!(replicas().await, with_max("150000 100000"));
+    let status = |limit, replicas, applied| json!({"function": name, "limit": limit, "replicas": replicas, "appliedReplicas": applied});
+    assert_eq!(request(&router, None).await, (200, status(1.5, 2, 2)));
+    assert_eq!(invoke(&router, name, 7).await.0, 200);
+
+    // A replica started later is born with the changed limit.
+    assert_eq!(put_replicas(&router, name, 3).await.0, 200);
+    let grown = replicas().await;
+    assert_eq!(grown[..2], with_max("150000 100000"));
+    assert_eq!(grown[2].1, "150000 100000");
+    assert_eq!(put_replicas(&router, name, 2).await.0, 200);
+    shutdown(state).await;
+
+    // The server stopped after saving another limit and before applying it.
+    let mut entries = catalog.load(LIMITS).unwrap();
+    entries[0].deployment_metadata.desired_cpu = Some("0.75".parse().unwrap());
+    catalog.save(&entries, LIMITS).unwrap();
+    let state = start().await;
+    let router = crate::api::router(state.clone());
+    assert_eq!(replicas().await, with_max("75000 100000"));
+    assert_eq!(request(&router, None).await, (200, status(0.75, 2, 2)));
+    assert_eq!(invoke(&router, name, 8).await.0, 200);
+
+    assert_eq!(put_replicas(&router, name, 0).await.0, 200);
+    shutdown(state).await;
+    std::fs::remove_file(path).unwrap();
+}
