@@ -1,10 +1,11 @@
 //! Reads the metrics to keep every five seconds.
 
 use crate::config::{LogLevel, LoggingConfig};
+use crate::function_usage::{self, FunctionUsageMetrics, Reading};
 use crate::log_event::LogEvent;
-use crate::metric_history::{Configuration, LATE, MetricHistory, TICK_SECONDS};
+use crate::metric_history::{Configuration, LATE, MetricHistory, TICK_SECONDS, USAGE_TICK_SECONDS};
 use crate::prometheus::{MetricSource, read};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
@@ -12,16 +13,17 @@ use tokio::time::Instant;
 
 const LOGGER: &str = "it.unimib.datai.nanofaas.metrics.MetricHistory";
 
-/// Runs until the returned set is dropped. Nothing runs when there is nothing to keep.
-/// `functions` gives the registered ones.
+/// Runs until the returned set is dropped. Nothing runs when there is nothing to read.
+/// `usage` is given when someone sees it, `functions` gives the registered ones.
 pub(crate) fn start(
     history: Arc<MetricHistory>,
     sources: Arc<[Arc<dyn MetricSource>]>,
+    usage: Option<Arc<FunctionUsageMetrics>>,
     functions: impl Fn() -> HashMap<String, Configuration> + Send + 'static,
     logging: LoggingConfig,
 ) -> JoinSet<()> {
     let mut running = JoinSet::new();
-    if !history.keep().is_empty() {
+    if usage.is_some() || !ordinary(&history).is_empty() {
         running.spawn(async move {
             let now = || {
                 SystemTime::now()
@@ -31,8 +33,9 @@ pub(crate) fn start(
             let mut ticks = Ticks { now, last: None };
             loop {
                 let tick = ticks.next().await;
-                if let Some(warning) = sample(&history, &sources, functions(), tick).await {
-                    LogEvent::new(LogLevel::Warn, LOGGER, &warning).emit(&logging);
+                let log = sample(&history, &sources, usage.as_deref(), functions(), tick).await;
+                for (level, logger, message) in log {
+                    LogEvent::new(level, logger, &message).emit(&logging);
                 }
             }
         });
@@ -44,15 +47,42 @@ pub(crate) fn start(
 async fn sample(
     history: &MetricHistory,
     sources: &[Arc<dyn MetricSource>],
+    usage: Option<&FunctionUsageMetrics>,
     functions: HashMap<String, Configuration>,
     tick: u64,
-) -> Option<String> {
-    let started = Instant::now();
-    let mut samples = read(sources, history.keep()).await;
-    if started.elapsed() > LATE {
-        samples = HashMap::new();
-    }
-    history.record(tick, samples, functions)
+) -> Vec<(LogLevel, &'static str, String)> {
+    let ordinary = async {
+        let started = Instant::now();
+        let samples = read(sources, &ordinary(history)).await;
+        let late = started.elapsed() > LATE;
+        if late { HashMap::new() } else { samples }
+    };
+    // Kubernetes measures it no more often, and other backends would not be comparable.
+    let usage = usage.filter(|_| tick.is_multiple_of(USAGE_TICK_SECONDS / TICK_SECONDS));
+    let used = async {
+        match usage {
+            Some(usage) => usage.read(&functions).await,
+            None => Reading::default(),
+        }
+    };
+    let (mut samples, used) = tokio::join!(ordinary, used);
+    let kept = used.samples.into_iter();
+    samples.extend(kept.filter(|(series, _)| history.keep().contains(&series.name)));
+    let warning = history.record(tick, samples, functions);
+    let warning = warning.map(|it| (LogLevel::Warn, LOGGER, it));
+    let used = used.log.into_iter();
+    used.map(|(level, message)| (level, function_usage::LOGGER, message))
+        .chain(warning)
+        .collect()
+}
+
+/// The metrics to keep, without the usage of functions, which has its own times.
+fn ordinary(history: &MetricHistory) -> BTreeSet<String> {
+    let names = history.keep().iter();
+    names
+        .filter(|name| !function_usage::publishes(name))
+        .cloned()
+        .collect()
 }
 
 /// The multiples of five seconds since the epoch, by number, each when it comes. A tick
@@ -88,6 +118,9 @@ mod tests {
     use super::*;
     use crate::prometheus::{Collecting, Exposition};
     use nanofaas_core_api::metrics::Family;
+    use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
+    use std::future::ready;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use tokio::time::timeout;
 
     /// Takes this many seconds to say that the level is 7.
@@ -106,25 +139,77 @@ mod tests {
         }
     }
 
+    const CPU: &str = "function_cpu_seconds_total";
+
+    fn history(keep: &[&str]) -> MetricHistory {
+        MetricHistory::new(keep.iter().map(|it| (*it).to_owned()).collect())
+    }
+
+    /// Every function has used one second more each time it is asked.
+    fn usage(asked: Arc<AtomicU32>) -> Arc<FunctionUsageMetrics> {
+        Arc::new(FunctionUsageMetrics::new(Box::new(move |_, _| {
+            let replica = ReplicaUsage {
+                replica_id: "a".to_owned(),
+                cpu_seconds: f64::from(asked.fetch_add(1, Ordering::Relaxed)),
+                memory_bytes: 5,
+            };
+            let (replicas, missing) = (vec![replica], None);
+            Box::pin(ready(Some(FunctionUsage { replicas, missing })))
+        })))
+    }
+
     #[tokio::test]
-    async fn nothing_runs_when_there_is_nothing_to_keep() {
-        let running = |keep: &[&str]| {
-            let keep = keep.iter().map(|it| (*it).to_owned()).collect();
-            let history = Arc::new(MetricHistory::new(keep));
+    async fn nothing_runs_when_there_is_nothing_to_read() {
+        let running = |keep: &[&str], usage| {
             let logging = crate::config::Config::default().logging;
-            !start(history, Arc::new([]), HashMap::new, logging).is_empty()
+            let history = Arc::new(history(keep));
+            !start(history, Arc::new([]), usage, HashMap::new, logging).is_empty()
         };
-        assert!(!running(&[]));
-        assert!(running(&["level"]));
+        assert!(!running(&[], None));
+        assert!(!running(&[CPU], None), "no backend gives it");
+        assert!(running(&["level"], None));
+        assert!(running(&[], Some(usage(Arc::default()))));
+    }
+
+    /// Kubernetes measures it no more often, and other backends would not be comparable.
+    #[tokio::test]
+    async fn the_usage_of_functions_is_read_every_fifteen_seconds() {
+        let asked = Arc::new(AtomicU32::new(0));
+        let usage = usage(Arc::clone(&asked));
+        let sources: [Arc<dyn MetricSource>; 2] = [Arc::new(Level(0)), Arc::clone(&usage) as _];
+        let history = history(&[CPU, "level"]);
+        let configuration = Configuration {
+            generation: 1,
+            backend: Some("container-local".to_owned()),
+            cpu_limit: Some(0.5),
+            memory_limit_mib: None,
+            settings: String::new(),
+        };
+        let functions = HashMap::from([("f".to_owned(), configuration)]);
+        for tick in 120_000..=120_006 {
+            sample(&history, &sources, Some(&usage), functions.clone(), tick).await;
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        let f = [("function".to_owned(), "f".to_owned())].into();
+        let rows = history.rows(&[CPU.to_owned()], &f, 600, 15).unwrap();
+        let values = rows.into_iter().map(|row| row.values[0]);
+        assert_eq!(Vec::from_iter(values), [Some(1.0), Some(1.0)]);
+        let level = history.rows(&["level".to_owned()], &Default::default(), 600, 5);
+        assert_eq!(level.unwrap().len(), 6);
+        let unasked = ["function_cpu_limit_cores".to_owned()];
+        assert!(
+            history.rows(&unasked, &f, 600, 15).is_err(),
+            "it is not kept"
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_late_reading_is_not_kept() {
         let names = ["level".to_owned()];
-        let history = MetricHistory::new(names.clone().into());
+        let history = history(&["level"]);
         for (tick, seconds) in [(120_000, 0), (120_003, 0), (120_006, 1)] {
             let sources: [Arc<dyn MetricSource>; 1] = [Arc::new(Level(seconds))];
-            sample(&history, &sources, HashMap::new(), tick).await;
+            sample(&history, &sources, None, HashMap::new(), tick).await;
         }
         let rows = history.rows(&names, &Default::default(), 600, 15).unwrap();
         let values = rows.into_iter().map(|row| row.values[0]);

@@ -147,6 +147,7 @@ pub async fn serve_with_shutdown(
     let sampler = metric_sampler::start(
         Arc::clone(state.metric_history()),
         Arc::clone(&sources),
+        state.function_usage().cloned(),
         {
             let state = state.clone();
             move || state.metric_configurations()

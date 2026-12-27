@@ -16,14 +16,14 @@ use crate::cli_command::CommandError;
 use crate::container_module::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
 use serde_json::Value;
 
-struct FakeResponse {
+pub(crate) struct FakeResponse {
     exit: i32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
 impl FakeResponse {
-    fn ok(stdout: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn ok(stdout: impl Into<Vec<u8>>) -> Self {
         Self {
             exit: 0,
             stdout: stdout.into(),
@@ -31,7 +31,11 @@ impl FakeResponse {
         }
     }
 
-    fn status(exit: i32, stdout: impl Into<Vec<u8>>, stderr: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn status(
+        exit: i32,
+        stdout: impl Into<Vec<u8>>,
+        stderr: impl Into<Vec<u8>>,
+    ) -> Self {
         Self {
             exit,
             stdout: stdout.into(),
@@ -40,14 +44,14 @@ impl FakeResponse {
     }
 }
 
-struct FakeCli {
+pub(crate) struct FakeCli {
     dir: PathBuf,
     program: PathBuf,
     log: PathBuf,
 }
 
 impl FakeCli {
-    fn new(responses: Vec<FakeResponse>) -> Self {
+    pub(crate) fn new(responses: Vec<FakeResponse>) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "nanofaas-cli-container-{}-{}",
@@ -80,11 +84,11 @@ impl FakeCli {
         Self { dir, program, log }
     }
 
-    fn runtime(&self) -> CliContainerRuntime {
+    pub(crate) fn runtime(&self) -> CliContainerRuntime {
         CliContainerRuntime::new(self.program.clone())
     }
 
-    fn argv(&self) -> Vec<Vec<String>> {
+    pub(crate) fn argv(&self) -> Vec<Vec<String>> {
         let text = fs::read_to_string(&self.log).unwrap_or_default();
         text.lines()
             .filter(|line| !line.is_empty())

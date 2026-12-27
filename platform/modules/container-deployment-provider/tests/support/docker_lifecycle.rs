@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 #[path = "docker_limits.rs"]
 mod limits;
+#[path = "docker_usage.rs"]
+mod usage;
 
 fn spec(function: &str, one_shot: bool) -> FunctionSpec {
     serde_json::from_value(json!({

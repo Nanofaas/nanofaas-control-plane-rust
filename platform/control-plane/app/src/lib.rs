@@ -122,6 +122,8 @@ mod core_api;
 mod deployment_result;
 #[path = "adapters/scheduler/api.rs"]
 mod execution_runtime_api;
+#[path = "core/observability/function_usage.rs"]
+mod function_usage;
 #[path = "shared/generation.rs"]
 mod generation;
 #[path = "core/observability/hidden_hpa_metric.rs"]

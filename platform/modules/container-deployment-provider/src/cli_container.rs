@@ -46,14 +46,19 @@ use super::container_names::InspectedConfig;
 use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
+use super::docker_engine::DockerEngineClient;
 use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores as shared_millicores};
+use nanofaas_execution_runtime::usage::ReplicaUsage;
+use tokio::sync::Mutex;
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
 
 pub struct CliContainerRuntime {
     executable: OsString,
+    /// The API of the Docker this command acts on, while it answers.
+    engine: Mutex<Option<DockerEngineClient>>,
     pub stream_limit: usize,
     pub timeout: Duration,
 }
@@ -62,6 +67,7 @@ impl CliContainerRuntime {
     pub fn new(executable: impl Into<OsString>) -> Self {
         Self {
             executable: executable.into(),
+            engine: Mutex::default(),
             stream_limit: nanofaas_execution_runtime::cli_command::DEFAULT_STREAM_LIMIT,
             timeout: nanofaas_execution_runtime::cli_command::DEFAULT_TIMEOUT,
         }
@@ -445,6 +451,44 @@ impl CliContainerRuntime {
                     text.trim()
                 ))
             })
+    }
+
+    /// What a running container has used so far. `docker stats` rounds and has
+    /// no total of the CPU time: the API of the same Docker does.
+    pub async fn usage(&self, id: &str) -> Result<ReplicaUsage, String> {
+        let engine = self.engine().await?;
+        let usage = engine.usage(id).await;
+        if usage.is_err() {
+            // The context of the command may have changed.
+            *self.engine.lock().await = None;
+        }
+        usage
+    }
+
+    async fn engine(&self) -> Result<DockerEngineClient, String> {
+        let mut known = self.engine.lock().await;
+        if let Some(engine) = &*known {
+            return Ok(engine.clone());
+        }
+        let format = "{{.Endpoints.docker.Host}}";
+        let args = ["context", "inspect", "--format", format].map(OsString::from);
+        let answer = match self.run_success("context inspect", args.into()).await {
+            Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            Err(error) => error.to_string(),
+        };
+        // Warnings come before the address.
+        let address = answer.lines().last().unwrap_or_default().trim();
+        let socket = address.strip_prefix("unix://");
+        let socket = socket.filter(|path| !path.is_empty()).ok_or_else(|| {
+            format!(
+                "the usage of containers needs a Unix socket of Docker, and '{} context inspect' answered: {answer}",
+                self.executable.to_string_lossy()
+            )
+        })?;
+        let engine = DockerEngineClient::connect(socket)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(known.insert(engine).clone())
     }
 
     /// Moves a running container to the limits of `resources` without restarting it.

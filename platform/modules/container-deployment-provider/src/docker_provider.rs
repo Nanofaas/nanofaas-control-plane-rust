@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
-use tokio::sync::{Mutex as TokioMutex, Notify};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::sync::{Mutex as TokioMutex, Notify, Semaphore};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep};
 
 use super::cli_container::CliError;
@@ -50,12 +50,15 @@ use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 use nanofaas_execution_runtime::resource_limits::{ContainerLimits, check_held_memory, mebibytes};
+use nanofaas_execution_runtime::usage::FunctionUsage;
 
 const REPLICA_LABEL: &str = "io.nanofaas.replica";
 pub const BACKEND_ID: &str = "container-local";
 pub const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
 pub const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
+/// Each one is a connection to the runtime.
+const USAGES_AT_A_TIME: usize = 16;
 const READINESS_POLL: Duration = Duration::from_millis(250);
 /// Java ordinary teardown fallback when the function timeout is absent.
 const DEFAULT_FUNCTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1268,6 +1271,49 @@ impl DockerProvider {
             replicas: i32::try_from(state.replicas.len()).unwrap_or(i32::MAX),
             applied_replicas: i32::try_from(applied.count()).unwrap_or(i32::MAX),
         }
+    }
+
+    /// Reads every running replica and returns at `deadline`, with what is
+    /// known by then.
+    pub async fn usage(&self, deadline: Instant) -> FunctionUsage {
+        let containers: Vec<_> = {
+            let state = self.state();
+            if !matches!(state.phase, ObservedPhase::Ready { .. }) {
+                let reason = DockerProviderError::NotDeployed(self.function.clone());
+                return FunctionUsage::unavailable(reason.to_string());
+            }
+            let replicas = state.replicas.values();
+            replicas
+                .map(|it| (it.id.clone(), it.name.clone()))
+                .collect()
+        };
+        let turns = Arc::new(Semaphore::new(USAGES_AT_A_TIME));
+        let mut readings = JoinSet::new();
+        for (id, name) in containers {
+            let (runtime, turns) = (self.runtime.clone(), Arc::clone(&turns));
+            readings.spawn(async move {
+                let reading = tokio::time::timeout_at(deadline, async {
+                    let _turn = turns.acquire().await;
+                    runtime.usage(&id).await
+                });
+                let reason = match reading.await {
+                    Ok(Ok(usage)) => return Ok(usage),
+                    Ok(Err(reason)) => reason,
+                    Err(_) => "no answer in time".to_owned(),
+                };
+                Err(format!(
+                    "Docker does not report the usage of container '{name}': {reason}"
+                ))
+            });
+        }
+        let mut usage = FunctionUsage::default();
+        while let Some(reading) = readings.join_next().await {
+            match reading.unwrap_or_else(|panic| Err(panic.to_string())) {
+                Ok(replica) => usage.replicas.push(replica),
+                Err(reason) => usage.missing = Some(reason),
+            }
+        }
+        usage
     }
 
     async fn start_live_replica(

@@ -129,3 +129,41 @@ command is `nanofaas control-plane metrics --name <metric> --label function=echo
 
 A reading that comes more than 750 ms after its time is left out, and so is an increase
 between two versions of a function.
+
+## CPU and memory of functions
+
+`function_usage` publishes what the replicas of a managed function use, with the names,
+labels and rules of Java. All six metrics are `advanced`:
+
+| Metric | Meaning |
+|---|---|
+| `function_cpu_seconds_total{function}` | CPU time used by all replicas, also by those already gone |
+| `function_memory_working_set_bytes{function}` | Memory in use, without the file cache the kernel can drop |
+| `function_memory_working_set_max_bytes{function}` | The same, for the replica that uses most |
+| `function_replicas_measured{function}` | Replicas that were read |
+| `function_cpu_limit_cores{function}` | CPU limit of one replica, absent when there is none |
+| `function_memory_limit_bytes{function}` | Memory limit of one replica, absent when there is none |
+
+`metric_sampler` asks the provider every 15 seconds, four functions at a time, and only
+when at least one of the six is shown to Prometheus or listed in `nanofaas.metrics.keep`.
+A `step` of `GET /v1/metrics` with one of these names is therefore a multiple of 15
+seconds. When a replica cannot be read, memory becomes `NaN` and the CPU counter stays
+where it was; the next complete reading includes what was missed. The log names the reason
+once.
+
+CPU counts from the first reading of a function after the control plane started. What its
+replicas had used before is left out, so a restart does not look like a peak. A replica
+that appears later counts in full.
+
+`container-deployment-provider` reads them from the API of Docker. With the command-line
+adapter it asks `docker context inspect` which Docker that is; only a Unix socket is
+supported. Kubernetes and containerd do not report them yet: the control plane logs it
+once and `function_replicas_measured` stays at 0.
+
+`scripts/function_usage_check.py` of the Java repository compares them with the cgroup of a
+real container, for either server:
+
+```bash
+python3 ../nanofaas/scripts/function_usage_check.py -- \
+  target/debug/nanofaas-control-plane --nanofaas.container-local.runtime-adapter=docker
+```

@@ -32,6 +32,7 @@ use crate::forecast_observations::{ForecastModel, ForecastObservations, Forecast
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(feature = "forecasting")]
 use crate::forecasting::Forecasting;
+use crate::function_usage::{self, FunctionUsageMetrics};
 use crate::hidden_hpa_metric;
 use crate::http_pool::MaintenancePolicy;
 use crate::http_server::HttpServerMetrics;
@@ -231,6 +232,7 @@ struct AppStateInner {
     /// What the process measures. Components that start with the server add theirs there.
     metric_sources: Vec<Arc<dyn MetricSource>>,
     metric_history: Arc<MetricHistory>,
+    function_usage: Option<Arc<FunctionUsageMetrics>>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
@@ -717,6 +719,21 @@ impl AppState {
             ))]
             metric_sources.push(Arc::new(WakeUpMetrics(Arc::clone(&capacity))));
         }
+        let mut function_usage = None;
+        if managed_provider(&invocation) {
+            let catalog = catalog.clone();
+            let usage = Arc::new(FunctionUsageMetrics::new(Box::new(
+                move |name, deadline| {
+                    let catalog = catalog.clone();
+                    Box::pin(async move { catalog?.usage(&name, deadline).await })
+                },
+            )));
+            metric_sources.push(Arc::clone(&usage) as _);
+            // Each reading costs a call to the backend for every function.
+            let selection = config.metric_selection();
+            let read = |family| selection.shows(family) || selection.keeps(family);
+            function_usage = function_usage::FAMILIES.iter().any(read).then_some(usage);
+        }
         let metric_history = Arc::new(MetricHistory::new(config.metrics_keep.clone()));
         let state = Self {
             inner: Arc::new(AppStateInner {
@@ -742,6 +759,7 @@ impl AppState {
                 http_metrics,
                 metric_sources,
                 metric_history,
+                function_usage,
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
@@ -1184,6 +1202,11 @@ impl AppState {
         &self.inner.metric_history
     }
 
+    /// What the functions use, when someone sees it.
+    pub(crate) fn function_usage(&self) -> Option<&Arc<FunctionUsageMetrics>> {
+        self.inner.function_usage.as_ref()
+    }
+
     /// The registered functions, with what makes their readings comparable.
     pub(crate) fn metric_configurations(&self) -> HashMap<String, Configuration> {
         let entries = self.with_registry(|registry| registry.catalog_entries());
@@ -1200,6 +1223,7 @@ impl AppState {
             let settings = (spec.image, spec.env, spec.concurrency, control);
             let configuration = Configuration {
                 generation: generation.id,
+                backend: entry.deployment_metadata.deployment_backend,
                 cpu_limit: limits().find_map(|it| it.cpu.as_ref()?.as_f64()),
                 memory_limit_mib: limits().find_map(|it| it.memory_mib),
                 settings: format!("{settings:?}"),

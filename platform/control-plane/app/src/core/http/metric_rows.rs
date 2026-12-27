@@ -1,6 +1,7 @@
 //! `GET /v1/metrics`: the recent past of the metrics listed in `nanofaas.metrics.keep`, as rows.
 
 use crate::api::api_error;
+use crate::function_usage;
 use crate::metric_history::{
     KEPT_SECONDS, MetricHistory, Row, RowsError, TICK_SECONDS, USAGE_TICK_SECONDS,
 };
@@ -124,8 +125,16 @@ fn question(query: &str, keep: &BTreeSet<String>) -> Result<Question, String> {
     };
     let period = seconds("period", KEPT_SECONDS)?;
     let step = seconds("step", USAGE_TICK_SECONDS)?;
-    if step == 0 || step % TICK_SECONDS != 0 {
-        return Err(format!("step must be a multiple of {TICK_SECONDS}s"));
+    let (tick, reason) = if names.iter().any(|name| function_usage::publishes(name)) {
+        (
+            USAGE_TICK_SECONDS,
+            ", how often the usage of functions is read",
+        )
+    } else {
+        (TICK_SECONDS, "")
+    };
+    if step == 0 || step % tick != 0 {
+        return Err(format!("step must be a multiple of {tick}s{reason}"));
     }
     if period < step || period > KEPT_SECONDS {
         let longest = KEPT_SECONDS / 60;
@@ -168,6 +177,7 @@ mod tests {
             "function_success_total",
             "function_dispatch_total",
             "queue_depth",
+            "function_cpu_seconds_total",
         ];
         let history = MetricHistory::new(keep.map(str::to_owned).into());
         for tick in 0..=6 {
@@ -199,6 +209,7 @@ mod tests {
             ];
             let configuration = Configuration {
                 generation: 7,
+                backend: None,
                 cpu_limit: Some(if tick < 5 { 1.0 } else { 2.0 }),
                 memory_limit_mib: Some(512),
                 settings: String::new(),
@@ -260,6 +271,11 @@ mod tests {
             ),
             ("name=function_success_total&step=7s", "step"),
             ("name=function_success_total&step=0s", "step"),
+            (
+                "name=queue_depth&name=function_cpu_seconds_total&step=20s",
+                "step must be a multiple of 15s, how often the usage of functions is read",
+            ),
+            ("name=queue_depth&step=7s", "step must be a multiple of 5s"),
             ("name=function_success_total&step=1h", "step"),
             ("name=function_success_total&step=99999999999999s", "step"),
             ("name=function_success_total&step=5s&step=10s", "step"),

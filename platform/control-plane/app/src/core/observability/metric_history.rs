@@ -27,6 +27,8 @@ const FUNCTION: &str = "function";
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Configuration {
     pub(crate) generation: u64,
+    /// The provider that runs it; absent for a function that runs elsewhere.
+    pub(crate) backend: Option<String>,
     pub(crate) cpu_limit: Option<f64>,
     pub(crate) memory_limit_mib: Option<i32>,
     /// Anything else that changes how it performs, such as its image; only compared.
@@ -296,6 +298,7 @@ mod tests {
     const F: &[(&str, &str)] = &[("function", "f")];
     const V1: Configuration = Configuration {
         generation: 1,
+        backend: None,
         cpu_limit: Some(0.5),
         memory_limit_mib: Some(256),
         settings: String::new(),
