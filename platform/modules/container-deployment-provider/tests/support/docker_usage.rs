@@ -151,6 +151,7 @@ async fn a_function_without_containers_uses_nothing_and_an_unknown_one_is_unavai
 async fn control_plane(
     profile: Level,
     keep: &[&str],
+    prometheus_enabled: bool,
     fake: &FakeDocker,
     runtime: &Fixture,
 ) -> crate::AppState {
@@ -159,6 +160,10 @@ async fn control_plane(
         experimental_in_memory: true,
         metrics_profile: profile,
         metrics_keep: keep.iter().map(|it| (*it).to_owned()).collect(),
+        metrics_export: crate::config::MetricsExport {
+            prometheus_enabled,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let provider = Arc::new(manager_with(fake, runtime, false).await);
@@ -190,7 +195,7 @@ fn one_replica() -> Vec<ResponseSpec> {
 async fn prometheus_gets_the_usage_of_a_deployed_function() {
     let fake = FakeDocker::start(one_replica()).await;
     let runtime = Fixture::start().await;
-    let state = control_plane(Level::Advanced, &[], &fake, &runtime).await;
+    let state = control_plane(Level::Advanced, &[], true, &fake, &runtime).await;
     let usage = state
         .function_usage()
         .expect("the advanced profile shows it");
@@ -214,17 +219,24 @@ async fn prometheus_gets_the_usage_of_a_deployed_function() {
 /// Each reading costs a call to Docker for every function.
 #[tokio::test]
 async fn the_usage_is_read_only_for_someone_who_sees_it() {
-    for (keep, read) in [
-        (&[][..], false),
-        (&["function_success_total"], false),
-        (&["function_replicas_measured"], true),
+    let measured = &["function_replicas_measured"][..];
+    for (profile, keep, prometheus, read) in [
+        (Level::Basic, &[][..], true, false),
+        (Level::Basic, &["function_success_total"], true, false),
+        (Level::Basic, measured, true, true),
+        (Level::Advanced, &[], true, true),
+        (Level::Advanced, &[], false, false),
+        (Level::Advanced, measured, false, true),
     ] {
         let fake = FakeDocker::start(one_replica()).await;
         let runtime = Fixture::start().await;
-        let state = control_plane(Level::Basic, keep, &fake, &runtime).await;
-        assert_eq!(state.function_usage().is_some(), read, "{keep:?}");
-        let text = expose(state.metric_sources(), state.config().metric_selection()).await;
-        assert!(!text.contains("function_replicas_measured"), "{keep:?}");
+        let state = control_plane(profile, keep, prometheus, &fake, &runtime).await;
+        let case = format!("{profile:?} {keep:?} {prometheus}");
+        assert_eq!(state.function_usage().is_some(), read, "{case}");
+        if profile == Level::Basic {
+            let text = expose(state.metric_sources(), state.config().metric_selection()).await;
+            assert!(!text.contains("function_replicas_measured"), "{case}");
+        }
         state.join_shutdown().await.unwrap();
         runtime.shutdown().await;
     }
@@ -251,6 +263,19 @@ async fn the_command_line_says_which_docker_to_ask() {
     assert_eq!(fake.argv(), [["context", "inspect", "--format", format]]);
 }
 
+/// With Docker down every replica fails, and one question for each would take most of the
+/// reading.
+#[tokio::test]
+async fn the_replicas_of_one_reading_share_the_question() {
+    for address in ["unix:///nowhere", "ssh://me@far"] {
+        let fake = FakeCli::new(vec![FakeResponse::ok(address)]);
+        let runtime = fake.runtime();
+        let first = runtime.usage("abc").await.unwrap_err();
+        assert_eq!(runtime.usage("def").await.unwrap_err(), first);
+        assert_eq!(fake.argv().len(), 1, "{address}");
+    }
+}
+
 /// The same command would now act on another Docker.
 #[tokio::test]
 async fn after_a_failure_the_address_is_asked_again() {
@@ -262,7 +287,8 @@ async fn after_a_failure_the_address_is_asked_again() {
         FakeResponse::ok("unix:///nowhere"),
         FakeResponse::ok(address(&after)),
     ]);
-    let runtime = fake.runtime();
+    let mut runtime = fake.runtime();
+    runtime.ask_again_after = Duration::ZERO;
     assert!(runtime.usage("abc").await.is_err());
     assert!(runtime.usage("abc").await.is_err());
     assert_eq!(runtime.usage("abc").await.unwrap().cpu_seconds, 5.0);
@@ -280,6 +306,7 @@ async fn after_no_answer_the_address_is_asked_again() {
     ]);
     let mut runtime = fake.runtime();
     runtime.timeout = Duration::from_secs(1);
+    runtime.ask_again_after = Duration::ZERO;
     let hung = tokio::time::timeout(Duration::from_secs(4), runtime.usage("abc")).await;
     assert_eq!(hung, Ok(Err("no answer in 1000 ms".to_owned())));
     assert_eq!(runtime.usage("abc").await.unwrap().cpu_seconds, 5.0);

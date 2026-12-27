@@ -52,6 +52,7 @@ use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse
 use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores as shared_millicores};
 use nanofaas_execution_runtime::usage::ReplicaUsage;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
 /// Shorter than a whole reading, which would end without noticing that Docker hangs.
@@ -59,10 +60,19 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct CliContainerRuntime {
     executable: OsString,
-    /// The API of the Docker this command acts on, while it answers.
-    engine: Mutex<Option<DockerEngineClient>>,
+    engine: Mutex<Option<Engine>>,
     pub stream_limit: usize,
     pub timeout: Duration,
+    /// Shorter than the time between two readings of the usage: the containers of one
+    /// reading share the question.
+    pub ask_again_after: Duration,
+}
+
+/// The API of the Docker the command acts on, or why there is none.
+struct Engine {
+    found: Result<DockerEngineClient, String>,
+    asked: Instant,
+    failed: bool,
 }
 
 impl CliContainerRuntime {
@@ -72,6 +82,7 @@ impl CliContainerRuntime {
             engine: Mutex::default(),
             stream_limit: nanofaas_execution_runtime::cli_command::DEFAULT_STREAM_LIMIT,
             timeout: nanofaas_execution_runtime::cli_command::DEFAULT_TIMEOUT,
+            ask_again_after: Duration::from_secs(10),
         }
     }
 
@@ -462,18 +473,34 @@ impl CliContainerRuntime {
         let limit = self.timeout.min(USAGE_TIMEOUT);
         let usage = tokio::time::timeout(limit, engine.usage(id)).await;
         let usage = usage.unwrap_or_else(|_| Err(format!("no answer in {} ms", limit.as_millis())));
-        if usage.is_err() {
-            // The context of the command may have changed.
-            *self.engine.lock().await = None;
+        if usage.is_err()
+            && let Some(engine) = &mut *self.engine.lock().await
+        {
+            engine.failed = true;
         }
         usage
     }
 
+    /// Asks again after a failure: the context of the command may have changed.
     async fn engine(&self) -> Result<DockerEngineClient, String> {
         let mut known = self.engine.lock().await;
-        if let Some(engine) = &*known {
-            return Ok(engine.clone());
+        if let Some(engine) = &*known
+            && !(engine.failed && engine.asked.elapsed() >= self.ask_again_after)
+        {
+            return engine.found.clone();
         }
+        let asked = Instant::now();
+        let found = self.find_engine().await;
+        let failed = found.is_err();
+        let engine = known.insert(Engine {
+            found,
+            asked,
+            failed,
+        });
+        engine.found.clone()
+    }
+
+    async fn find_engine(&self) -> Result<DockerEngineClient, String> {
         let format = "{{.Endpoints.docker.Host}}";
         let args = ["context", "inspect", "--format", format].map(OsString::from);
         let answer = match self.run_success("context inspect", args.into()).await {
@@ -489,10 +516,9 @@ impl CliContainerRuntime {
                 self.executable.to_string_lossy()
             )
         })?;
-        let engine = DockerEngineClient::connect(socket)
+        DockerEngineClient::connect(socket)
             .await
-            .map_err(|error| error.to_string())?;
-        Ok(known.insert(engine).clone())
+            .map_err(|error| error.to_string())
     }
 
     /// Moves a running container to the limits of `resources` without restarting it.

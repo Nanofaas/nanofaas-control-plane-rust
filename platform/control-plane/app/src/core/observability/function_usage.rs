@@ -359,7 +359,8 @@ mod tests {
         /// What Prometheus is given for `f`.
         async fn published(&self) -> Values {
             let names = FAMILIES.iter().map(|family| family.name.to_owned());
-            let samples = read(&[Arc::clone(&self.metrics) as _], &names.collect()).await;
+            let sources = [Arc::clone(&self.metrics) as _];
+            let samples = read(&sources, &names.collect(), LATE).await;
             let samples = samples.into_iter();
             samples
                 .filter(|(series, _)| series.labels["function"] == "f")

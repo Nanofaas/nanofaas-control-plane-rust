@@ -731,7 +731,8 @@ impl AppState {
             metric_sources.push(Arc::clone(&usage) as _);
             // Each reading costs a call to the backend for every function.
             let selection = config.metric_selection();
-            let read = |family| selection.shows(family) || selection.keeps(family);
+            let exposed = config.metrics_export.exposes_prometheus();
+            let read = |family| exposed && selection.shows(family) || selection.keeps(family);
             function_usage = function_usage::FAMILIES.iter().any(read).then_some(usage);
         }
         let metric_history = Arc::new(MetricHistory::new(config.metrics_keep.clone()));

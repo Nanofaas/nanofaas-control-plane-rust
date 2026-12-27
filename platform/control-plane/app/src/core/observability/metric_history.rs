@@ -61,7 +61,7 @@ struct Readings {
     written: u64,
 }
 
-type Functions = Arc<HashMap<String, Configuration>>;
+type Functions = Arc<HashMap<String, Arc<Configuration>>>;
 
 #[derive(Default)]
 struct Kept {
@@ -153,15 +153,19 @@ impl MetricHistory {
             kept.first = tick;
             kept.slots = vec![(u64::MAX, Functions::default()); SLOTS];
         }
-        // The functions rarely change, so equal ones are shared between ticks.
-        let before = kept
-            .last
-            .map(|last| Arc::clone(&kept.slots[self::slot(last)].1));
-        let functions = match before {
-            Some(before) if *before == functions => before,
-            _ => Arc::new(functions),
+        // The functions rarely change, so ticks share those that are still the same.
+        let before = kept.last.map(|last| &kept.slots[self::slot(last)].1);
+        let before = before.map(Arc::clone).unwrap_or_default();
+        let shared = functions.into_iter().map(|(name, now)| {
+            let same = before.get(&name).filter(|it| ***it == now);
+            let now = same.map_or_else(|| Arc::new(now), Arc::clone);
+            (name, now)
+        });
+        let shared = shared.collect();
+        kept.slots[slot] = match *before == shared {
+            true => (tick, before),
+            false => (tick, Arc::new(shared)),
         };
-        kept.slots[slot] = (tick, functions);
         kept.last = Some(tick);
         warning
     }
@@ -184,8 +188,12 @@ impl MetricHistory {
             .collect::<Result<_, _>>()?;
         let Some(last) = kept.last.filter(|_| columns.iter().any(Option::is_some)) else {
             let names = names.join(", ");
+            let labels = asked
+                .iter()
+                .map(|(label, value)| format!("{label}={value}"));
+            let labels = Vec::from_iter(labels).join(", ");
             return Err(RowsError::NoSeries(format!(
-                "No reading of {names} with labels {asked:?}"
+                "No reading of {names} with labels {{{labels}}}"
             )));
         };
         let length = step / TICK_SECONDS;
@@ -202,7 +210,7 @@ impl MetricHistory {
 }
 
 impl Kept {
-    fn functions(&self, tick: u64) -> Option<&HashMap<String, Configuration>> {
+    fn functions(&self, tick: u64) -> Option<&HashMap<String, Arc<Configuration>>> {
         let (held, functions) = self.slots.get(slot(tick))?;
         (*held == tick).then_some(&**functions)
     }
@@ -214,7 +222,7 @@ impl Kept {
         columns: &[Option<&Readings>],
         function: Option<&str>,
     ) -> Row {
-        let mut seen: Option<Option<&Configuration>> = None;
+        let mut seen: Option<Option<&Arc<Configuration>>> = None;
         let (mut same_version, mut same_limits) = (true, true);
         if let Some(function) = function {
             for functions in (from..=to).filter_map(|tick| self.functions(tick)) {
@@ -611,7 +619,30 @@ mod tests {
     fn labels_that_no_series_has_are_reported() {
         let history = Fixture::default();
         history.calls(T, 1.0);
-        let asked = history.ask("calls_total", &[("function", "g")], 600, 5);
-        assert!(matches!(asked, Err(RowsError::NoSeries(_))), "{asked:?}");
+        let labels = [("path", "sync"), ("function", "g")];
+        let asked = history.ask("calls_total,depth", &labels, 600, 5);
+        let message = "No reading of calls_total, depth with labels {function=g, path=sync}";
+        assert_eq!(asked, Err(RowsError::NoSeries(message.to_owned())));
+    }
+
+    /// Two hundred functions whose limits change at every tick would fill the memory with copies.
+    #[test]
+    fn a_change_of_one_function_copies_no_other() {
+        let history = Fixture::default();
+        for (tick, limit) in [(T, 1.0), (T + 1, 2.0)] {
+            let f = Configuration {
+                cpu_limit: Some(limit),
+                ..V1
+            };
+            let functions = [("f".to_owned(), f), ("g".to_owned(), V1)];
+            history.0.record(tick, HashMap::new(), functions.into());
+        }
+        let kept = history.0.kept();
+        let shared = |name| {
+            let at = |tick| &kept.functions(tick).unwrap()[name];
+            Arc::ptr_eq(at(T), at(T + 1))
+        };
+        assert!(shared("g"));
+        assert!(!shared("f"));
     }
 }

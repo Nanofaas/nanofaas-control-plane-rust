@@ -449,7 +449,8 @@ mod tests {
         expose(&sources, selection).await;
         let first = window_start();
         tokio::time::sleep(MINIMUM_CPU_WINDOW).await;
-        read(&sources, &["logback_events_total".to_owned()].into()).await;
+        let names = ["logback_events_total".to_owned()].into();
+        read(&sources, &names, MINIMUM_CPU_WINDOW).await;
         assert_eq!(window_start(), first);
         expose(&sources, selection).await;
         assert_ne!(window_start(), first);

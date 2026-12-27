@@ -7,6 +7,9 @@ use std::fmt::{Display, Write};
 use std::future::ready;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout_at};
 
 /// A component that writes metrics.
 pub(crate) trait MetricSource: Send + Sync {
@@ -61,21 +64,34 @@ pub(crate) struct Sample {
 }
 
 /// Reads the metrics with these names, shown or not. Sources that write none of them are
-/// not asked.
+/// not asked, and what one says after `limit` is left out.
 pub(crate) async fn read(
     sources: &[Arc<dyn MetricSource>],
     names: &BTreeSet<String>,
+    limit: Duration,
 ) -> HashMap<Series, Sample> {
-    let mut out = Exposition {
-        read: Some(HashMap::new()),
-        ..Exposition::default()
-    };
+    let deadline = Instant::now() + limit;
+    let mut readings = JoinSet::new();
     for source in sources {
+        let mut out = Exposition {
+            read: Some(HashMap::new()),
+            ..Exposition::default()
+        };
         if out.declare_read(source.families(), names) {
-            source.collect(&mut out).await;
+            // Each waits on its own: a slow one takes no time from the others.
+            let source = Arc::clone(source);
+            readings.spawn(async move {
+                source.collect(&mut out).await;
+                out.read
+            });
         }
     }
-    let mut values = out.read.unwrap_or_default();
+    let mut values = HashMap::new();
+    while Instant::now() < deadline
+        && let Ok(Some(read)) = timeout_at(deadline, readings.join_next()).await
+    {
+        values.extend(read.into_iter().flatten().flatten());
+    }
     values.retain(|series, _| names.contains(&series.name));
     values
 }
@@ -668,6 +684,7 @@ mod tests {
                 "latency_seconds",
                 "target",
             ]),
+            Duration::from_secs(1),
         )
         .await;
         let series = |name| Series::new(name, &[("function", "f")]);

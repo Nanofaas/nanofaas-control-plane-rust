@@ -9,7 +9,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
-use tokio::time::Instant;
 
 const LOGGER: &str = "it.unimib.datai.nanofaas.metrics.MetricHistory";
 
@@ -51,12 +50,7 @@ async fn sample(
     functions: HashMap<String, Configuration>,
     tick: u64,
 ) -> Vec<(LogLevel, &'static str, String)> {
-    let ordinary = async {
-        let started = Instant::now();
-        let samples = read(sources, &ordinary(history)).await;
-        let late = started.elapsed() > LATE;
-        if late { HashMap::new() } else { samples }
-    };
+    let ordinary = ordinary(history);
     // Kubernetes measures it no more often, and other backends would not be comparable.
     let usage = usage.filter(|_| tick.is_multiple_of(USAGE_TICK_SECONDS / TICK_SECONDS));
     let used = async {
@@ -65,7 +59,7 @@ async fn sample(
             None => Reading::default(),
         }
     };
-    let (mut samples, used) = tokio::join!(ordinary, used);
+    let (mut samples, used) = tokio::join!(read(sources, &ordinary, LATE), used);
     let kept = used.samples.into_iter();
     samples.extend(kept.filter(|(series, _)| history.keep().contains(&series.name)));
     let warning = history.record(tick, samples, functions);
@@ -121,7 +115,7 @@ mod tests {
     use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
     use std::future::ready;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use tokio::time::timeout;
+    use tokio::time::{Instant, timeout};
 
     /// Takes this many seconds to say that the level is 7.
     struct Level(u64);
@@ -214,6 +208,34 @@ mod tests {
         let rows = history.rows(&names, &Default::default(), 600, 15).unwrap();
         let values = rows.into_iter().map(|row| row.values[0]);
         assert_eq!(Vec::from_iter(values), [Some(7.0), None]);
+    }
+
+    /// One gauge, ready at once.
+    struct Depth;
+
+    impl MetricSource for Depth {
+        fn families(&self) -> &'static [Family] {
+            const { &[Family::gauge("depth", "Depth.")] }
+        }
+
+        fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+            out.sample("depth", &[], 3);
+            crate::prometheus::collected()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_source_hides_only_its_own_metrics() {
+        let history = history(&["level", "depth"]);
+        let sources: [Arc<dyn MetricSource>; 2] = [Arc::new(Level(60)), Arc::new(Depth)];
+        let started = Instant::now();
+        for tick in 120_000..=120_001 {
+            sample(&history, &sources, None, HashMap::new(), tick).await;
+        }
+        assert_eq!(started.elapsed(), 2 * LATE, "nobody waits for what is late");
+        let names = ["level", "depth"].map(str::to_owned);
+        let rows = history.rows(&names, &Default::default(), 600, 5).unwrap();
+        assert_eq!(rows[0].values, [None, Some(3.0)]);
     }
 
     const T: Duration = Duration::from_secs(600_000);
