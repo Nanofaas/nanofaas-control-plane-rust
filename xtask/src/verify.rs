@@ -28,6 +28,36 @@ fn has_passed_cases(log: &str) -> bool {
     })
 }
 
+fn scheduler_suites(root: &Path, target: &Path) -> Result<(), String> {
+    for suite in ["pending_work", "pending_work_root_review"] {
+        let result = Command::new("cargo")
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", target)
+            .args([
+                "test",
+                "--locked",
+                "-p",
+                "nanofaas-scheduler",
+                "--test",
+                suite,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let log = String::from_utf8_lossy(&result.stdout);
+        if !result.status.success() {
+            return Err(format!(
+                "Scheduler {suite} failed: {}\n{log}",
+                String::from_utf8_lossy(&result.stderr)
+            ));
+        }
+        if !has_passed_cases(&log) {
+            return Err(format!("Scheduler {suite}: no tests executed"));
+        }
+        report(suite, &log);
+    }
+    Ok(())
+}
+
 pub fn run_for(root: &Path, selection: &Selection, scope: Scope) -> Result<(), String> {
     // Integration tests launch CARGO_BIN_EXE from the shared target directory.
     // Cargo releases its lock before those tests finish. Two concurrent
@@ -88,32 +118,7 @@ pub fn run_for(root: &Path, selection: &Selection, scope: Scope) -> Result<(), S
                 .iter()
                 .any(|id| matches!(id.as_str(), "async-queue" | "sync-queue"))
         {
-            for suite in ["pending_work", "pending_work_root_review"] {
-                let result = Command::new("cargo")
-                    .current_dir(root)
-                    .env("CARGO_TARGET_DIR", &target)
-                    .args([
-                        "test",
-                        "--locked",
-                        "-p",
-                        "nanofaas-scheduler",
-                        "--test",
-                        suite,
-                    ])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                let log = String::from_utf8_lossy(&result.stdout);
-                if !result.status.success() {
-                    return Err(format!(
-                        "Scheduler {suite} failed: {}\n{log}",
-                        String::from_utf8_lossy(&result.stderr)
-                    ));
-                }
-                if !has_passed_cases(&log) {
-                    return Err(format!("Scheduler {suite}: no tests executed"));
-                }
-                report(suite, &log);
-            }
+            scheduler_suites(root, &target)?;
         }
     }
     let workspace = crate::composition::Composition::selected(root, selection)?;
