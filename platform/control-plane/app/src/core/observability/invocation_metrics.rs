@@ -284,35 +284,43 @@ impl MetricSource for FunctionMetrics {
                 let labels = [("function", function.as_str())];
                 out.timer("function_latency_ms_seconds", &labels, &timers.latency);
                 out.timer("function_e2e_latency_ms_seconds", &labels, &timers.e2e);
-                let Some(detailed) = &timers.detailed else {
-                    continue;
-                };
-                out.timer("function_init_duration_ms_seconds", &labels, &detailed.init);
-                out.timer(
-                    "function_queue_wait_ms_seconds",
-                    &labels,
-                    &detailed.queue_wait,
-                );
-                for path in [TimerPath::Sync, TimerPath::Async] {
-                    for outcome in [
-                        TimerOutcome::Success,
-                        TimerOutcome::Error,
-                        TimerOutcome::Timeout,
-                    ] {
-                        out.timer(
-                            "function_completion_latency_ms_seconds",
-                            &[
-                                ("function", function),
-                                ("path", path.label()),
-                                ("outcome", outcome.label()),
-                            ],
-                            &detailed.completion[path.index()][outcome.index()],
-                        );
-                    }
+                if let Some(detailed) = &timers.detailed {
+                    detailed_timers(out, function, detailed);
                 }
             }
         }
         collected()
+    }
+}
+
+fn detailed_timers(
+    out: &mut Exposition,
+    function: &str,
+    detailed: &nanofaas_execution_runtime::timer::DetailedTimerSnapshot,
+) {
+    let labels = [("function", function)];
+    out.timer("function_init_duration_ms_seconds", &labels, &detailed.init);
+    out.timer(
+        "function_queue_wait_ms_seconds",
+        &labels,
+        &detailed.queue_wait,
+    );
+    for path in [TimerPath::Sync, TimerPath::Async] {
+        for outcome in [
+            TimerOutcome::Success,
+            TimerOutcome::Error,
+            TimerOutcome::Timeout,
+        ] {
+            out.timer(
+                "function_completion_latency_ms_seconds",
+                &[
+                    ("function", function),
+                    ("path", path.label()),
+                    ("outcome", outcome.label()),
+                ],
+                &detailed.completion[path.index()][outcome.index()],
+            );
+        }
     }
 }
 

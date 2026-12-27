@@ -1189,7 +1189,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         #[cfg(feature = "container-deployment-provider")]
-        for (name, value) in [
+        positive_java_durations([
             (
                 "nanofaas.container-local.readiness-timeout",
                 self.container_local.readiness_timeout,
@@ -1198,107 +1198,16 @@ impl Config {
                 "nanofaas.container-local.readiness-poll-interval",
                 self.container_local.readiness_poll_interval,
             ),
-        ] {
-            if value.is_zero() {
-                return Err(ConfigError::InvalidLimit(name));
-            }
-            if value.as_nanos() > i64::MAX as u128 {
-                return Err(ConfigError::DurationOutOfRange(name));
-            }
-        }
+        ])?;
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-        if let Some(settings) = &self.containerd {
-            if cfg!(any(
-                feature = "container-deployment-provider",
-                feature = "k8s-deployment-provider"
-            )) {
-                return Err(ConfigError::InvalidContainerd(
-                    "the private containerd selection requires a build without another deployment provider".to_owned(),
-                ));
-            }
-            if self.experimental_in_memory {
-                return Err(ConfigError::InvalidContainerd(
-                    "containerd requires a durable function catalog".to_owned(),
-                ));
-            }
-            settings.validate()?;
-        }
+        self.validate_containerd()?;
         #[cfg(feature = "forecasting")]
         self.forecasting.validate()?;
         #[cfg(feature = "p2p-membership-preview")]
-        if self.p2p_membership.enabled {
-            for (name, value) in [
-                (
-                    "nanofaas.p2p.ping-interval",
-                    self.p2p_membership.ping_interval,
-                ),
-                (
-                    "nanofaas.p2p.ping-timeout",
-                    self.p2p_membership.ping_timeout,
-                ),
-            ] {
-                if value.is_zero() {
-                    return Err(ConfigError::InvalidLimit(name));
-                }
-                if value.as_nanos() > i64::MAX as u128 {
-                    return Err(ConfigError::DurationOutOfRange(name));
-                }
-            }
-            let Some(host) = self.p2p_membership.external_host.as_deref() else {
-                return Err(ConfigError::InvalidP2p(
-                    "nanofaas.p2p.external-host is required for the membership preview",
-                ));
-            };
-            let valid_host = match host.parse::<std::net::IpAddr>() {
-                Ok(ip) => !ip.is_unspecified(),
-                Err(_) => {
-                    !host.is_empty()
-                        && host.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
-                        })
-                }
-            };
-            if !valid_host {
-                return Err(ConfigError::InvalidP2p(
-                    "nanofaas.p2p.external-host requires a hostname or non-wildcard IP address",
-                ));
-            }
-        }
+        self.validate_p2p()?;
 
         #[cfg(offload_one_shot)]
-        if self.offload_one_shot.enabled {
-            let settings = &self.offload_one_shot;
-            if !self.p2p_membership.enabled || self.p2p_membership.invocation_uri.is_none() {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "the one-shot preview requires P2P and an invocation URI",
-                ));
-            }
-            if !self.forecasting.enabled {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "the one-shot preview requires forecasting",
-                ));
-            }
-            if settings.peer_timeout.is_zero() {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "nanofaas.offload.one-shot.peer-timeout is required",
-                ));
-            }
-            if settings.preparation_budget.is_zero() {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "nanofaas.offload.one-shot.preparation-budget is required",
-                ));
-            }
-            if settings.clock_max_age.is_zero() {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "nanofaas.offload.one-shot.clock-max-age is required",
-                ));
-            }
-            if settings.clock_threshold.is_none() {
-                return Err(ConfigError::InvalidOffloadOneShot(
-                    "nanofaas.offload.one-shot.clock-threshold is required",
-                ));
-            }
-        }
+        self.validate_one_shot()?;
 
         // Volatile mode must not name a catalog file: an explicit path would be
         // ambiguous about whether the process persists anything. The Java
@@ -1344,9 +1253,7 @@ impl Config {
             }
         }
         #[cfg(feature = "autoscaler")]
-        if self.autoscaler_poll_interval.is_zero() {
-            return Err(ConfigError::InvalidLimit("autoscaler_poll_interval"));
-        }
+        positive([("autoscaler_poll_interval", self.autoscaler_poll_interval)])?;
         #[cfg(feature = "concurrency-control")]
         {
             if self.concurrency_control_poll_interval_ms == 0 {
@@ -1365,7 +1272,7 @@ impl Config {
                 ));
             }
         }
-        for (name, value) in [
+        positive([
             ("max_functions", self.max_functions),
             ("max_registry_bytes", self.max_registry_bytes),
             (
@@ -1399,30 +1306,20 @@ impl Config {
             ("max_connections", self.max_connections),
             ("retry_max_outstanding", self.retry_max_outstanding),
             ("max_keys", self.max_keys),
-        ] {
-            if value == 0 {
-                return Err(ConfigError::InvalidLimit(name));
-            }
-        }
-        for (name, value) in [
+        ])?;
+        positive([
             ("max_lifetime", self.max_lifetime),
             ("ttl", self.ttl),
             ("sync_outcome_ttl", self.sync_outcome_ttl),
             ("retry_initial_backoff", self.retry_initial_backoff),
             ("retry_max_backoff", self.retry_max_backoff),
-        ] {
-            if value.is_zero() {
-                return Err(ConfigError::InvalidLimit(name));
-            }
-        }
+        ])?;
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
-        if self.restore_retry_interval.is_zero() {
-            return Err(ConfigError::InvalidLimit("restore_retry_interval"));
-        }
-        for (name, value) in [
+        positive([("restore_retry_interval", self.restore_retry_interval)])?;
+        positive([
             (
                 "http_pool_connect_timeout_ms",
                 self.http_pool_connect_timeout_ms,
@@ -1442,11 +1339,7 @@ impl Config {
             ),
             ("http_pool_inactivity_ms", self.http_pool_inactivity_ms),
             ("shutdown_drain_ms", self.shutdown_drain_ms),
-        ] {
-            if value == 0 {
-                return Err(ConfigError::InvalidLimit(name));
-            }
-        }
+        ])?;
         #[cfg(queue_runtime)]
         if !registered_strategy_ids().contains(&self.initial_strategy.as_str()) {
             // Java's StrategyRegistry validates the explicit, untrimmed id
@@ -1483,14 +1376,13 @@ impl Config {
         // unrepresentable `Instant` as "never".
         let nanosecond_limit = i64::MAX as u128;
         #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
-        if self.deployment_ready_observation_max_age.is_zero() {
-            return Err(ConfigError::InvalidLimit(
-                "nanofaas.deployment.wakeup.ready-observation-max-age",
-            ));
-        }
+        positive([(
+            "nanofaas.deployment.wakeup.ready-observation-max-age",
+            self.deployment_ready_observation_max_age,
+        )])?;
         // Wake-up also uses Java's signed nanosecond range (#329).
         #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
-        for (name, value) in [
+        positive_java_durations([
             (
                 "nanofaas.deployment.wakeup.timeout",
                 self.deployment_wake_up_timeout,
@@ -1499,14 +1391,7 @@ impl Config {
                 "nanofaas.deployment.wakeup.poll-interval",
                 self.deployment_wake_up_poll_interval,
             ),
-        ] {
-            if value.is_zero() {
-                return Err(ConfigError::InvalidLimit(name));
-            }
-            if value.as_nanos() > nanosecond_limit {
-                return Err(ConfigError::DurationOutOfRange(name));
-            }
-        }
+        ])?;
         for (name, value) in [
             ("ttl", self.ttl),
             ("sync_outcome_ttl", self.sync_outcome_ttl),
@@ -1523,9 +1408,111 @@ impl Config {
         if self.restore_retry_interval.as_nanos() > nanosecond_limit {
             return Err(ConfigError::DurationOutOfRange("restore_retry_interval"));
         }
-        // Java `InvocationCapacityProperties.validate`: the WebFlux codec limit
-        // is a signed 32-bit integer, and a retained input must fit inside the
-        // per-function canonical-input budget.
+        self.validate_capacity()
+    }
+
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    fn validate_containerd(&self) -> Result<(), ConfigError> {
+        let Some(settings) = &self.containerd else {
+            return Ok(());
+        };
+        if cfg!(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        )) {
+            return Err(ConfigError::InvalidContainerd(
+                "the private containerd selection requires a build without another deployment provider".to_owned(),
+            ));
+        }
+        if self.experimental_in_memory {
+            return Err(ConfigError::InvalidContainerd(
+                "containerd requires a durable function catalog".to_owned(),
+            ));
+        }
+        settings.validate()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "p2p-membership-preview")]
+    fn validate_p2p(&self) -> Result<(), ConfigError> {
+        if !self.p2p_membership.enabled {
+            return Ok(());
+        }
+        positive_java_durations([
+            (
+                "nanofaas.p2p.ping-interval",
+                self.p2p_membership.ping_interval,
+            ),
+            (
+                "nanofaas.p2p.ping-timeout",
+                self.p2p_membership.ping_timeout,
+            ),
+        ])?;
+        let Some(host) = self.p2p_membership.external_host.as_deref() else {
+            return Err(ConfigError::InvalidP2p(
+                "nanofaas.p2p.external-host is required for the membership preview",
+            ));
+        };
+        let valid_host = match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => !ip.is_unspecified(),
+            Err(_) => {
+                !host.is_empty()
+                    && host.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
+                    })
+            }
+        };
+        if !valid_host {
+            return Err(ConfigError::InvalidP2p(
+                "nanofaas.p2p.external-host requires a hostname or non-wildcard IP address",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(offload_one_shot)]
+    fn validate_one_shot(&self) -> Result<(), ConfigError> {
+        if !self.offload_one_shot.enabled {
+            return Ok(());
+        }
+        let settings = &self.offload_one_shot;
+        if !self.p2p_membership.enabled || self.p2p_membership.invocation_uri.is_none() {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "the one-shot preview requires P2P and an invocation URI",
+            ));
+        }
+        if !self.forecasting.enabled {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "the one-shot preview requires forecasting",
+            ));
+        }
+        if settings.peer_timeout.is_zero() {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "nanofaas.offload.one-shot.peer-timeout is required",
+            ));
+        }
+        if settings.preparation_budget.is_zero() {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "nanofaas.offload.one-shot.preparation-budget is required",
+            ));
+        }
+        if settings.clock_max_age.is_zero() {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "nanofaas.offload.one-shot.clock-max-age is required",
+            ));
+        }
+        if settings.clock_threshold.is_none() {
+            return Err(ConfigError::InvalidOffloadOneShot(
+                "nanofaas.offload.one-shot.clock-threshold is required",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Java `InvocationCapacityProperties.validate`.
+    fn validate_capacity(&self) -> Result<(), ConfigError> {
+        // The WebFlux codec limit is a signed 32-bit integer, and a retained input
+        // must fit inside the per-function canonical-input budget.
         if self.ingress_body_bytes > i32::MAX as usize {
             return Err(ConfigError::InvalidLimit("ingress_body_bytes"));
         }
@@ -1558,6 +1545,36 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn positive<T: Default + PartialEq>(
+    values: impl IntoIterator<Item = (&'static str, T)>,
+) -> Result<(), ConfigError> {
+    for (name, value) in values {
+        if value == T::default() {
+            return Err(ConfigError::InvalidLimit(name));
+        }
+    }
+    Ok(())
+}
+
+/// Positive durations that Java holds as a signed number of nanoseconds.
+#[cfg(any(
+    feature = "autoscaler",
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider",
+    feature = "p2p-membership-preview"
+))]
+fn positive_java_durations(
+    values: impl IntoIterator<Item = (&'static str, Duration)>,
+) -> Result<(), ConfigError> {
+    for (name, value) in values {
+        positive([(name, value)])?;
+        if value.as_nanos() > i64::MAX as u128 {
+            return Err(ConfigError::DurationOutOfRange(name));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, feature = "concurrency-control"))]

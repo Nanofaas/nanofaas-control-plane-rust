@@ -101,52 +101,7 @@ impl FunctionUsageMetrics {
         usages.retain(|name, _| functions.get(name).is_some_and(|it| it.backend.is_some()));
         for (name, backend, configuration) in managed {
             let usage = usages.entry(name.clone()).or_default();
-            let mut kept = false;
-            match answers.remove(name) {
-                Some((None, _)) => {
-                    usage.unknown(0);
-                    let mut unmeasured = self
-                        .unmeasured
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if unmeasured.insert(backend.clone()) {
-                        log.push((LogLevel::Warn, format!(
-                            "The backend {backend} does not report the CPU and memory of its functions"
-                        )));
-                    }
-                }
-                Some((Some(answer), after)) if answer.missing.is_none() => {
-                    usage.add(&answer.replicas);
-                    kept = after <= LATE;
-                    if !kept {
-                        log.push((LogLevel::Debug, format!(
-                            "The CPU and memory of function {} came after {} ms: too late for the history",
-                            single_line(name), after.as_millis()
-                        )));
-                    }
-                }
-                incomplete => {
-                    let answer = incomplete
-                        .and_then(|(answer, _)| answer)
-                        .unwrap_or_else(|| {
-                            FunctionUsage::unavailable(format!(
-                                "no answer in {} ms",
-                                TIMEOUT.as_millis()
-                            ))
-                        });
-                    usage.unknown(answer.replicas.len());
-                    if !std::mem::replace(&mut usage.failing, true) {
-                        log.push((
-                            LogLevel::Warn,
-                            format!(
-                                "The CPU and memory of function {} are unknown: {}",
-                                single_line(name),
-                                single_line(&answer.missing.unwrap_or_default())
-                            ),
-                        ));
-                    }
-                }
-            }
+            let kept = self.record(usage, name, backend, answers.remove(name), &mut log);
             usage.cpu_limit = configuration.cpu_limit;
             usage.memory_limit = configuration
                 .memory_limit_mib
@@ -164,6 +119,66 @@ impl FunctionUsageMetrics {
             }
         }
         Reading { samples, log }
+    }
+
+    /// Adds one answer to the usage of its function. True when the answer came in time
+    /// for the history.
+    fn record(
+        &self,
+        usage: &mut Usage,
+        name: &str,
+        backend: &str,
+        answer: Option<(Option<FunctionUsage>, Duration)>,
+        log: &mut Vec<(LogLevel, String)>,
+    ) -> bool {
+        match answer {
+            Some((None, _)) => {
+                usage.unknown(0);
+                let mut unmeasured = self
+                    .unmeasured
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if unmeasured.insert(backend.to_owned()) {
+                    log.push((LogLevel::Warn, format!(
+                        "The backend {backend} does not report the CPU and memory of its functions"
+                    )));
+                }
+                false
+            }
+            Some((Some(answer), after)) if answer.missing.is_none() => {
+                usage.add(&answer.replicas);
+                let kept = after <= LATE;
+                if !kept {
+                    log.push((LogLevel::Debug, format!(
+                        "The CPU and memory of function {} came after {} ms: too late for the history",
+                        single_line(name), after.as_millis()
+                    )));
+                }
+                kept
+            }
+            incomplete => {
+                let answer = incomplete
+                    .and_then(|(answer, _)| answer)
+                    .unwrap_or_else(|| {
+                        FunctionUsage::unavailable(format!(
+                            "no answer in {} ms",
+                            TIMEOUT.as_millis()
+                        ))
+                    });
+                usage.unknown(answer.replicas.len());
+                if !std::mem::replace(&mut usage.failing, true) {
+                    log.push((
+                        LogLevel::Warn,
+                        format!(
+                            "The CPU and memory of function {} are unknown: {}",
+                            single_line(name),
+                            single_line(&answer.missing.unwrap_or_default())
+                        ),
+                    ));
+                }
+                false
+            }
+        }
     }
 
     /// The answer for each function, and how long it took. The ones that never came are
