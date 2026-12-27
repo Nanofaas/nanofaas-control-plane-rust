@@ -268,6 +268,23 @@ async fn after_a_failure_the_address_is_asked_again() {
     assert_eq!(runtime.usage("abc").await.unwrap().cpu_seconds, 5.0);
 }
 
+/// Its socket still accepts, so only the time says it.
+#[tokio::test]
+async fn after_no_answer_the_address_is_asked_again() {
+    let hanging = ResponseSpec::stalled(200, "{}", Duration::from_secs(60));
+    let before = FakeDocker::start(vec![version_response(), hanging]).await;
+    let after = FakeDocker::start(vec![version_response(), answer(5)]).await;
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(address(&before)),
+        FakeResponse::ok(address(&after)),
+    ]);
+    let mut runtime = fake.runtime();
+    runtime.timeout = Duration::from_secs(1);
+    let hung = tokio::time::timeout(Duration::from_secs(4), runtime.usage("abc")).await;
+    assert_eq!(hung, Ok(Err("no answer in 1000 ms".to_owned())));
+    assert_eq!(runtime.usage("abc").await.unwrap().cpu_seconds, 5.0);
+}
+
 #[tokio::test]
 async fn an_address_it_cannot_read_is_reported() {
     for address in ["tcp://127.0.0.1:2375", "ssh://me@far", "", "unix://"] {

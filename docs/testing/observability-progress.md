@@ -118,7 +118,9 @@ Java metric definitions are pinned in the contract source manifest through
 `nanofaas.metrics.keep` lists the metrics to keep, under the names Prometheus gets.
 Every five seconds `metric_sampler` reads them from the sources that write them, shown
 to Prometheus or not, and `metric_history` holds the last ten minutes. With an empty
-list, the default, no task runs and no source is asked.
+list, the default, nothing is kept; the same task then runs only for the
+[usage of functions](#cpu-and-memory-of-functions), when Prometheus is shown it. At most
+5000 series are kept, and the log says when there are more.
 
 `GET /v1/metrics?name=function_success_total&function=echo&period=5m&step=15s` answers
 as Java does: rows of one step each, from the oldest. A counter gives its increase in
@@ -126,6 +128,12 @@ the row and any other metric its last reading; `null` is unknown. `generation` i
 version of the function and `configurationChanged` tells that the version, the limits,
 the image, the environment or the concurrency settings changed inside the row. The CLI
 command is `nanofaas control-plane metrics --name <metric> --label function=echo`.
+
+Every parameter that is not `name`, `period` or `step` is a label. The series with exactly
+these labels answers; otherwise the only one that has them among its own. When several do,
+the answer is 400 and names the labels to add; `function` must be given even when there is
+only one function. A name without such a series gives `null`, and the answer is 404 when no
+name has one.
 
 A reading that comes more than 750 ms after its time is left out, and so is an increase
 between two versions of a function.

@@ -157,6 +157,12 @@ struct Shown {
 }
 
 impl Exposition {
+    /// Whether Prometheus asks, and not the history. A value measured since the previous
+    /// question must tell the two apart.
+    pub(crate) fn is_scrape(&self) -> bool {
+        self.read.is_none()
+    }
+
     /// Accepts the families of one source and tells whether any of them is shown.
     fn declare(&mut self, families: &'static [Family], selection: Selection<'_>) -> bool {
         self.accept(families, |family| {

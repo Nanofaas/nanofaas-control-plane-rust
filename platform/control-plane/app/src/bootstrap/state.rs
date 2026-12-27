@@ -670,7 +670,7 @@ impl AppState {
         });
         #[allow(unused_mut)] // only a build with a provider adds more
         let mut metric_sources: Vec<Arc<dyn MetricSource>> = vec![
-            Arc::new(ProcessMetrics(config.metrics_profile)),
+            Arc::new(ProcessMetrics::new(config.metrics_profile)),
             Arc::clone(&http_metrics) as _,
             Arc::new(ExecutionMetrics(Arc::clone(&invocation))),
             Arc::new(FunctionMetrics(Arc::clone(&capacity))),

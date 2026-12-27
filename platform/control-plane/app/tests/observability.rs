@@ -522,6 +522,48 @@ async fn process_metrics_report_this_process() {
 }
 
 #[tokio::test]
+async fn a_metric_to_keep_is_measured_although_prometheus_does_not_see_it() {
+    let timer = "function_completion_latency_ms_seconds_count"; // advanced
+    let requests = "http_server_requests_seconds_count";
+    let mut config = Config {
+        experimental_in_memory: true,
+        metrics_keep: [timer, requests].map(str::to_owned).into(),
+        ..common::direct_default()
+    };
+    config.metrics_export.prometheus_enabled = false;
+    let server = TestServer::start(config).await;
+    let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+    let call = async |method: &str, path: &str, body: &str| {
+        request(server.api_addr, method, path, &headers, body.as_bytes()).await
+    };
+    let function = r#"{"name":"f","image":"i","executionMode":"EXTERNAL","maxRetries":0,
+                       "endpointUrl":"http://127.0.0.1:9"}"#;
+    assert_eq!(call("POST", "/v1/functions", function).await.status, 201);
+    // The first reading comes within five seconds and the second one five seconds later.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for question in [
+        format!("name={timer}&function=f&path=sync&outcome=error"),
+        format!("name={requests}&uri=/v1/functions/{{name}}:invoke&method=POST"),
+    ] {
+        loop {
+            call("POST", "/v1/functions/f:invoke", r#"{"input":1}"#).await;
+            let answer = call("GET", &format!("/v1/metrics?step=5s&{question}"), "").await;
+            let answer = answer.json();
+            let rows = answer["rows"].as_array().into_iter().flatten();
+            if rows
+                .clone()
+                .any(|row| row["values"][0].as_f64() > Some(0.0))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{question}: {answer}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn metrics_can_be_switched_off_whole_or_by_group() {
     async fn scrape(edit: impl FnOnce(&mut MetricsExport)) -> (u16, u16, String) {
         let mut config = Config {

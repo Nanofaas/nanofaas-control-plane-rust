@@ -2,7 +2,7 @@
 
 use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
 use nanofaas_core_api::metrics::{Family, Level};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static STARTED: OnceLock<(Instant, SystemTime)> = OnceLock::new();
@@ -48,7 +48,6 @@ struct CpuLoad {
     system: Option<f64>,
 }
 
-static CPU: Mutex<Option<CpuLoad>> = Mutex::new(None);
 /// Two scrapers close together share one reading instead of a noisy delta.
 const MINIMUM_CPU_WINDOW: Duration = Duration::from_millis(100);
 
@@ -60,9 +59,9 @@ fn fraction(part: f64, whole: f64) -> f64 {
     }
 }
 
-/// Load since the previous scrape. The first one covers the process lifetime.
-fn cpu_load(now: CpuSample, cpus: f64) -> (f64, Option<f64>) {
-    let mut state = CPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+/// Load since `state`, the previous reading. The first one covers the process lifetime.
+fn cpu_load(state: &Mutex<Option<CpuLoad>>, now: CpuSample, cpus: f64) -> (f64, Option<f64>) {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(load) = &*state
         && now.at.duration_since(load.last.at) < MINIMUM_CPU_WINDOW
     {
@@ -260,7 +259,23 @@ mod os {
 }
 
 /// Readings of the process and its host, and the profile it runs with.
-pub(crate) struct ProcessMetrics(pub(crate) Level);
+pub(crate) struct ProcessMetrics {
+    profile: Level,
+    /// The CPU at the last scrape and at the last reading for the history. The two have
+    /// their own times, so each measures from its own.
+    scraped: Mutex<Option<CpuLoad>>,
+    kept: Mutex<Option<CpuLoad>>,
+}
+
+impl ProcessMetrics {
+    pub(crate) fn new(profile: Level) -> Self {
+        Self {
+            profile,
+            scraped: Mutex::default(),
+            kept: Mutex::default(),
+        }
+    }
+}
 
 const FAMILIES: &[Family] = &[
     Family::gauge("nanofaas_metrics_profile", "Configured metrics profile.")
@@ -326,7 +341,7 @@ impl MetricSource for ProcessMetrics {
     }
 
     fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
-        let profile = [("profile", self.0.label())];
+        let profile = [("profile", self.profile.label())];
         out.sample("nanofaas_metrics_profile", &profile, 1);
         let (start, start_time) = started();
         let since_epoch = start_time.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -338,7 +353,12 @@ impl MetricSource for ProcessMetrics {
                 process,
                 system: os::system_cpu(cpus),
             };
-            cpu_load(sample, cpus)
+            let last = if out.is_scrape() {
+                &self.scraped
+            } else {
+                &self.kept
+            };
+            cpu_load(last, sample, cpus)
         });
         // A reading the system refuses stays absent; zero would be a false value.
         for (name, value) in [
@@ -401,6 +421,9 @@ impl MetricSource for ProcessMetrics {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::prometheus::{Selection, expose, read};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
 
     #[test]
     fn quota_and_host_ticks_follow_their_kernel_formats() {
@@ -410,6 +433,26 @@ mod tests {
         let host = os::parse_host_cpu("cpu  10 5 15 60 10 0 0 0 7 7\ncpu0 1 1\n").unwrap();
         assert_eq!((host.busy, host.total), (30, 100));
         assert!(os::parse_host_cpu("intr 5").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reading_for_the_history_leaves_the_window_of_a_scrape_alone() {
+        let metrics = Arc::new(ProcessMetrics::new(Level::Basic));
+        let sources = [Arc::clone(&metrics) as Arc<dyn MetricSource>];
+        let (enable, keep) = (BTreeMap::new(), BTreeSet::new());
+        let selection = Selection {
+            profile: Level::Basic,
+            enable: &enable,
+            keep: &keep,
+        };
+        let window_start = || metrics.scraped.lock().unwrap().as_ref().unwrap().last.at;
+        expose(&sources, selection).await;
+        let first = window_start();
+        tokio::time::sleep(MINIMUM_CPU_WINDOW).await;
+        read(&sources, &["logback_events_total".to_owned()].into()).await;
+        assert_eq!(window_start(), first);
+        expose(&sources, selection).await;
+        assert_ne!(window_start(), first);
     }
 
     #[test]

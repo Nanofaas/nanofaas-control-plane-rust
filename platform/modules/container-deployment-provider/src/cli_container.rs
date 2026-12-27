@@ -54,6 +54,8 @@ use nanofaas_execution_runtime::usage::ReplicaUsage;
 use tokio::sync::Mutex;
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
+/// Shorter than a whole reading, which would end without noticing that Docker hangs.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct CliContainerRuntime {
     executable: OsString,
@@ -457,7 +459,9 @@ impl CliContainerRuntime {
     /// no total of the CPU time: the API of the same Docker does.
     pub async fn usage(&self, id: &str) -> Result<ReplicaUsage, String> {
         let engine = self.engine().await?;
-        let usage = engine.usage(id).await;
+        let limit = self.timeout.min(USAGE_TIMEOUT);
+        let usage = tokio::time::timeout(limit, engine.usage(id)).await;
+        let usage = usage.unwrap_or_else(|_| Err(format!("no answer in {} ms", limit.as_millis())));
         if usage.is_err() {
             // The context of the command may have changed.
             *self.engine.lock().await = None;
