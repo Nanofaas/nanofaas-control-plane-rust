@@ -111,6 +111,17 @@ impl Exposition {
         any
     }
 
+    /// Whether the series of single functions are shown for any of these families. A source
+    /// asks before it walks the functions.
+    #[cfg(any(test, feature = "sync-queue", feature = "autoscaler"))]
+    pub(crate) fn shows_functions(&self, names: &[&str]) -> bool {
+        names.iter().any(|name| {
+            let family = self.families.get(name);
+            debug_assert!(family.is_some(), "{name} is not declared");
+            matches!(family, Some(Some(shown)) if shown.functions)
+        })
+    }
+
     fn shown(&mut self, name: &str, labels: &[(&str, &str)]) -> Option<&mut Shown> {
         let family = self.families.get_mut(name);
         debug_assert!(family.is_some(), "{name} is not declared");
@@ -356,6 +367,26 @@ mod tests {
         assert!(shown_per_function(Level::Advanced, "sync_queue_depth"));
         // Without a level of their own, they follow the metric.
         assert!(shown_per_function(Level::Basic, "calls_total"));
+    }
+
+    #[test]
+    fn a_source_can_skip_the_functions_nobody_is_shown() {
+        for (profile, expected) in [(Level::Basic, false), (Level::Advanced, true)] {
+            let mut out = Exposition::default();
+            let enable = BTreeMap::new();
+            out.declare(
+                FAMILIES,
+                Selection {
+                    profile,
+                    enable: &enable,
+                },
+            );
+            assert_eq!(
+                out.shows_functions(&["sync_queue_depth", "target"]),
+                expected
+            );
+            assert!(out.shows_functions(&["target", "calls_total"]));
+        }
     }
 
     #[test]

@@ -49,12 +49,14 @@ impl MetricSource for ScalingMetrics {
         for (function, decision) in &self.capacity.scaling_decision_snapshot() {
             write_decision(out, function, decision);
         }
-        let targets = self
-            .registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .scaling_targets();
-        write_targets(out, &targets);
+        if out.shows_functions(&["gateway_service_target_load"]) {
+            let targets = self
+                .registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .scaling_targets();
+            write_targets(out, &targets);
+        }
         collected()
     }
 }

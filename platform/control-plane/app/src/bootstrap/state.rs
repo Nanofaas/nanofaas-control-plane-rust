@@ -234,6 +234,7 @@ struct AppStateInner {
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
+    #[allow(dead_code)] // only a provider's functions have replicas to read
     replica_reads: Arc<ReplicaReads>,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,

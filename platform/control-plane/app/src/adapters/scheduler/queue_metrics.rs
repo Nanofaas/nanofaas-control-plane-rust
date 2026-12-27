@@ -163,6 +163,14 @@ impl MetricSource for SyncQueueMetrics {
             self.queue.sync_depth(),
         );
         out.sample("sync_queue_capacity", &[("function", "")], self.max_depth);
+        if !out.shows_functions(
+            &SYNC_QUEUE
+                .iter()
+                .map(|family| family.name)
+                .collect::<Vec<_>>(),
+        ) {
+            return collected();
+        }
         let depths = self.queue.sync_depths();
         for (function, snapshot) in &self.queue.sync_functions() {
             let labels = [("function", function.as_str())];
