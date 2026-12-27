@@ -48,6 +48,8 @@ use crate::timer::{
     ActiveTiming, FunctionTimerSnapshot, FunctionTimers, TerminalTiming, wall_clock_millis,
 };
 #[cfg(feature = "concurrency-control")]
+use nanofaas_core_api::metrics::TimerReading;
+#[cfg(feature = "concurrency-control")]
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
 /// Which door admitted the execution. It is carried by the coordinator, not by
@@ -1593,9 +1595,7 @@ impl CapacityRegistry {
         control: Option<&ConcurrencyControlConfig>,
         default_target: i32,
         ready_replicas: i32,
-        latency_count: i64,
-        latency_total_ms: f64,
-        now_epoch_ms: i64,
+        service: TimerReading,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
             let (effective, decision) = current.controller_mut().adaptive(
@@ -1603,9 +1603,7 @@ impl CapacityRegistry {
                 control,
                 default_target,
                 ready_replicas,
-                latency_count,
-                latency_total_ms,
-                now_epoch_ms,
+                service,
             );
             current.apply_controller_decision(effective, decision)
         })
@@ -1615,7 +1613,6 @@ impl CapacityRegistry {
     /// demand. No capacity or decision is changed here; allocation happens once
     /// after every demand is collected.
     #[cfg(feature = "concurrency-control")]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn controller_budgeted_demand(
         &self,
         function: &str,
@@ -1623,19 +1620,12 @@ impl CapacityRegistry {
         configured: i32,
         control: Option<&ConcurrencyControlConfig>,
         in_flight: i32,
-        latency_count: i64,
-        latency_total_ms: f64,
-        now_epoch_ms: i64,
+        service: TimerReading,
     ) -> Option<Demand> {
         self.with_current_controller(function, id, |current| {
-            current.controller_mut().budget_demand(
-                configured,
-                control,
-                in_flight,
-                latency_count,
-                latency_total_ms,
-                now_epoch_ms,
-            )
+            current
+                .controller_mut()
+                .budget_demand(configured, control, in_flight, service)
         })
     }
 
@@ -1672,12 +1662,9 @@ impl CapacityRegistry {
         control: Option<&ConcurrencyControlConfig>,
         queue_size: i32,
         in_flight: i32,
-        e2e_count: i64,
-        e2e_total_ms: f64,
-        service_count: i64,
-        service_total_ms: f64,
+        end_to_end: TimerReading,
+        service: TimerReading,
         queue_depth: i32,
-        now_epoch_ms: i64,
     ) -> Option<bool> {
         self.with_current_controller(function, id, |current| {
             let limit = current.controller_mut().sojourn(
@@ -1685,12 +1672,9 @@ impl CapacityRegistry {
                 queue_size,
                 control,
                 in_flight,
-                e2e_count,
-                e2e_total_ms,
-                service_count,
-                service_total_ms,
+                end_to_end,
+                service,
                 queue_depth,
-                now_epoch_ms,
             );
             current.apply_controller_decision(
                 limit,
@@ -2849,6 +2833,15 @@ mod controller_state_tests {
         FunctionGeneration::new(function, id).expect("valid generation")
     }
 
+    fn reading(count: u64, total_ms: f64, at_ms: i64) -> TimerReading {
+        TimerReading {
+            generation: 1,
+            count,
+            total_ms,
+            at_ms,
+        }
+    }
+
     fn adaptive_control(target: Option<i32>) -> ConcurrencyControlConfig {
         ConcurrencyControlConfig {
             mode: Some(ConcurrencyControlMode::AdaptivePerPod),
@@ -2886,7 +2879,15 @@ mod controller_state_tests {
         registry.install_generation("fn", first.clone(), 20, 100);
         let control = adaptive_control(None);
         assert_eq!(
-            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 0, 0.0, 0),
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(0, 0.0, 0)
+            ),
             Some(false)
         );
         assert_eq!(
@@ -2903,7 +2904,27 @@ mod controller_state_tests {
         let control = adaptive_control(Some(4));
 
         assert_eq!(
-            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 0),
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(0, 0.0, 0)
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(10, 100.0, 1)
+            ),
             Some(false)
         );
         assert_eq!(
@@ -2916,7 +2937,15 @@ mod controller_state_tests {
             0
         );
         assert_eq!(
-            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 20, 400.0, 1000),
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(20, 400.0, 1000)
+            ),
             Some(false)
         );
         assert_eq!(
@@ -2933,7 +2962,15 @@ mod controller_state_tests {
         registry.install_generation("fn", first.clone(), 20, 100);
         let control = adaptive_control(Some(4));
         assert_eq!(
-            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 0),
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(10, 100.0, 0)
+            ),
             Some(false)
         );
         assert!(registry.controller_decision_snapshot().contains_key("fn"));
@@ -2941,7 +2978,15 @@ mod controller_state_tests {
         registry.retire_generation(&first);
         assert!(registry.controller_decision_snapshot().is_empty());
         assert_eq!(
-            registry.controller_adaptive("fn", first.id, 20, Some(&control), 7, 1, 10, 100.0, 1),
+            registry.controller_adaptive(
+                "fn",
+                first.id,
+                20,
+                Some(&control),
+                7,
+                1,
+                reading(10, 100.0, 1)
+            ),
             None
         );
 

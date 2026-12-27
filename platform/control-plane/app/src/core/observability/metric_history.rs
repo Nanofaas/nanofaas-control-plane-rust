@@ -4,6 +4,7 @@
 //! describe the same interval. What was not read is unknown, never zero.
 
 use crate::prometheus::{Labels, Sample, Series};
+use nanofaas_core_api::metrics::increase;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -250,10 +251,7 @@ impl Kept {
         let at = |tick| self.functions(tick).map(|_| readings.values[slot(tick)]);
         let mut value = at(to)?;
         if readings.counter {
-            value -= at(from)?;
-            if !same_version || value < 0.0 {
-                return None;
-            }
+            value = increase(at(from)?, value).filter(|_| same_version)?;
         }
         value.is_finite().then_some(value)
     }
