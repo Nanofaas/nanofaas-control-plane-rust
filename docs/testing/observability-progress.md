@@ -185,10 +185,13 @@ went down or no time passed. When nothing happened the rate is zero and there is
 
 A module that does not know leaves things as they are:
 
-- `autoscaler` removes no replica, publishes no `function_scaling_*` value and restarts the
-  scale-to-zero window. A metric that is known can still ask for more replicas.
+- `autoscaler` removes no replica in that cycle and in the 60 seconds after it, publishes no
+  `function_scaling_*` value and restarts the scale-to-zero window. A metric that is known can
+  still ask for more replicas.
 - `concurrency-control` keeps the limit. `ADAPTIVE_PER_POD` therefore starts from the second
   cycle; it used to take the mean since the function was registered as its first one.
 
 This is what a restart under load needs. The first cycle used to read zero requests a second
-and remove the replicas of a busy function.
+and remove the replicas of a busy function; the 60 seconds are for callers that come back after
+the second one. `queue_depth` and `in_flight` are always known, so a function that scales only on
+them can still lose replicas in the first cycle after a restart.

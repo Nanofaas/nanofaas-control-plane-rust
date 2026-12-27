@@ -239,7 +239,10 @@ pub async fn evaluate<B: Backend>(
             history.idle_since = None;
             continue;
         };
-        if !decision.incomplete {
+        if decision.incomplete {
+            // Nor does the next cycle know that fewer are enough: the callers may still be coming back.
+            history.last_down = Some(now);
+        } else {
             state.record(&target, decision);
         }
         let scale_up = decision.desired_replicas > desired;
@@ -517,10 +520,18 @@ mod tests {
         assert!(busy.cycles(&[]).await.is_empty());
         assert!(busy.published.lock().unwrap().is_empty(), "nothing decided");
 
-        // 4 a second over 5 replicas at 10 each: from the second cycle on it decides as ever.
+        // 4 a second over 5 replicas at 10 each: known, but the callers may still be coming back.
         let busy = Busy::new(0, &[("rps", "10")]);
-        assert_eq!(busy.cycles(&[20]).await, [2]);
-        assert_eq!(*busy.published.lock().unwrap(), [2]);
+        assert!(busy.cycles(&[20; 11]).await.is_empty());
+        assert_eq!(*busy.published.lock().unwrap(), [2; 11]);
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert_eq!(busy.cycles(&[20; 12]).await, [2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn callers_that_come_back_later_find_the_replicas() {
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert!(busy.cycles(&[0, 0, 50, 50]).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -533,7 +544,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_request_at_all_is_known() {
         let busy = Busy::new(0, &[("rps", "10")]);
-        assert_eq!(busy.cycles(&[0]).await, [1]);
+        assert_eq!(busy.cycles(&[0; 12]).await, [1]);
     }
 
     #[test]
