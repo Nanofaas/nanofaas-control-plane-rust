@@ -127,7 +127,7 @@ async fn seeded_scheduler_model_keeps_retries_and_terminal_outcomes_consistent()
                     )
                     .unwrap();
                 let now = Instant::now();
-                let expires_on_pass = (seed >> 24) % 5 == 0;
+                let expires_on_pass = (seed >> 24).is_multiple_of(5);
                 let ticket = QueuedTicket::new(input, Arc::clone(&owner), sender);
                 assert!(
                     runtime

@@ -603,7 +603,6 @@ impl DockerLifecycle {
 
 /// DOCKER_HOST is the Engine bootstrap, not a provider configuration alias.
 /// Only an absolute `unix://` path is accepted; non-Unicode values are errors.
-
 fn engine_socket_path(docker_host: Option<&OsStr>) -> Result<PathBuf, DockerProviderError> {
     let Some(host) = docker_host else {
         return Ok(PathBuf::from("/var/run/docker.sock"));

@@ -769,7 +769,7 @@ mod tests {
             &temp.0.join("cache"),
         )
         .unwrap();
-        assert_eq!(source.root.join("Cargo.toml").is_file(), true);
+        assert!(source.root.join("Cargo.toml").is_file());
         assert_eq!(source.origin, format!("file://{}", repository.display()));
         assert_eq!(source.fingerprint.len(), 64);
     }

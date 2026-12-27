@@ -204,13 +204,13 @@ enum Mutation {
         name: String,
         replicas: i32,
         source: ScaleSource,
-        #[cfg(any(all(
+        #[cfg(all(
             feature = "autoscaler",
             any(
                 feature = "k8s-deployment-provider",
                 feature = "container-deployment-provider"
             )
-        )))]
+        ))]
         observed: Option<Box<crate::registry::AutoscaleTarget>>,
     },
     #[cfg(any(
@@ -405,7 +405,7 @@ impl CatalogCoordinator {
         #[cfg(feature = "k8s-deployment-provider")] managed_provider: Option<
             Arc<KubernetesProvider>,
         >,
-        #[cfg(any(feature = "container-deployment-provider",))] managed_container: Option<
+        #[cfg(feature = "container-deployment-provider")] managed_container: Option<
             Arc<DockerLifecycle>,
         >,
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))] containerd: Option<
@@ -486,13 +486,13 @@ impl CatalogCoordinator {
             name: name.into(),
             replicas,
             source: ScaleSource::Explicit,
-            #[cfg(any(all(
+            #[cfg(all(
                 feature = "autoscaler",
                 any(
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 )
-            )))]
+            ))]
             observed: None,
         })
         .await?;
@@ -591,13 +591,13 @@ impl CatalogCoordinator {
         })
     }
 
-    #[cfg(any(all(
+    #[cfg(all(
         feature = "autoscaler",
         any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         )
-    )))]
+    ))]
     pub(crate) async fn autoscale(
         self: &Arc<Self>,
         observed: crate::registry::AutoscaleTarget,
@@ -1120,23 +1120,23 @@ impl CatalogCoordinator {
             name,
             replicas,
             source,
-            #[cfg(any(all(
+            #[cfg(all(
                 feature = "autoscaler",
                 any(
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 )
-            )))]
+            ))]
             observed,
         } = &mutation
         {
-            #[cfg(any(all(
+            #[cfg(all(
                 feature = "autoscaler",
                 any(
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider"
                 )
-            )))]
+            ))]
             if let Some(observed) = observed
                 && !observed.matches(self.lock_registry().replica_target(name)?)
             {

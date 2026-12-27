@@ -2069,8 +2069,9 @@ fn seeded_scheduler_operations_preserve_work_and_release_each_ticket_once() {
             0 | 1 => {
                 let id = format!("model-{step}");
                 let not_before = now + Duration::from_secs((seed >> 12) % 4);
-                let deadline =
-                    ((seed >> 24) % 3 == 0).then(|| now + Duration::from_secs((seed >> 32) % 6));
+                let deadline = (seed >> 24)
+                    .is_multiple_of(3)
+                    .then(|| now + Duration::from_secs((seed >> 32) % 6));
                 let ticket = harness.ticket(&id, &generations[index], step, not_before, deadline);
                 let accepted = model.len() < CAP;
                 assert_eq!(
