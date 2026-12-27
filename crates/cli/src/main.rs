@@ -686,61 +686,34 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             | State::FnUpdate
             | State::RuntimeConfigValidate
             | State::RuntimeConfigPatch => {
-                if argument == "-f" || argument == "--file" {
-                    file = Some(PathBuf::from(take_value(args, &mut index, argument)?));
+                let creates = matches!(state, State::FnApply | State::Deploy);
+                if let Some(value) = option_value(args, &mut index, &["--file", "-f"])? {
+                    file = Some(PathBuf::from(value));
                     continue;
                 }
-                if let Some(value) = argument
-                    .strip_prefix("--file=")
-                    .or_else(|| argument.strip_prefix("-f="))
+                if matches!(state, State::Deploy)
+                    && let Some(value) = option_value(args, &mut index, &["--runtime"])?
                 {
-                    file = Some(PathBuf::from(value));
-                } else if argument == "--replace" && matches!(state, State::FnApply | State::Deploy)
-                {
-                    replace = true;
-                } else if matches!(state, State::FnApply | State::Deploy)
-                    && let Some(value) = argument.strip_prefix("--replace=")
-                {
-                    replace = value.parse().map_err(|_| {
-                        CliError::Usage(format!("Invalid value for '--replace': '{argument}'"))
-                    })?;
-                } else if matches!(state, State::Deploy) && argument == "--runtime" {
-                    runtime = take_value(args, &mut index, argument)?;
+                    runtime = value;
                     continue;
+                }
+                if creates && let Some(value) = switch(argument, "--replace")? {
+                    replace = value;
                 } else if matches!(state, State::Deploy)
-                    && let Some(value) = argument.strip_prefix("--runtime=")
+                    && let Some(value) = switch(argument, "--local-image")?
                 {
-                    runtime = value.to_string();
-                } else if matches!(state, State::Deploy) && argument == "--local-image" {
-                    local_image = true;
-                } else if matches!(state, State::Deploy)
-                    && let Some(value) = argument.strip_prefix("--local-image=")
-                {
-                    local_image = value.parse().map_err(|_| {
-                        CliError::Usage(format!("Invalid value for '--local-image': '{argument}'"))
-                    })?;
-                } else if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                } else if !matches!(state, State::FnApply | State::Deploy) && name.is_none() {
-                    name = Some(argument.clone());
+                    local_image = value;
+                } else if creates && !argument.starts_with('-') {
+                    return Err(unmatched(argument));
                 } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                    positional(&mut name, argument)?;
                 }
             }
             State::FnGet
             | State::FnDelete
             | State::FnReplicasGet
             | State::FnResourcesGet
-            | State::RuntimeConfigGet => {
-                if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                }
-                if name.is_none() {
-                    name = Some(argument.clone());
-                } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
-                }
-            }
+            | State::RuntimeConfigGet => positional(&mut name, argument)?,
             State::FnReplicas | State::FnResources => {
                 state = match (argument.as_str(), state) {
                     ("get", State::FnReplicas) => State::FnReplicasGet,
@@ -752,139 +725,79 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 };
             }
             State::FnResourcesSet => {
-                let (option, value) = match argument.split_once('=') {
-                    Some((option, value)) => (option, Some(value.to_owned())),
-                    None => (argument.as_str(), None),
-                };
-                if matches!(option, "--cpu" | "--memory") {
-                    let value = match value {
-                        Some(value) => {
-                            index += 1;
-                            value
-                        }
-                        None => take_value(args, &mut index, option)?,
-                    };
-                    let (field, label, limit) = if option == "--cpu" {
-                        let cores = value.parse::<serde_json::Number>().ok();
-                        ("cpu", "CPU", cores.map(serde_json::Value::Number))
+                let (field, label, value) =
+                    if let Some(value) = option_value(args, &mut index, &["--cpu"])? {
+                        ("cpu", "CPU", value)
+                    } else if let Some(value) = option_value(args, &mut index, &["--memory"])? {
+                        ("memoryMiB", "memory", value)
                     } else {
-                        let mebibytes = nanofaas_protocol::java_integer::parse_i32(&value);
-                        ("memoryMiB", "memory", mebibytes.map(Into::into))
+                        positional(&mut name, argument)?;
+                        index += 1;
+                        continue;
                     };
-                    let limit = limit.ok_or_else(|| {
-                        CliError::Usage(format!("Invalid {label} limit: '{value}'"))
-                    })?;
-                    limits.insert(field.to_owned(), limit);
-                    continue;
-                }
-                if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                }
-                if name.is_some() {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
-                }
-                name = Some(argument.clone());
+                let limit = if field == "cpu" {
+                    let cores = value.parse::<serde_json::Number>().ok();
+                    cores.map(serde_json::Value::Number)
+                } else {
+                    nanofaas_protocol::java_integer::parse_i32(&value).map(Into::into)
+                };
+                let limit = limit
+                    .ok_or_else(|| CliError::Usage(format!("Invalid {label} limit: '{value}'")))?;
+                limits.insert(field.to_owned(), limit);
+                continue;
             }
             State::FnReplicasSet => {
                 if name.is_none() {
-                    if argument.starts_with('-') {
-                        return Err(unknown_option(argument));
-                    }
-                    name = Some(argument.clone());
+                    positional(&mut name, argument)?;
                 } else if replicas.is_none() {
                     replicas = Some(argument.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid replica count: '{argument}'"))
                     })?);
                 } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                    return Err(unmatched(argument));
                 }
             }
             State::FnTest => {
-                if argument == "--payloads" {
-                    payloads = Some(PathBuf::from(take_value(args, &mut index, argument)?));
-                    continue;
-                } else if let Some(value) = argument.strip_prefix("--payloads=") {
+                if let Some(value) = option_value(args, &mut index, &["--payloads"])? {
                     payloads = Some(PathBuf::from(value));
-                } else if argument == "--timeout-ms" {
-                    let value = take_value(args, &mut index, argument)?;
+                    continue;
+                }
+                if let Some(value) = option_value(args, &mut index, &["--timeout-ms"])? {
                     timeout_ms = Some(parse_timeout(&value)?);
                     continue;
-                } else if let Some(value) = argument.strip_prefix("--timeout-ms=") {
-                    timeout_ms = Some(parse_timeout(value)?);
-                } else if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                } else if name.is_none() {
-                    name = Some(argument.clone());
-                } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
                 }
+                positional(&mut name, argument)?;
             }
             State::Invoke | State::Enqueue => {
-                if argument == "-d" || argument == "--data" {
-                    data = Some(take_value(args, &mut index, argument)?);
+                if let Some(value) = option_value(args, &mut index, &["--data", "-d"])? {
+                    data = Some(value);
                     continue;
                 }
-                if let Some(value) = argument
-                    .strip_prefix("--data=")
-                    .or_else(|| argument.strip_prefix("-d="))
+                if matches!(state, State::Invoke)
+                    && let Some(value) = option_value(args, &mut index, &["--timeout-ms"])?
                 {
-                    data = Some(value.to_string());
-                } else if argument == "--timeout-ms" {
-                    if matches!(state, State::Enqueue) {
-                        return Err(unknown_option(argument));
-                    }
-                    let value = take_value(args, &mut index, "--timeout-ms")?;
                     timeout_ms = Some(parse_timeout(&value)?);
                     continue;
-                } else if let Some(value) = argument.strip_prefix("--timeout-ms=") {
-                    if matches!(state, State::Enqueue) {
-                        return Err(unknown_option(argument));
-                    }
-                    timeout_ms = Some(parse_timeout(value)?);
-                } else if argument == "--show-routing"
+                }
+                if let Some(entry) = option_value(args, &mut index, &["--metadata"])? {
+                    insert_metadata(&mut options.metadata, &entry)?;
+                    continue;
+                }
+                if let Some(value) = option_value(args, &mut index, &["--trace-id"])? {
+                    trace_id = Some(value);
+                    continue;
+                }
+                if let Some(value) = option_value(args, &mut index, &["--idempotency-key"])? {
+                    idempotency_key = Some(value);
+                    continue;
+                }
+                if argument == "--show-routing"
                     && cfg!(feature = "offload")
                     && matches!(state, State::Invoke)
                 {
                     options.show_routing = true;
-                } else if argument == "--metadata" || argument.starts_with("--metadata=") {
-                    let entry = if let Some(value) = argument.strip_prefix("--metadata=") {
-                        index += 1;
-                        value.to_owned()
-                    } else {
-                        take_value(args, &mut index, "--metadata")?
-                    };
-                    let (key, value) = entry
-                        .split_once('=')
-                        .filter(|(key, _)| !key.trim().is_empty())
-                        .ok_or_else(|| {
-                            CliError::Usage(
-                                "Metadata must use KEY=VALUE with a non-empty key".into(),
-                            )
-                        })?;
-                    if options
-                        .metadata
-                        .insert(key.to_owned(), value.to_owned())
-                        .is_some()
-                    {
-                        return Err(CliError::Usage(format!("Metadata key is repeated: {key}")));
-                    }
-                    continue;
-                } else if argument == "--trace-id" {
-                    trace_id = Some(take_value(args, &mut index, "--trace-id")?);
-                    continue;
-                } else if let Some(value) = argument.strip_prefix("--trace-id=") {
-                    trace_id = Some(value.to_string());
-                } else if argument == "--idempotency-key" {
-                    idempotency_key = Some(take_value(args, &mut index, "--idempotency-key")?);
-                    continue;
-                } else if let Some(value) = argument.strip_prefix("--idempotency-key=") {
-                    idempotency_key = Some(value.to_string());
-                } else if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                } else if name.is_none() {
-                    name = Some(argument.clone());
                 } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                    positional(&mut name, argument)?;
                 }
             }
             State::Exec => {
@@ -899,28 +812,22 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 }
             }
             State::ExecGet => {
+                if let Some(value) = option_value(args, &mut index, &["--interval"])? {
+                    watch_interval = value;
+                    continue;
+                }
+                if let Some(value) = option_value(args, &mut index, &["--timeout"])? {
+                    watch_timeout = value;
+                    continue;
+                }
                 if argument == "--watch" {
                     watch = true;
                 } else if let Some(value) = argument.strip_prefix("--watch=") {
                     watch = value.parse().map_err(|_| {
                         CliError::Usage(format!("Invalid value for '--watch': '{value}'"))
                     })?;
-                } else if argument == "--interval" {
-                    watch_interval = take_value(args, &mut index, argument)?;
-                    continue;
-                } else if let Some(value) = argument.strip_prefix("--interval=") {
-                    watch_interval = value.to_string();
-                } else if argument == "--timeout" {
-                    watch_timeout = take_value(args, &mut index, argument)?;
-                    continue;
-                } else if let Some(value) = argument.strip_prefix("--timeout=") {
-                    watch_timeout = value.to_string();
-                } else if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                } else if execution_id.is_none() {
-                    execution_id = Some(argument.clone());
                 } else {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                    positional(&mut execution_id, argument)?;
                 }
             }
             State::ControlPlane | State::RuntimeConfig => {
@@ -939,62 +846,52 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 };
             }
             State::ControlPlaneMetrics => {
-                let (option, value) = match argument.split_once('=') {
-                    Some((option, value)) => (option, Some(value.to_owned())),
-                    None => (argument.as_str(), None),
-                };
-                if !option.starts_with('-') {
-                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
-                }
-                if !matches!(option, "--name" | "--label" | "--period" | "--step") {
-                    return Err(unknown_option(option));
-                }
-                let value = match value {
-                    Some(value) => {
-                        index += 1;
-                        value
-                    }
-                    None => take_value(args, &mut index, option)?,
-                };
-                match option {
-                    "--name" => names.push(("name".to_owned(), value)),
-                    "--period" => period = Some(("period".to_owned(), value)),
-                    "--step" => step = Some(("step".to_owned(), value)),
-                    _ => {
-                        let (label, value) = value.split_once('=').ok_or_else(|| {
-                            CliError::Usage(format!("--label must use LABEL=VALUE: '{value}'"))
-                        })?;
-                        labels.push((label.to_owned(), value.to_owned()));
-                    }
+                if let Some(value) = option_value(args, &mut index, &["--name"])? {
+                    names.push(("name".to_owned(), value));
+                } else if let Some(value) = option_value(args, &mut index, &["--period"])? {
+                    period = Some(("period".to_owned(), value));
+                } else if let Some(value) = option_value(args, &mut index, &["--step"])? {
+                    step = Some(("step".to_owned(), value));
+                } else if let Some(value) = option_value(args, &mut index, &["--label"])? {
+                    let (label, value) = value.split_once('=').ok_or_else(|| {
+                        CliError::Usage(format!("--label must use LABEL=VALUE: '{value}'"))
+                    })?;
+                    labels.push((label.to_owned(), value.to_owned()));
+                } else {
+                    let option = argument.split('=').next().unwrap_or(argument);
+                    return Err(if option.starts_with('-') {
+                        unknown_option(option)
+                    } else {
+                        unmatched(argument)
+                    });
                 }
                 continue;
             }
             State::FnList | State::ControlPlaneInfo | State::ControlPlaneContract => {
-                if argument.starts_with('-') {
-                    return Err(unknown_option(argument));
-                }
-                return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                return Err(if argument.starts_with('-') {
+                    unknown_option(argument)
+                } else {
+                    unmatched(argument)
+                });
             }
         }
 
         index += 1;
     }
 
-    match state {
-        State::Root => Err(CliError::Usage("Missing required command".to_string())),
-        State::ControlPlaneInfo => Ok(Parsed {
-            globals,
-            command: Command::ControlPlaneInfo,
-        }),
-        State::ControlPlaneContract => Ok(Parsed {
-            globals,
-            command: Command::ControlPlaneContract,
-        }),
+    let command = match state {
+        State::Root => return Err(missing("command")),
+        State::Fn
+        | State::FnReplicas
+        | State::FnResources
+        | State::Exec
+        | State::ControlPlane
+        | State::RuntimeConfig => return Err(missing("subcommand")),
+        State::ControlPlaneInfo => Command::ControlPlaneInfo,
+        State::ControlPlaneContract => Command::ControlPlaneContract,
         State::ControlPlaneMetrics => {
             if names.is_empty() {
-                return Err(CliError::Usage(
-                    "Missing required option: '--name'".to_owned(),
-                ));
+                return Err(missing("option: '--name'"));
             }
             let query = names.iter().chain(&labels).chain(&period).chain(&step);
             let encode = input::encode_path_segment;
@@ -1002,196 +899,175 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                 .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
                 .collect();
             let path = format!("v1/metrics?{}", query.join("&"));
-            Ok(Parsed {
-                globals,
-                command: Command::Admin(admin::Request::new(reqwest::Method::GET, path)),
-            })
+            Command::Admin(admin::Request::new(reqwest::Method::GET, path))
         }
-        State::Fn
-        | State::FnReplicas
-        | State::FnResources
-        | State::Exec
-        | State::ControlPlane
-        | State::RuntimeConfig => Err(CliError::Usage("Missing required subcommand".to_string())),
-        State::FnApply | State::FnUpdate | State::Deploy => {
-            let Some(file) = file else {
-                return Err(CliError::Usage(
-                    "Missing required option: '--file'".to_string(),
-                ));
-            };
-            Ok(Parsed {
-                globals,
-                command: match state {
-                    State::FnApply => Command::FnApply { file, replace },
-                    State::Deploy => Command::Deploy {
-                        file,
-                        runtime,
-                        replace,
-                        local_image,
-                    },
-                    _ => {
-                        let name = name.ok_or_else(|| {
-                            CliError::Usage("Missing required parameter: '<name>'".to_owned())
-                        })?;
-                        Command::FunctionManagement(function_management::Command::Update {
-                            name,
-                            file,
-                        })
-                    }
-                },
-            })
+        State::FnApply => Command::FnApply {
+            file: required(file, FILE)?,
+            replace,
+        },
+        State::Deploy => Command::Deploy {
+            file: required(file, FILE)?,
+            runtime,
+            replace,
+            local_image,
+        },
+        State::FnUpdate => {
+            let file = required(file, FILE)?;
+            let name = required(name, NAME)?;
+            Command::FunctionManagement(function_management::Command::Update { name, file })
         }
-        State::FnList => Ok(Parsed {
-            globals,
-            command: Command::FnList,
-        }),
-        State::FnGet => {
-            let Some(name) = name else {
-                return Err(CliError::Usage(
-                    "Missing required parameter: '<name>'".to_string(),
-                ));
-            };
-            Ok(Parsed {
-                globals,
-                command: Command::FnGet { name },
-            })
-        }
-        State::FnDelete => {
-            let Some(name) = name else {
-                return Err(CliError::Usage(
-                    "Missing required parameter: '<name>'".to_string(),
-                ));
-            };
-            Ok(Parsed {
-                globals,
-                command: Command::FnDelete { name },
-            })
-        }
+        State::FnList => Command::FnList,
+        State::FnGet => Command::FnGet {
+            name: required(name, NAME)?,
+        },
+        State::FnDelete => Command::FnDelete {
+            name: required(name, NAME)?,
+        },
         State::FnReplicasGet | State::FnReplicasSet => {
-            let name = name.ok_or_else(|| {
-                CliError::Usage("Missing required parameter: '<name>'".to_owned())
-            })?;
+            let name = required(name, NAME)?;
             if matches!(state, State::FnReplicasSet) && replicas.is_none() {
-                return Err(CliError::Usage(
-                    "Missing required parameter: '<replicas>'".to_owned(),
-                ));
+                return Err(missing("parameter: '<replicas>'"));
             }
-            Ok(Parsed {
-                globals,
-                command: Command::FunctionManagement(function_management::Command::Replicas {
-                    name,
-                    desired: replicas,
-                }),
+            Command::FunctionManagement(function_management::Command::Replicas {
+                name,
+                desired: replicas,
             })
         }
         State::FnResourcesGet | State::FnResourcesSet => {
-            let name = name.ok_or_else(|| {
-                CliError::Usage("Missing required parameter: '<name>'".to_owned())
-            })?;
+            let name = required(name, NAME)?;
             if matches!(state, State::FnResourcesSet) && limits.is_empty() {
-                return Err(CliError::Usage(
-                    "Missing required option: '--cpu' or '--memory'".to_owned(),
-                ));
+                return Err(missing("option: '--cpu' or '--memory'"));
             }
-            Ok(Parsed {
-                globals,
-                command: Command::FunctionManagement(function_management::Command::Resources {
-                    name,
-                    limits,
-                }),
-            })
+            Command::FunctionManagement(function_management::Command::Resources { name, limits })
         }
-        State::FnTest => Ok(Parsed {
-            globals,
-            command: Command::FnTest {
-                name: name.ok_or_else(|| {
-                    CliError::Usage("Missing required parameter: '<name>'".to_owned())
-                })?,
-                payloads: payloads.ok_or_else(|| {
-                    CliError::Usage("Missing required option: '--payloads'".to_owned())
-                })?,
-                timeout_ms,
-            },
-        }),
-        State::Invoke | State::Enqueue => {
-            let Some(name) = name else {
-                return Err(CliError::Usage(
-                    "Missing required parameter: '<name>'".to_string(),
-                ));
-            };
-            let Some(data) = data else {
-                return Err(CliError::Usage(
-                    "Missing required option: '--data'".to_string(),
-                ));
-            };
-            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
-            if matches!(state, State::Enqueue) {
-                return Ok(Parsed {
-                    globals,
-                    command: Command::Enqueue {
-                        name,
-                        data,
-                        trace_id,
-                        idempotency_key,
-                        options,
-                    },
-                });
-            }
-            Ok(Parsed {
-                globals,
-                command: Command::Invoke {
-                    name,
-                    data,
-                    timeout_ms,
-                    trace_id,
-                    idempotency_key,
-                    options,
-                },
-            })
-        }
-        State::ExecGet => {
-            let Some(execution_id) = execution_id else {
-                return Err(CliError::Usage(
-                    "Missing required parameter: '<execution-id>'".to_string(),
-                ));
-            };
-            Ok(Parsed {
-                globals,
-                command: Command::ExecGet {
-                    execution_id,
-                    watch: watch
-                        .then(|| execution::Watch::parse(&watch_interval, &watch_timeout))
-                        .transpose()?,
-                },
-            })
-        }
+        State::FnTest => Command::FnTest {
+            name: required(name, NAME)?,
+            payloads: required(payloads, "option: '--payloads'")?,
+            timeout_ms,
+        },
+        State::Invoke => Command::Invoke {
+            name: required(name, NAME)?,
+            data: required(data, DATA)?,
+            timeout_ms,
+            trace_id,
+            idempotency_key,
+            options,
+        },
+        #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+        State::Enqueue => Command::Enqueue {
+            name: required(name, NAME)?,
+            data: required(data, DATA)?,
+            trace_id,
+            idempotency_key,
+            options,
+        },
+        #[cfg(all(feature = "recipe", not(feature = "async-queue")))]
+        State::Enqueue => unreachable!("this build has no enqueue command"),
+        State::ExecGet => Command::ExecGet {
+            execution_id: required(execution_id, "parameter: '<execution-id>'")?,
+            watch: watch
+                .then(|| execution::Watch::parse(&watch_interval, &watch_timeout))
+                .transpose()?,
+        },
         #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
-        State::RuntimeConfigGet => Ok(Parsed {
-            globals,
-            command: Command::RuntimeConfig(runtime_config::Command::Get(name)),
-        }),
+        State::RuntimeConfigGet => Command::RuntimeConfig(runtime_config::Command::Get(name)),
         #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
         State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
-            let namespace = name.ok_or_else(|| {
-                CliError::Usage("Missing required parameter: '<namespace>'".to_string())
-            })?;
-            let file = file
-                .ok_or_else(|| CliError::Usage("Missing required option: '--file'".to_string()))?;
-            let command = if matches!(state, State::RuntimeConfigValidate) {
+            let namespace = required(name, "parameter: '<namespace>'")?;
+            let file = required(file, FILE)?;
+            Command::RuntimeConfig(if matches!(state, State::RuntimeConfigValidate) {
                 runtime_config::Command::Validate { namespace, file }
             } else {
                 runtime_config::Command::Patch { namespace, file }
-            };
-            Ok(Parsed {
-                globals,
-                command: Command::RuntimeConfig(command),
             })
         }
         #[cfg(all(feature = "recipe", not(feature = "runtime-config")))]
-        State::RuntimeConfigGet | State::RuntimeConfigValidate | State::RuntimeConfigPatch => Err(
-            CliError::Usage("Runtime configuration is unavailable".into()),
-        ),
+        State::RuntimeConfigGet | State::RuntimeConfigValidate | State::RuntimeConfigPatch => {
+            return Err(CliError::Usage(
+                "Runtime configuration is unavailable".into(),
+            ));
+        }
+    };
+    Ok(Parsed { globals, command })
+}
+
+const NAME: &str = "parameter: '<name>'";
+const FILE: &str = "option: '--file'";
+const DATA: &str = "option: '--data'";
+
+fn missing(what: &str) -> CliError {
+    CliError::Usage(format!("Missing required {what}"))
+}
+
+fn required<T>(value: Option<T>, what: &str) -> Result<T, CliError> {
+    value.ok_or_else(|| missing(what))
+}
+
+fn unmatched(argument: &str) -> CliError {
+    CliError::Usage(format!("Unmatched argument: '{argument}'"))
+}
+
+/// Takes the argument as the only positional parameter of the command.
+fn positional(parameter: &mut Option<String>, argument: &str) -> Result<(), CliError> {
+    if argument.starts_with('-') {
+        return Err(unknown_option(argument));
     }
+    if parameter.is_some() {
+        return Err(unmatched(argument));
+    }
+    *parameter = Some(argument.to_owned());
+    Ok(())
+}
+
+/// The value of an option written `--name VALUE` or `--name=VALUE`, moving past
+/// it. None, without moving, when the argument is another one.
+fn option_value(
+    args: &[String],
+    index: &mut usize,
+    names: &[&str],
+) -> Result<Option<String>, CliError> {
+    let argument = args[*index].as_str();
+    for name in names {
+        if argument == *name {
+            return take_value(args, index, name).map(Some);
+        }
+        if let Some(value) = argument
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            *index += 1;
+            return Ok(Some(value.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The value of a `--name` or `--name=BOOL` switch, if the argument is that one.
+fn switch(argument: &str, name: &str) -> Result<Option<bool>, CliError> {
+    match argument.strip_prefix(name) {
+        Some("") => Ok(Some(true)),
+        Some(rest) if rest.starts_with('=') => rest[1..]
+            .parse()
+            .map(Some)
+            .map_err(|_| CliError::Usage(format!("Invalid value for '{name}': '{argument}'"))),
+        _ => Ok(None),
+    }
+}
+
+fn insert_metadata(
+    metadata: &mut std::collections::BTreeMap<String, String>,
+    entry: &str,
+) -> Result<(), CliError> {
+    let (key, value) = entry
+        .split_once('=')
+        .filter(|(key, _)| !key.trim().is_empty())
+        .ok_or_else(|| {
+            CliError::Usage("Metadata must use KEY=VALUE with a non-empty key".into())
+        })?;
+    if metadata.insert(key.to_owned(), value.to_owned()).is_some() {
+        return Err(CliError::Usage(format!("Metadata key is repeated: {key}")));
+    }
+    Ok(())
 }
 
 fn consume_global(
@@ -1199,26 +1075,14 @@ fn consume_global(
     index: &mut usize,
     globals: &mut GlobalOptions,
 ) -> Result<bool, CliError> {
-    let argument = &args[*index];
-    if argument == "--config" {
-        globals.config = Some(take_value(args, index, "--config")?);
-        return Ok(true);
+    if let Some(value) = option_value(args, index, &["--config"])? {
+        globals.config = Some(value);
+    } else if let Some(value) = option_value(args, index, &["--endpoint"])? {
+        globals.endpoint = Some(value);
+    } else {
+        return Ok(false);
     }
-    if let Some(value) = argument.strip_prefix("--config=") {
-        globals.config = Some(value.to_string());
-        *index += 1;
-        return Ok(true);
-    }
-    if argument == "--endpoint" {
-        globals.endpoint = Some(take_value(args, index, "--endpoint")?);
-        return Ok(true);
-    }
-    if let Some(value) = argument.strip_prefix("--endpoint=") {
-        globals.endpoint = Some(value.to_string());
-        *index += 1;
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(true)
 }
 
 fn take_value(args: &[String], index: &mut usize, option: &str) -> Result<String, CliError> {
