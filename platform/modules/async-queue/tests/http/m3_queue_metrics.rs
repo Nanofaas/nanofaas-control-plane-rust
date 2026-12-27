@@ -259,6 +259,13 @@ async fn assert_gauges(profile: MetricsProfile) {
                 .any(|key| key.starts_with("function_effective_concurrency{"))
         );
     }
+    for total in ["pending", "claimed", "submitting", "delayed"] {
+        assert_eq!(
+            initial.contains_key(&format!("scheduler_{total}")),
+            profile != MetricsProfile::Basic,
+            "{profile:?}: scheduler_{total}"
+        );
+    }
     assert_eq!(
         value(
             &initial,

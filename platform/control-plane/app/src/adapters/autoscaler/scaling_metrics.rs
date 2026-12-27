@@ -3,7 +3,7 @@
 use crate::capacity::CapacityRegistry;
 use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
 use crate::registry::Registry;
-use nanofaas_core_api::metrics::{Family, Level};
+use nanofaas_core_api::metrics::Family;
 use nanofaas_protocol::ScalingMetric;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -31,8 +31,7 @@ const FAMILIES: &[Family] = &[
         "function_scaling_ratio_milli",
         "Maximum observed-to-target scaling ratio multiplied by 1000.",
     ),
-    Family::gauge("gateway_service_target_load", "Configured scaling target.")
-        .level(Level::Advanced),
+    Family::gauge("gateway_service_target_load", "Configured scaling target."),
 ];
 
 impl MetricSource for ScalingMetrics {
@@ -118,6 +117,7 @@ fn write_targets(out: &mut Exposition, targets: &[(String, Vec<ScalingMetric>)])
 mod tests {
     use super::*;
     use crate::prometheus::written;
+    use nanofaas_core_api::metrics::Level;
 
     #[test]
     fn target_load_follows_the_java_type_and_parse_rules() {
@@ -129,9 +129,7 @@ mod tests {
         ]))
         .unwrap();
         let targets = [("echo".into(), metrics)];
-        let output = written(FAMILIES, Level::Advanced, |out| {
-            write_targets(out, &targets)
-        });
+        let output = written(FAMILIES, Level::Basic, |out| write_targets(out, &targets));
         let series: Vec<_> = output
             .lines()
             .filter(|line| !line.starts_with('#'))
@@ -144,6 +142,6 @@ mod tests {
                 "gateway_service_target_load{function=\"echo\",scaling_type=\"queue\"} 7",
             ]
         );
-        assert!(written(FAMILIES, Level::Advanced, |out| write_targets(out, &[])).is_empty());
+        assert!(written(FAMILIES, Level::Basic, |out| write_targets(out, &[])).is_empty());
     }
 }

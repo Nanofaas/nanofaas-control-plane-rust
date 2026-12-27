@@ -2,6 +2,8 @@
 
 /// The profile a metric belongs to. Each profile shows its own metrics and those of
 /// the profiles before it.
+/// No metric of the platform is at `Soak`: the profile shows what `Advanced` does, and
+/// keeps its name for who sets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     #[default]

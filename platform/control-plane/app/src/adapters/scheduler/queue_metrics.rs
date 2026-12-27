@@ -16,19 +16,23 @@ const SCHEDULER: &[Family] = &[
     Family::gauge(
         "scheduler_pending",
         "Engine tickets currently eligible or delayed and undispatched.",
-    ),
+    )
+    .level(Level::Advanced),
     Family::gauge(
         "scheduler_claimed",
         "Engine tickets provisionally claimed before a capacity lease.",
-    ),
+    )
+    .level(Level::Advanced),
     Family::gauge(
         "scheduler_submitting",
         "Engine tickets committed to a submit in progress.",
-    ),
+    )
+    .level(Level::Advanced),
     Family::gauge(
         "scheduler_delayed",
         "Engine tickets waiting for their retry not-before instant.",
-    ),
+    )
+    .level(Level::Advanced),
     Family::gauge(
         "scheduler_active",
         "Registered scheduling strategy; one for the active strategy.",

@@ -12,7 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
-use nanofaas_core_api::metrics::Family;
+use nanofaas_core_api::metrics::{Family, Level};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -106,27 +106,32 @@ const FAMILIES: &[Family] = &[
         "reactor_netty_http_server_data_received_bytes",
         "Request body bytes read per API request.",
     )
-    .meter("reactor.netty.http.server.data.received"),
+    .meter("reactor.netty.http.server.data.received")
+    .level(Level::Advanced),
     Family::summary(
         "reactor_netty_http_server_data_received_time_seconds",
         "Time to read the API request body.",
     )
-    .meter("reactor.netty.http.server.data.received.time"),
+    .meter("reactor.netty.http.server.data.received.time")
+    .level(Level::Advanced),
     Family::summary(
         "reactor_netty_http_server_data_sent_bytes",
         "Response body bytes produced per API request.",
     )
-    .meter("reactor.netty.http.server.data.sent"),
+    .meter("reactor.netty.http.server.data.sent")
+    .level(Level::Advanced),
     Family::summary(
         "reactor_netty_http_server_data_sent_time_seconds",
         "Time from the API response head to its last body frame.",
     )
-    .meter("reactor.netty.http.server.data.sent.time"),
+    .meter("reactor.netty.http.server.data.sent.time")
+    .level(Level::Advanced),
     Family::summary(
         "reactor_netty_http_server_response_time_seconds",
         "Time from the API request head to the response end.",
     )
-    .meter("reactor.netty.http.server.response.time"),
+    .meter("reactor.netty.http.server.response.time")
+    .level(Level::Advanced),
 ];
 
 pub(crate) struct HttpServerMetrics {

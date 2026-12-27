@@ -1838,7 +1838,7 @@ fn parse_metrics_profile(value: &str) -> Result<MetricsProfile, String> {
 
 /// `MetricsProfileConfiguration`: trim and case-fold the configured value.
 /// BASIC, ADVANCED and SOAK are all accepted; ADVANCED shares the SOAK
-/// histogram filter while SOAK-only soak gauges stay SOAK-only.
+/// histogram filter, and both show the same metrics.
 fn parse_configured_metrics(source: &str, value: &str) -> Result<MetricsProfile, String> {
     // Java `String.trim` removes only characters at or below U+0020; Unicode
     // spaces such as NBSP and U+2003 survive and fail `MetricsProfile.valueOf`.

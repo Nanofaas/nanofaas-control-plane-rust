@@ -250,7 +250,7 @@ async fn assert_owner_metrics_for_profile(profile: MetricsProfile) {
         ("execution_waiters_retained", 1),
     ];
     for (name, occupied) in owner_gauges {
-        if profile == MetricsProfile::Soak {
+        if profile != MetricsProfile::Basic {
             assert_eq!(metric(during.text(), name), occupied);
         } else {
             assert!(!during.text().contains(name), "{profile:?} exposes {name}");
@@ -275,7 +275,7 @@ async fn assert_owner_metrics_for_profile(profile: MetricsProfile) {
     .await;
     assert_eq!(metric(after.text(), "execution_store_size"), 1);
     assert_eq!(metric(after.text(), "execution_in_flight_records"), 0);
-    if profile == MetricsProfile::Soak {
+    if profile != MetricsProfile::Basic {
         for (name, _) in owner_gauges {
             assert_eq!(metric(after.text(), name), 0, "{name} remains owned");
         }
@@ -361,6 +361,7 @@ async fn scraping_metrics_does_not_perform_retention_maintenance() {
 async fn http_server_metrics_match_the_java_series() {
     let server = TestServer::start(Config {
         experimental_in_memory: true,
+        metrics_profile: MetricsProfile::Advanced,
         ..Config::default()
     })
     .await;
