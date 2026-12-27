@@ -11,7 +11,7 @@ fn queue_depth_drives_replica_decision() {
         dispatched: 10,
         in_flight: 1,
     };
-    let metrics = observation.read(Some(&workload), 8, false, 1000).unwrap();
+    let metrics = observation.read(Some(&workload), 8, 1000).unwrap();
     let config = ScalingConfig {
         min_replicas: Some(1),
         max_replicas: Some(10),

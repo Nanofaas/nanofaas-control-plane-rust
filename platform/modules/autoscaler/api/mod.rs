@@ -10,6 +10,8 @@ pub struct ScalingDecision {
     pub effective_replicas: i32,
     pub max_ratio: f64,
     pub downscale_signal: bool,
+    /// A metric was not known, so the load may be higher than the ratio says.
+    pub incomplete: bool,
 }
 
 impl ScalingDecision {

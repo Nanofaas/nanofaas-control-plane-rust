@@ -37,6 +37,7 @@ fn recommendation(replicas: i32, downscale_signal: bool) -> ScalingDecision {
         effective_replicas: 2,
         max_ratio: 1.0,
         downscale_signal,
+        incomplete: false,
     }
 }
 

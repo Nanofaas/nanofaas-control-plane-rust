@@ -175,3 +175,20 @@ real container, for either server:
 python3 ../nanofaas/scripts/function_usage_check.py -- \
   target/debug/nanofaas-control-plane --nanofaas.container-local.runtime-adapter=docker
 ```
+
+## Two readings of a counter
+
+`nanofaas_core_api::metrics` says once what happened between two readings, for the modules
+that decide on it and for the rows of `GET /v1/metrics`. The answer is `None` when nobody
+knows: there is no earlier reading, it is of another version of the function, a counter
+went down or no time passed. When nothing happened the rate is zero and there is no mean.
+
+A module that does not know leaves things as they are:
+
+- `autoscaler` removes no replica, publishes no `function_scaling_*` value and restarts the
+  scale-to-zero window. A metric that is known can still ask for more replicas.
+- `concurrency-control` keeps the limit. `ADAPTIVE_PER_POD` therefore starts from the second
+  cycle; it used to take the mean since the function was registered as its first one.
+
+This is what a restart under load needs. The first cycle used to read zero requests a second
+and remove the replicas of a busy function.
