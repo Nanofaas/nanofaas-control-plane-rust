@@ -4083,7 +4083,7 @@ async fn offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch() {
         let metrics = service.metrics_reader();
         let scrape = crate::management::management_router_with(
             management_state,
-            vec![Arc::new(crate::offload_runtime::OneShotSource(metrics))],
+            [Arc::new(crate::offload_runtime::OneShotSource(metrics)) as _].into(),
         )
         .oneshot(
             Request::get("/actuator/prometheus")
