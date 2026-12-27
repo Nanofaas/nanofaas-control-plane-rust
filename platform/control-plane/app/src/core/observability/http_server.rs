@@ -142,7 +142,9 @@ impl HttpServerMetrics {
     pub(crate) fn new(exposed: bool, selection: Selection<'_>) -> Self {
         let now = wall_clock_millis();
         Self {
-            recording: exposed && FAMILIES.iter().any(|family| selection.shows(family)),
+            recording: FAMILIES
+                .iter()
+                .any(|family| exposed && selection.shows(family) || selection.keeps(family)),
             recorded: Mutex::new(Recorded {
                 requests: Series(Vec::new()),
                 responses: Series(Vec::new()),

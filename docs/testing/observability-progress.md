@@ -112,3 +112,20 @@ cargo run -p nanofaas-control-plane --locked -- \
 
 Java metric definitions are pinned in the contract source manifest through
 `SoakMetricsConfiguration.java` and `ExecutionStore.java`.
+
+## The last ten minutes over HTTP
+
+`nanofaas.metrics.keep` lists the metrics to keep, under the names Prometheus gets.
+Every five seconds `metric_sampler` reads them from the sources that write them, shown
+to Prometheus or not, and `metric_history` holds the last ten minutes. With an empty
+list, the default, no task runs and no source is asked.
+
+`GET /v1/metrics?name=function_success_total&function=echo&period=5m&step=15s` answers
+as Java does: rows of one step each, from the oldest. A counter gives its increase in
+the row and any other metric its last reading; `null` is unknown. `generation` is the
+version of the function and `configurationChanged` tells that the version, the limits,
+the image, the environment or the concurrency settings changed inside the row. The CLI
+command is `nanofaas control-plane metrics --name <metric> --label function=echo`.
+
+A reading that comes more than 750 ms after its time is left out, and so is an increase
+between two versions of a function.

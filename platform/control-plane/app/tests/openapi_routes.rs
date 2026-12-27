@@ -34,6 +34,7 @@ fn base_public_operations() -> BTreeSet<String> {
         "post /v1/functions/{name}:invoke",
         "post /v1/functions/{name}:enqueue",
         "get /v1/executions/{executionId}",
+        "get /v1/metrics",
     ]
     .into_iter()
     .map(str::to_string)

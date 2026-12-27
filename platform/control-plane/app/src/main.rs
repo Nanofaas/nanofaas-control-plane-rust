@@ -174,6 +174,9 @@ fn print_usage() {
         "  --nanofaas.metrics.profile P       basic, advanced or soak (NANOFAAS_METRICS_PROFILE)."
     );
     println!(
+        "  --nanofaas.metrics.keep NAMES      Metrics whose last ten minutes GET /v1/metrics gives, separated by commas (NANOFAAS_METRICS_KEEP; default none)."
+    );
+    println!(
         "  --management.endpoint.prometheus.enabled BOOL   Serve /actuator/prometheus (MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED; default true)."
     );
     println!(

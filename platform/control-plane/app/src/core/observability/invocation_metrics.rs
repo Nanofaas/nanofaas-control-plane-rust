@@ -236,7 +236,9 @@ pub(crate) fn function_timers(selection: Selection<'_>) -> TimerDetail {
             .filter(|family| family.kind == Kind::Summary)
     };
     TimerDetail {
-        detailed: timers().any(|timer| timer.level > Level::Basic && selection.shows(timer)),
+        detailed: timers().any(|timer| {
+            timer.level > Level::Basic && (selection.shows(timer) || selection.keeps(timer))
+        }),
         histogram: timers().any(|timer| selection.histogram(timer)),
     }
 }

@@ -72,6 +72,7 @@ mod tests {
         let selection = Selection {
             profile: Level::Basic,
             enable: &enable,
+            keep: &Default::default(),
         };
         let metrics: Vec<_> = types
             .iter()
@@ -126,6 +127,7 @@ mod tests {
         let selection = Selection {
             profile: Level::Basic,
             enable: &BTreeMap::new(),
+            keep: &Default::default(),
         };
         let warned = warnings("echo\nERROR forged", Some(&scaling), &[], selection);
         assert!(warned[0].starts_with(r"Function echo\nERROR forged scales"));
@@ -145,6 +147,7 @@ mod tests {
         let selection = Selection {
             profile: Level::Basic,
             enable: &BTreeMap::new(),
+            keep: &Default::default(),
         };
         assert_eq!(warnings("echo", None, WITH_A_QUEUE, selection), none);
     }

@@ -1331,7 +1331,6 @@ impl CapacityRegistry {
 
     /// Active generation by name. Production queue admission resolves this at
     /// initial ticket publication; it never creates a standalone entry.
-    #[cfg(any(test, queue_runtime))]
     pub(crate) fn active_generation(&self, function: &str) -> Option<FunctionGeneration> {
         let entries = self.inner.entries();
         let current = entries.get(function)?.current.as_ref()?;

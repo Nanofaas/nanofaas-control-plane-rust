@@ -8,13 +8,14 @@ use nanofaas_protocol::HealthResponse;
 use std::sync::Arc;
 
 pub fn management_router(state: AppState) -> Router {
-    management_router_with(state, Vec::new())
+    let sources = state.metric_sources().iter().cloned().collect();
+    management_router_with(state, sources)
 }
 
-/// `started` are the metrics of components that exist only once the server runs.
+/// `sources` include the metrics of components that exist only once the server runs.
 pub(crate) fn management_router_with(
     state: AppState,
-    started: Vec<Arc<dyn MetricSource>>,
+    sources: Arc<[Arc<dyn MetricSource>]>,
 ) -> Router {
     let export = &state.config().metrics_export;
     let mut router = Router::new();
@@ -25,8 +26,6 @@ pub(crate) fn management_router_with(
             .route("/actuator/health/readiness", get(readiness));
     }
     if export.exposes_prometheus() {
-        let known = state.metric_sources().iter().cloned();
-        let sources: Arc<[Arc<dyn MetricSource>]> = known.chain(started).collect();
         let metrics = move |State(state): State<AppState>| {
             let sources = Arc::clone(&sources);
             async move {
@@ -88,6 +87,7 @@ mod tests {
             let selection = crate::prometheus::Selection {
                 profile: crate::config::MetricsProfile::Basic,
                 enable: &enable,
+                keep: &Default::default(),
             };
             let families = state
                 .metric_sources()

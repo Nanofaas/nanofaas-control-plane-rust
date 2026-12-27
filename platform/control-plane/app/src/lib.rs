@@ -148,6 +148,12 @@ mod log_event;
 mod managed_deployment;
 #[path = "core/http/management.rs"]
 pub mod management;
+#[path = "core/observability/metric_history.rs"]
+mod metric_history;
+#[path = "core/http/metric_rows.rs"]
+mod metric_rows;
+#[path = "core/observability/metric_sampler.rs"]
+mod metric_sampler;
 #[path = "core/http/openapi.rs"]
 pub mod openapi;
 #[path = "core/observability/process.rs"]

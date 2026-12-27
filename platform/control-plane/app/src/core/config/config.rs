@@ -1,5 +1,5 @@
 use crate::prometheus::Selection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -721,6 +721,9 @@ pub struct Config {
     pub experimental_in_memory: bool,
     #[serde(serialize_with = "profile_name")]
     pub metrics_profile: MetricsProfile,
+    /// `nanofaas.metrics.keep`: the metrics whose last ten minutes are kept, under the names
+    /// Prometheus gets. Nothing is read or kept while it is empty.
+    pub metrics_keep: BTreeSet<String>,
     pub metrics_export: MetricsExport,
     pub logging: LoggingConfig,
     /// GLOBAL per-epoch-second admission limit for the HTTP invocation routes.
@@ -986,6 +989,7 @@ impl Default for Config {
             catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
+            metrics_keep: BTreeSet::new(),
             metrics_export: MetricsExport::default(),
             logging: LoggingConfig::default(),
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
@@ -1169,6 +1173,7 @@ impl Config {
         Selection {
             profile: self.metrics_profile,
             enable: &self.metrics_export.enable,
+            keep: &self.metrics_keep,
         }
     }
 

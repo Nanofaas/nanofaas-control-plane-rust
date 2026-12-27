@@ -46,6 +46,7 @@ use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics, function_time
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
 use crate::log_event::LogEvent;
+use crate::metric_history::{Configuration, MetricHistory};
 use crate::persistence::ModuleRecordStore;
 use crate::process::ProcessMetrics;
 use crate::prometheus::MetricSource;
@@ -74,6 +75,7 @@ use crate::scaling_metrics::ScalingMetrics;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
 use nanofaas_protocol::{FunctionResponse, ScalingConfig};
+use std::collections::HashMap;
 use std::fmt;
 #[cfg(any(test, feature = "forecasting"))]
 use std::sync::Weak;
@@ -228,6 +230,7 @@ struct AppStateInner {
     http_metrics: Arc<HttpServerMetrics>,
     /// What the process measures. Components that start with the server add theirs there.
     metric_sources: Vec<Arc<dyn MetricSource>>,
+    metric_history: Arc<MetricHistory>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
@@ -714,6 +717,7 @@ impl AppState {
             ))]
             metric_sources.push(Arc::new(WakeUpMetrics(Arc::clone(&capacity))));
         }
+        let metric_history = Arc::new(MetricHistory::new(config.metrics_keep.clone()));
         let state = Self {
             inner: Arc::new(AppStateInner {
                 module_records: (!config.experimental_in_memory).then(|| {
@@ -737,6 +741,7 @@ impl AppState {
                 rate_limiter: RateLimiter::now(),
                 http_metrics,
                 metric_sources,
+                metric_history,
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
@@ -1173,6 +1178,35 @@ impl AppState {
 
     pub(crate) fn metric_sources(&self) -> &[Arc<dyn MetricSource>] {
         &self.inner.metric_sources
+    }
+
+    pub(crate) fn metric_history(&self) -> &Arc<MetricHistory> {
+        &self.inner.metric_history
+    }
+
+    /// The registered functions, with what makes their readings comparable.
+    pub(crate) fn metric_configurations(&self) -> HashMap<String, Configuration> {
+        let entries = self.with_registry(|registry| registry.catalog_entries());
+        let configurations = entries.into_iter().filter_map(|entry| {
+            let spec = entry.spec;
+            let name = spec.name?;
+            let generation = self.inner.invocation.capacity().active_generation(&name)?;
+            let (declared, set) = (
+                spec.resources.and_then(|it| it.limits),
+                entry.deployment_metadata.desired_limits(),
+            );
+            let limits = || set.iter().chain(&declared);
+            let control = spec.scaling_config.and_then(|it| it.concurrency_control);
+            let settings = (spec.image, spec.env, spec.concurrency, control);
+            let configuration = Configuration {
+                generation: generation.id,
+                cpu_limit: limits().find_map(|it| it.cpu.as_ref()?.as_f64()),
+                memory_limit_mib: limits().find_map(|it| it.memory_mib),
+                settings: format!("{settings:?}"),
+            };
+            Some((name, configuration))
+        });
+        configurations.collect()
     }
 
     pub(crate) async fn remove_function(
@@ -2167,6 +2201,48 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {label}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn the_history_sees_what_makes_two_readings_of_a_function_comparable() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let call = async |method: &str, path: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()));
+            let router = crate::api::router(state.clone());
+            let answer = router.oneshot(request.unwrap()).await.unwrap();
+            assert!(answer.status().is_success(), "{method} {path}");
+        };
+        let function = json!({"name": "f", "image": "one", "executionMode": "EXTERNAL",
+                              "endpointUrl": "http://f",
+                              "resources": {"limits": {"cpu": 0.5, "memoryMiB": 64}}});
+        let now = || state.metric_configurations().remove("f").unwrap();
+
+        call("POST", "/v1/functions", function.clone()).await;
+        let first = now();
+        assert_eq!(
+            (first.cpu_limit, first.memory_limit_mib),
+            (Some(0.5), Some(64))
+        );
+        assert_eq!(now(), first);
+
+        call("PATCH", "/v1/functions/f", json!({"concurrency": 9})).await;
+        let patched = now();
+        assert_ne!(patched.settings, first.settings);
+        assert_eq!(patched.generation, first.generation);
+
+        state.remove_function("f").await.unwrap();
+        assert!(state.metric_configurations().is_empty());
+        call("POST", "/v1/functions", function).await;
+        assert_ne!(now().generation, first.generation);
     }
 
     #[tokio::test]

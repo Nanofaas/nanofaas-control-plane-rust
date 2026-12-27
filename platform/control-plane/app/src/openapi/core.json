@@ -566,6 +566,95 @@
           }
         }
       }
+    },
+    "/v1/metrics": {
+      "get": {
+        "summary": "Read the recent past of metrics, as rows",
+        "description": "Only the metrics listed in `nanofaas.metrics.keep` have a past, of ten minutes. A counter\ngives its increase in the row, any other metric its last reading; `null` is unknown.\nEvery other query parameter is a label the metrics must have, such as `function=echo`.\nWhen a name has several series, the one with exactly these labels is read.\n",
+        "operationId": "readMetrics",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "description": "Metric, as Prometheus names it.",
+            "schema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "How far back to go, up to 10m.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,6}[sm]$",
+              "default": "10m"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "description": "Length of a row, a multiple of 5s, or of 15s when a name is a usage of a function.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,6}[sm]$",
+              "default": "15s"
+            }
+          },
+          {
+            "name": "labels",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The rows, from the oldest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A metric is not kept, a name has several series, or a parameter is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No metric has a series with these labels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1285,6 +1374,67 @@
           "message": {
             "type": "string",
             "nullable": true
+          }
+        }
+      },
+      "MetricsResponse": {
+        "type": "object",
+        "required": [
+          "labels",
+          "names",
+          "rows"
+        ],
+        "properties": {
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "from",
+                "to",
+                "configurationChanged",
+                "values"
+              ],
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "to": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "generation": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Version of the function. Absent for a metric of no function."
+                },
+                "configurationChanged": {
+                  "type": "boolean",
+                  "description": "The version of the function, its limits, image, environment or concurrency settings changed inside this row."
+                },
+                "values": {
+                  "type": "array",
+                  "description": "One value for each name, in the same order. Null is unknown, not zero.",
+                  "items": {
+                    "type": "number",
+                    "nullable": true
+                  }
+                }
+              }
+            }
           }
         }
       }

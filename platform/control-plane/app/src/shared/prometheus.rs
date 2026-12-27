@@ -1,8 +1,8 @@
-//! What Prometheus is shown and how it is written.
+//! What Prometheus is shown and how it is written, and the same metrics read as values.
 
 use nanofaas_core_api::metrics::{Family, Kind, Level};
 use nanofaas_execution_runtime::timer::{BUCKET_LABELS, FINITE_BUCKETS, TimerSnapshot};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Display, Write};
 use std::future::ready;
 use std::pin::Pin;
@@ -34,11 +34,69 @@ pub(crate) async fn expose(sources: &[Arc<dyn MetricSource>], selection: Selecti
     out.finish()
 }
 
-/// The profile and the `management.metrics.enable` settings.
+pub(crate) type Labels = BTreeMap<String, String>;
+
+/// One time series, under the name Prometheus is given.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Series {
+    pub(crate) name: String,
+    pub(crate) labels: Labels,
+}
+
+impl Series {
+    /// An empty label is no label.
+    pub(crate) fn new(name: impl Into<String>, labels: &[(&str, &str)]) -> Self {
+        let given = labels.iter().filter(|(_, value)| !value.is_empty());
+        Self {
+            name: name.into(),
+            labels: given.map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sample {
+    pub(crate) value: f64,
+    pub(crate) counter: bool,
+}
+
+/// Reads the metrics with these names, shown or not. Sources that write none of them are
+/// not asked.
+pub(crate) async fn read(
+    sources: &[Arc<dyn MetricSource>],
+    names: &BTreeSet<String>,
+) -> HashMap<Series, Sample> {
+    let mut out = Exposition {
+        read: Some(HashMap::new()),
+        ..Exposition::default()
+    };
+    for source in sources {
+        if out.declare_read(source.families(), names) {
+            source.collect(&mut out).await;
+        }
+    }
+    let mut values = out.read.unwrap_or_default();
+    values.retain(|series, _| names.contains(&series.name));
+    values
+}
+
+/// Whether one of these names is written by the family.
+fn writes(family: &Family, names: &BTreeSet<String>) -> bool {
+    names
+        .iter()
+        .any(|name| match name.strip_prefix(family.name) {
+            Some("") => family.kind != Kind::Summary,
+            Some("_count" | "_sum" | "_max") => family.kind == Kind::Summary,
+            _ => false,
+        })
+}
+
+/// The profile, the `management.metrics.enable` settings and the metrics to keep.
 #[derive(Clone, Copy)]
 pub(crate) struct Selection<'a> {
     pub(crate) profile: Level,
     pub(crate) enable: &'a BTreeMap<String, bool>,
+    pub(crate) keep: &'a BTreeSet<String>,
 }
 
 impl Selection<'_> {
@@ -51,6 +109,11 @@ impl Selection<'_> {
     /// Whether Prometheus is shown the series of single functions.
     pub(crate) fn shows_functions(self, family: &Family) -> bool {
         self.shows_from(family, family.per_function.unwrap_or(family.level))
+    }
+
+    /// Whether the history keeps the metric, which Prometheus may not be shown.
+    pub(crate) fn keeps(self, family: &Family) -> bool {
+        writes(family, self.keep)
     }
 
     pub(crate) fn histogram(self, family: &Family) -> bool {
@@ -74,11 +137,14 @@ impl Selection<'_> {
     }
 }
 
-/// The text of one scrape. Sources write by name; what is not shown is dropped here.
+/// The text of one scrape, or the values of one reading. Sources write by name; what is not
+/// shown is dropped here.
 #[derive(Default)]
 pub(crate) struct Exposition {
     /// Declared families by name, `None` when hidden.
     families: BTreeMap<&'static str, Option<Shown>>,
+    /// The values, when they are read instead of written as text.
+    read: Option<HashMap<Series, Sample>>,
 }
 
 struct Shown {
@@ -93,12 +159,34 @@ struct Shown {
 impl Exposition {
     /// Accepts the families of one source and tells whether any of them is shown.
     fn declare(&mut self, families: &'static [Family], selection: Selection<'_>) -> bool {
+        self.accept(families, |family| {
+            (
+                selection.shows(family),
+                selection.shows_functions(family),
+                selection.histogram(family),
+            )
+        })
+    }
+
+    fn declare_read(&mut self, families: &'static [Family], names: &BTreeSet<String>) -> bool {
+        self.accept(families, |family| {
+            let asked = writes(family, names);
+            (asked, asked, false)
+        })
+    }
+
+    /// `choose` tells whether to take the shared series, those of functions and the buckets.
+    fn accept(
+        &mut self,
+        families: &'static [Family],
+        choose: impl Fn(&Family) -> (bool, bool, bool),
+    ) -> bool {
         let mut any = false;
         for family in families {
-            let (shared, functions) = (selection.shows(family), selection.shows_functions(family));
+            let (shared, functions, histogram) = choose(family);
             let shown = (shared || functions).then(|| Shown {
                 family,
-                histogram: selection.histogram(family),
+                histogram,
                 shared,
                 functions,
                 samples: String::new(),
@@ -122,7 +210,7 @@ impl Exposition {
         })
     }
 
-    fn shown(&mut self, name: &str, labels: &[(&str, &str)]) -> Option<&mut Shown> {
+    fn shown(&mut self, name: &str, labels: &[(&str, &str)]) -> Option<Output<'_>> {
         let family = self.families.get_mut(name);
         debug_assert!(family.is_some(), "{name} is not declared");
         let family = family?.as_mut()?;
@@ -134,12 +222,15 @@ impl Exposition {
         } else {
             family.shared
         };
-        shown.then_some(family)
+        shown.then_some(Output {
+            shown: family,
+            read: self.read.as_mut(),
+        })
     }
 
     pub(crate) fn sample(&mut self, name: &str, labels: &[(&str, &str)], value: impl Display) {
-        if let Some(shown) = self.shown(name, labels) {
-            labeled_sample(&mut shown.samples, name, labels, value);
+        if let Some(mut out) = self.shown(name, labels) {
+            out.write("", labels, value);
         }
     }
 
@@ -151,18 +242,18 @@ impl Exposition {
         sum: V,
         max: Option<V>,
     ) {
-        let Some(shown) = self.shown(name, labels) else {
+        let Some(mut out) = self.shown(name, labels) else {
             return;
         };
-        labeled_sample(&mut shown.samples, &format!("{name}_count"), labels, count);
-        labeled_sample(&mut shown.samples, &format!("{name}_sum"), labels, sum);
+        out.write("_count", labels, count);
+        out.write("_sum", labels, sum);
         if let Some(max) = max {
-            labeled_sample(&mut shown.maxima, &format!("{name}_max"), labels, max);
+            out.write(MAX, labels, max);
         }
     }
 
     pub(crate) fn timer(&mut self, name: &str, labels: &[(&str, &str)], timer: &TimerSnapshot) {
-        if let Some(shown) = self.shown(name, labels)
+        if let Some(Output { shown, .. }) = self.shown(name, labels)
             && shown.histogram
         {
             if let Some(buckets) = &timer.buckets {
@@ -203,6 +294,38 @@ impl Exposition {
     }
 }
 
+const MAX: &str = "_max";
+
+/// Where the samples of one family go.
+struct Output<'a> {
+    shown: &'a mut Shown,
+    read: Option<&'a mut HashMap<Series, Sample>>,
+}
+
+impl Output<'_> {
+    fn write(&mut self, suffix: &str, labels: &[(&str, &str)], value: impl Display) {
+        let family = self.shown.family;
+        if let Some(read) = &mut self.read {
+            let counter = match family.kind {
+                Kind::Counter => true,
+                Kind::Gauge => false,
+                Kind::Summary => suffix != MAX,
+            };
+            // Prometheus gets the same digits, so both see the same number.
+            let value = value.to_string().parse().unwrap_or(f64::NAN);
+            let series = Series::new(format!("{}{suffix}", family.name), labels);
+            read.insert(series, Sample { value, counter });
+            return;
+        }
+        let text = if suffix == MAX {
+            &mut self.shown.maxima
+        } else {
+            &mut self.shown.samples
+        };
+        labeled_sample(text, family.name, suffix, labels, value);
+    }
+}
+
 /// Writes one bucket sample without allocating a temporary label vector.
 fn bucket_sample(output: &mut String, name: &str, labels: &[(&str, &str)], le: &str, value: u64) {
     write!(output, "{name}_bucket{{").expect("writing to a String cannot fail");
@@ -218,12 +341,18 @@ fn labeled_header(output: &mut String, name: &str, help: &str, kind: &str) {
         .expect("writing to a String cannot fail");
 }
 
-fn labeled_sample(output: &mut String, name: &str, labels: &[(&str, &str)], value: impl Display) {
+fn labeled_sample(
+    output: &mut String,
+    name: &str,
+    suffix: &str,
+    labels: &[(&str, &str)],
+    value: impl Display,
+) {
     if labels.is_empty() {
-        writeln!(output, "{name} {value}").expect("writing to a String cannot fail");
+        writeln!(output, "{name}{suffix} {value}").expect("writing to a String cannot fail");
         return;
     }
-    write!(output, "{name}{{").expect("writing to a String cannot fail");
+    write!(output, "{name}{suffix}{{").expect("writing to a String cannot fail");
     for (index, (key, label)) in labels.iter().enumerate() {
         if index > 0 {
             output.push(',');
@@ -261,6 +390,7 @@ pub(crate) fn written(
         Selection {
             profile,
             enable: &enable,
+            keep: &BTreeSet::new(),
         },
     );
     write(&mut out);
@@ -300,6 +430,7 @@ mod tests {
         Selection {
             profile,
             enable: &enable,
+            keep: &BTreeSet::new(),
         }
         .shows(family(name))
     }
@@ -309,6 +440,7 @@ mod tests {
         Selection {
             profile,
             enable: &enable,
+            keep: &BTreeSet::new(),
         }
         .shows_functions(family(name))
     }
@@ -379,6 +511,7 @@ mod tests {
                 Selection {
                     profile,
                     enable: &enable,
+                    keep: &BTreeSet::new(),
                 },
             );
             assert_eq!(
@@ -404,6 +537,7 @@ mod tests {
             Selection {
                 profile,
                 enable: &on,
+                keep: &BTreeSet::new(),
             }
             .histogram(family(name))
         };
@@ -420,7 +554,8 @@ mod tests {
             FAMILIES,
             Selection {
                 profile,
-                enable: &enable
+                enable: &enable,
+                keep: &BTreeSet::new(),
             }
         ));
         let latency = TimerSnapshot {
@@ -470,6 +605,7 @@ mod tests {
         let selection = Selection {
             profile: Level::Basic,
             enable: &enable,
+            keep: &BTreeSet::new(),
         };
         let mut out = Exposition::default();
         out.declare(FAMILIES, selection);
@@ -480,5 +616,78 @@ mod tests {
     #[should_panic(expected = "unknown is not declared")]
     fn a_source_must_declare_what_it_writes() {
         Exposition::default().sample("unknown", &[], 1);
+    }
+
+    struct Fixed(&'static [Family], std::sync::atomic::AtomicU64);
+
+    impl MetricSource for Fixed {
+        fn families(&self) -> &'static [Family] {
+            self.0
+        }
+
+        fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            for family in self.0 {
+                let labels = [("function", "f")];
+                match family.kind {
+                    Kind::Summary => {
+                        let timer = TimerSnapshot {
+                            count: 2,
+                            sum_nanos: 3_500_000_000,
+                            max_nanos: 2_000_000_000,
+                            buckets: None,
+                        };
+                        out.timer(family.name, &labels, &timer);
+                    }
+                    _ => out.sample(family.name, &labels, 7),
+                }
+            }
+            out.shows_functions(&[self.0[0].name]);
+            collected()
+        }
+    }
+
+    #[tokio::test]
+    async fn chosen_metrics_are_read_under_the_names_prometheus_gets() {
+        const OTHERS: &[Family] = &[Family::gauge("jvm_memory", "Memory.")];
+        let asked = Arc::new(Fixed(FAMILIES, 0.into()));
+        let other = Arc::new(Fixed(OTHERS, 0.into()));
+        let names = |names: &[&str]| names.iter().map(|it| (*it).to_owned()).collect();
+        let read = read(
+            &[Arc::clone(&asked) as _, Arc::clone(&other) as _],
+            &names(&[
+                "calls_total",
+                "latency_seconds_sum",
+                "latency_seconds_max",
+                "latency_seconds",
+                "target",
+            ]),
+        )
+        .await;
+        let series = |name| Series::new(name, &[("function", "f")]);
+        let sample = |value, counter| Sample { value, counter };
+        // The profile hides `target` from Prometheus and the history reads it all the same.
+        let expected = [
+            (series("calls_total"), sample(7.0, true)),
+            (series("latency_seconds_sum"), sample(3.5, true)),
+            (series("latency_seconds_max"), sample(2.0, false)),
+            (series("target"), sample(7.0, false)),
+        ];
+        assert_eq!(read, expected.into());
+        let times = |source: &Fixed| source.1.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((times(&asked), times(&other)), (1, 0));
+    }
+
+    #[test]
+    fn a_hidden_metric_to_keep_is_recorded() {
+        let (enable, keep) = (BTreeMap::new(), ["target".to_owned()].into());
+        let selection = Selection {
+            profile: Level::Basic,
+            enable: &enable,
+            keep: &keep,
+        };
+        assert!(!selection.shows(family("target")));
+        assert!(selection.keeps(family("target")));
+        assert!(!selection.keeps(family("waiters")));
     }
 }

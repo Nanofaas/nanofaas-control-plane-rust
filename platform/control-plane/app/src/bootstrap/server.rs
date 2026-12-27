@@ -2,6 +2,7 @@ use crate::api::router;
 use crate::config::Config;
 use crate::http_server::{Listener, tag_route};
 use crate::management::management_router_with;
+use crate::metric_sampler;
 use crate::prometheus::MetricSource;
 use crate::state::AppState;
 use axum::Router;
@@ -137,7 +138,22 @@ pub async fn serve_with_shutdown(
             runtime.metrics_reader(),
         )));
     }
-    let management_app = management_router_with(state.clone(), started);
+    let sources: Arc<[_]> = state
+        .metric_sources()
+        .iter()
+        .cloned()
+        .chain(started)
+        .collect();
+    let sampler = metric_sampler::start(
+        Arc::clone(state.metric_history()),
+        Arc::clone(&sources),
+        {
+            let state = state.clone();
+            move || state.metric_configurations()
+        },
+        state.config().logging.clone(),
+    );
+    let management_app = management_router_with(state.clone(), sources);
     let management = run_server(
         management_listener,
         tagged(management_app),
@@ -157,6 +173,7 @@ pub async fn serve_with_shutdown(
     };
     state.begin_shutdown_with_catalog(!preserve_catalog);
     let _ = shutdown_tx.send(true);
+    drop(sampler);
     let listener_result = match completed {
         Some((result, remaining)) => {
             // Stop the other listener before awaiting physical ownership.

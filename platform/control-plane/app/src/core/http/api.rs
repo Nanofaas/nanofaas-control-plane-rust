@@ -88,7 +88,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/internal/executions/{executionId}",
             post(complete_execution),
         )
-        .route("/openapi.yaml", get(crate::openapi::serve));
+        .route("/openapi.yaml", get(crate::openapi::serve))
+        .merge(crate::metric_rows::routes(Arc::clone(
+            state.metric_history(),
+        )));
     #[cfg(feature = "build-metadata")]
     let router = router.route(
         "/modules/build-metadata",
@@ -3118,7 +3121,7 @@ fn mutation_error_response(error: MutationError) -> Response {
     }
 }
 
-fn api_error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn api_error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
         Json(ApiError {

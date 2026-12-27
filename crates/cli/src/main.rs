@@ -191,7 +191,7 @@ Options:
 ";
 
 const HELP_CONTROL_PLANE: &str = "\
-Usage: nanofaas control-plane <info|contract|config> [<args>]
+Usage: nanofaas control-plane <info|contract|metrics|config> [<args>]
 ";
 const HELP_CONTROL_PLANE_INFO: &str = "\
 Usage: nanofaas control-plane info
@@ -202,6 +202,17 @@ const HELP_CONTROL_PLANE_CONTRACT: &str = "\
 Usage: nanofaas control-plane contract
 
 Prints the OpenAPI contract unchanged.
+";
+const HELP_CONTROL_PLANE_METRICS: &str = "\
+Usage: nanofaas control-plane metrics --name <metric> [--label <label>=<value>] [--period 10m] [--step 15s]
+
+Prints the recent past of the metrics listed in nanofaas.metrics.keep.
+
+Options:
+  --name <metric>          Metric, as Prometheus names it (required, repeatable).
+  --label <label>=<value>  Label the metrics must have, such as function=echo (repeatable).
+  --period <duration>      How far back to go, such as 5m (default and maximum: 10m).
+  --step <duration>        Length of a row, a multiple of 5s (default: 15s).
 ";
 #[derive(Debug)]
 enum CliError {
@@ -233,6 +244,7 @@ enum State {
     ControlPlane,
     ControlPlaneInfo,
     ControlPlaneContract,
+    ControlPlaneMetrics,
     RuntimeConfig,
     RuntimeConfigGet,
     RuntimeConfigValidate,
@@ -595,6 +607,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
     let mut name: Option<String> = None;
     let mut replicas: Option<i32> = None;
     let mut limits = serde_json::Map::new();
+    let (mut names, mut labels) = (Vec::new(), Vec::new());
+    let (mut period, mut step) = (None, None);
     let mut payloads: Option<PathBuf> = None;
     let mut execution_id: Option<String> = None;
     let mut watch = false;
@@ -917,11 +931,43 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
                     (State::ControlPlane, "config") if RUNTIME_CONFIG => State::RuntimeConfig,
                     (State::ControlPlane, "info") => State::ControlPlaneInfo,
                     (State::ControlPlane, "contract") => State::ControlPlaneContract,
+                    (State::ControlPlane, "metrics") => State::ControlPlaneMetrics,
                     (State::RuntimeConfig, "get") => State::RuntimeConfigGet,
                     (State::RuntimeConfig, "validate") => State::RuntimeConfigValidate,
                     (State::RuntimeConfig, "patch") => State::RuntimeConfigPatch,
                     _ => return Err(CliError::Usage(format!("Unknown subcommand: '{argument}'"))),
                 };
+            }
+            State::ControlPlaneMetrics => {
+                let (option, value) = match argument.split_once('=') {
+                    Some((option, value)) => (option, Some(value.to_owned())),
+                    None => (argument.as_str(), None),
+                };
+                if !option.starts_with('-') {
+                    return Err(CliError::Usage(format!("Unmatched argument: '{argument}'")));
+                }
+                if !matches!(option, "--name" | "--label" | "--period" | "--step") {
+                    return Err(unknown_option(option));
+                }
+                let value = match value {
+                    Some(value) => {
+                        index += 1;
+                        value
+                    }
+                    None => take_value(args, &mut index, option)?,
+                };
+                match option {
+                    "--name" => names.push(("name".to_owned(), value)),
+                    "--period" => period = Some(("period".to_owned(), value)),
+                    "--step" => step = Some(("step".to_owned(), value)),
+                    _ => {
+                        let (label, value) = value.split_once('=').ok_or_else(|| {
+                            CliError::Usage(format!("--label must use LABEL=VALUE: '{value}'"))
+                        })?;
+                        labels.push((label.to_owned(), value.to_owned()));
+                    }
+                }
+                continue;
             }
             State::FnList | State::ControlPlaneInfo | State::ControlPlaneContract => {
                 if argument.starts_with('-') {
@@ -944,6 +990,23 @@ fn parse_args(args: &[String]) -> Result<Parsed, CliError> {
             globals,
             command: Command::ControlPlaneContract,
         }),
+        State::ControlPlaneMetrics => {
+            if names.is_empty() {
+                return Err(CliError::Usage(
+                    "Missing required option: '--name'".to_owned(),
+                ));
+            }
+            let query = names.iter().chain(&labels).chain(&period).chain(&step);
+            let encode = input::encode_path_segment;
+            let query: Vec<_> = query
+                .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
+                .collect();
+            let path = format!("v1/metrics?{}", query.join("&"));
+            Ok(Parsed {
+                globals,
+                command: Command::Admin(admin::Request::new(reqwest::Method::GET, path)),
+            })
+        }
         State::Fn
         | State::FnReplicas
         | State::FnResources
@@ -1204,10 +1267,13 @@ fn help_for(state: State) -> &'static str {
         State::Enqueue => HELP_ROOT,
         State::Exec => HELP_EXEC,
         State::ExecGet => HELP_EXEC_GET,
-        State::ControlPlane if !RUNTIME_CONFIG => "Usage: nanofaas control-plane <info|contract>\n",
+        State::ControlPlane if !RUNTIME_CONFIG => {
+            "Usage: nanofaas control-plane <info|contract|metrics>\n"
+        }
         State::ControlPlane => HELP_CONTROL_PLANE,
         State::ControlPlaneInfo => HELP_CONTROL_PLANE_INFO,
         State::ControlPlaneContract => HELP_CONTROL_PLANE_CONTRACT,
+        State::ControlPlaneMetrics => HELP_CONTROL_PLANE_METRICS,
         #[cfg(all(feature = "recipe", not(feature = "runtime-config")))]
         State::RuntimeConfig
         | State::RuntimeConfigGet
