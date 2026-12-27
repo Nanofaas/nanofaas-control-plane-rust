@@ -26,51 +26,32 @@ fn is_hex_number(value: &str) -> bool {
     rest.starts_with("0x") || rest.starts_with("0X") || rest.starts_with('#')
 }
 
-/// The hexadecimal branch of `Integer.decode`. `decode` rejects a sign that
-/// appears after the radix prefix (`Sign character in wrong position`); for a
-/// negative value it parses the magnitude and retries with the sign so that
-/// `-0x80000000` reaches `Integer.MIN_VALUE`.
-fn decode_hex_i32(value: &str) -> Option<i32> {
-    let (negative, rest) = match value.as_bytes().first() {
-        Some(b'-') => (true, &value[1..]),
-        Some(b'+') => (false, &value[1..]),
-        _ => (false, value),
+/// The hexadecimal branch of `Integer.decode` and `Long.decode`: the digits
+/// without the radix prefix. `decode` rejects a sign that appears after the
+/// prefix (`Sign character in wrong position`). A negative value keeps its sign,
+/// so that `-0x80000000` reaches `Integer.MIN_VALUE`.
+fn signed_hex_digits(value: &str) -> Option<String> {
+    let (sign, rest) = match value.as_bytes().first() {
+        Some(b'-') => ("-", &value[1..]),
+        Some(b'+') => ("", &value[1..]),
+        _ => ("", value),
     };
     let digits = rest
         .strip_prefix("0x")
         .or_else(|| rest.strip_prefix("0X"))
         .or_else(|| rest.strip_prefix('#'))?;
-    if digits.starts_with('-') || digits.starts_with('+') {
+    if digits.starts_with(['-', '+']) {
         return None;
     }
-    if negative {
-        let signed = format!("-{digits}");
-        i32::from_str_radix(&signed, 16).ok()
-    } else {
-        i32::from_str_radix(digits, 16).ok()
-    }
+    Some(format!("{sign}{digits}"))
 }
 
-/// The hexadecimal branch of `Long.decode`, mirroring `decode_hex_i32`.
+fn decode_hex_i32(value: &str) -> Option<i32> {
+    i32::from_str_radix(&signed_hex_digits(value)?, 16).ok()
+}
+
 fn decode_hex_i64(value: &str) -> Option<i64> {
-    let (negative, rest) = match value.as_bytes().first() {
-        Some(b'-') => (true, &value[1..]),
-        Some(b'+') => (false, &value[1..]),
-        _ => (false, value),
-    };
-    let digits = rest
-        .strip_prefix("0x")
-        .or_else(|| rest.strip_prefix("0X"))
-        .or_else(|| rest.strip_prefix('#'))?;
-    if digits.starts_with('-') || digits.starts_with('+') {
-        return None;
-    }
-    if negative {
-        let signed = format!("-{digits}");
-        i64::from_str_radix(&signed, 16).ok()
-    } else {
-        i64::from_str_radix(digits, 16).ok()
-    }
+    i64::from_str_radix(&signed_hex_digits(value)?, 16).ok()
 }
 
 /// Spring `StringToNumberConverterFactory` for an `Integer` target. An empty
