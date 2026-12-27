@@ -721,24 +721,9 @@ where
                 .filter(|entry| entry.ticket.generation.function == function)
                 .map(|entry| entry.ticket.id.clone())
                 .collect();
-            let mut removed = Vec::new();
-            for id in ids {
-                if let Some(entry) = state.store.remove(&id) {
-                    state.retire(&entry.ticket);
-                    removed.push(entry);
-                }
-            }
-            removed
+            state.remove_all(ids)
         };
-        let panic = notify_all(removed.into_iter().map(|entry| {
-            move || {
-                let PendingEntry { ticket, payload } = entry;
-                self.dispatch.removed(&ticket, payload);
-            }
-        }));
-        if let Some(payload) = panic {
-            resume_unwind(payload);
-        }
+        self.notify_removed(removed);
     }
 
     /// Removes pending or claimed tickets of `function` whose generation is no
@@ -757,13 +742,7 @@ where
                 })
                 .map(|entry| entry.ticket.id.clone())
                 .collect();
-            let mut removed = Vec::new();
-            for id in ids {
-                if let Some(entry) = state.store.remove(&id) {
-                    state.retire(&entry.ticket);
-                    removed.push(entry);
-                }
-            }
+            let removed = state.remove_all(ids);
             // A function-name cap entry is historical metadata for its last
             // admission. Once no reservation of that name remains, do not keep
             // one cap per deleted incarnation; a replacement's own admission
@@ -773,15 +752,7 @@ where
             }
             removed
         };
-        let panic = notify_all(removed.into_iter().map(|entry| {
-            move || {
-                let PendingEntry { ticket, payload } = entry;
-                self.dispatch.removed(&ticket, payload);
-            }
-        }));
-        if let Some(payload) = panic {
-            resume_unwind(payload);
-        }
+        self.notify_removed(removed);
     }
 
     pub fn remove_execution(&self, execution_id: &str) {
@@ -790,15 +761,13 @@ where
             let Some(ids) = state.execution_tickets.get(execution_id).cloned() else {
                 return;
             };
-            let mut removed = Vec::new();
-            for id in ids {
-                if let Some(entry) = state.store.remove(&id) {
-                    state.retire(&entry.ticket);
-                    removed.push(entry);
-                }
-            }
-            removed
+            state.remove_all(ids)
         };
+        self.notify_removed(removed);
+    }
+
+    /// Outside the lock. Every callback runs; then the first panic, if any, goes on.
+    fn notify_removed(&self, removed: Vec<PendingEntry<Arc<T>>>) {
         let panic = notify_all(removed.into_iter().map(|entry| {
             move || {
                 let PendingEntry { ticket, payload } = entry;
@@ -825,27 +794,12 @@ where
                 .iter()
                 .map(|entry| entry.ticket.id.clone())
                 .collect();
-            let mut removed = Vec::new();
-            for id in ids {
-                if let Some(entry) = state.store.remove(&id) {
-                    state.retire(&entry.ticket);
-                    removed.push(entry);
-                }
-            }
-            removed
+            state.remove_all(ids)
         };
         // Dispose is permanent: signal the worker before delivering removed callbacks,
         // so a callback panic cannot leave the worker unaware of the permanent stop.
         self.worker.wake();
-        let panic = notify_all(removed.into_iter().map(|entry| {
-            move || {
-                let PendingEntry { ticket, payload } = entry;
-                self.dispatch.removed(&ticket, payload);
-            }
-        }));
-        if let Some(payload) = panic {
-            resume_unwind(payload);
-        }
+        self.notify_removed(removed);
     }
 
     pub fn mark_draining(&self, function: &str) {
@@ -1181,6 +1135,17 @@ impl<T, I: Policy> EngineState<T, I> {
         if empty {
             self.execution_tickets.remove(&id.execution_id);
         }
+    }
+
+    fn remove_all(&mut self, ids: impl IntoIterator<Item = TicketId>) -> Vec<PendingEntry<Arc<T>>> {
+        let mut removed = Vec::new();
+        for id in ids {
+            if let Some(entry) = self.store.remove(&id) {
+                self.retire(&entry.ticket);
+                removed.push(entry);
+            }
+        }
+        removed
     }
 
     fn retire(&mut self, ticket: &SchedulingTicket) {
