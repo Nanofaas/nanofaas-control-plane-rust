@@ -457,11 +457,6 @@ async fn process_metrics_report_this_process() {
         )
     };
     let first = read().await;
-    let spin = Instant::now();
-    while spin.elapsed() < Duration::from_millis(300) {
-        std::hint::black_box(0);
-    }
-    let second = read().await;
     let value = |text: &str, name: &str| -> f64 {
         let sample = text
             .lines()
@@ -475,10 +470,23 @@ async fn process_metrics_report_this_process() {
             .parse()
             .unwrap()
     };
+    let cpu = "process_cpu_time_ns_total";
+    let used = |second: &str| value(second, cpu) - value(first.text(), cpu);
+    // On a busy machine 200 ms of CPU take longer than 200 ms.
+    let started = Instant::now();
+    let second = loop {
+        let spin = Instant::now();
+        while spin.elapsed() < Duration::from_millis(100) {
+            std::hint::black_box(0);
+        }
+        let second = read().await;
+        if used(second.text()) >= 200_000_000.0 || started.elapsed() > Duration::from_secs(10) {
+            break second;
+        }
+    };
     let (first, second) = (first.text(), second.text());
     assert!(value(second, "process_uptime_seconds") > value(first, "process_uptime_seconds"));
-    let cpu = "process_cpu_time_ns_total";
-    assert!(value(second, cpu) - value(first, cpu) >= 200_000_000.0);
+    assert!(used(second) >= 200_000_000.0);
     let usage = value(second, "process_cpu_usage");
     assert!(
         usage > 0.0 && usage <= 1.0,
