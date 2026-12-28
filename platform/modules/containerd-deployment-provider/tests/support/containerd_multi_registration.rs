@@ -493,6 +493,67 @@ async fn containerd_rejects_named_pull_secrets_before_daemon_io() {
 }
 
 #[tokio::test]
+async fn a_slow_download_does_not_hold_up_other_functions() {
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    const TRANSFER: &str = "/containerd.services.transfer.v1.Transfer/Transfer";
+
+    let directory = std::env::temp_dir().join(format!("cd-slow-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
+    let (started, finish) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let gates = (Arc::clone(&started), Arc::clone(&finish));
+    let daemon = serve_socket_fixture(listener, move |path, _| {
+        let (started, finish) = gates.clone();
+        async move {
+            match path.as_str() {
+                VERSION_RPC => ("0", Body::from(vec![0; 5])),
+                TRANSFER => {
+                    started.notify_one();
+                    finish.notified().await;
+                    ("14", Body::empty())
+                }
+                _ => ("12", Body::empty()),
+            }
+        }
+    });
+    let state = AppState::new_with_containerd_provider(
+        Config {
+            experimental_in_memory: false,
+            catalog_path: directory.join("functions.json"),
+            ..Config::default()
+        },
+        socket_fixture_config(&directory),
+    )
+    .await
+    .unwrap();
+    let router = crate::api::router(state.clone());
+    let slow = tokio::spawn({
+        let router = router.clone();
+        async move {
+            let function = json!({"name": "slow", "image": "example/slow:1",
+                "executionMode": "DEPLOYMENT", "scalingConfig": {"minReplicas": 1}});
+            register(&router, function).await
+        }
+    });
+    let bound = Duration::from_secs(1);
+    tokio::time::timeout(bound, started.notified())
+        .await
+        .expect("the download starts");
+    let quick = json!({"name": "quick", "image": "unused", "executionMode": "ECHO"});
+    let (status, _) = tokio::time::timeout(bound, register(&router, quick))
+        .await
+        .expect("another function does not wait");
+    assert_eq!(status, 201);
+    finish.notify_one();
+    assert_eq!(slow.await.unwrap().0, 503);
+    shutdown(state).await;
+    daemon.abort();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn containerd_transfer_failure_leaves_no_registration_or_attempt() {
     use std::{sync::Mutex, time::Duration};
 

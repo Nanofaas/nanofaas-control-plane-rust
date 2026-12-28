@@ -1597,11 +1597,9 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("wake-one"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("wake-two"),
         ResponseSpec::empty(204),
     ])
@@ -1747,7 +1745,177 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     assert_eq!(catalog.wake_up_target(&current), Some((1, Some(second))));
     catalog.confirm_wake_up(&current, second, || true);
     assert_eq!(catalog.wake_up_target(&current), Some((1, None)));
-    assert_eq!(fake.requests().len(), 16);
+    assert_eq!(fake.requests().len(), 14);
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_slow_registration_holds_up_only_its_own_name() {
+    use crate::catalog_coordinator::MutationError;
+    use crate::kubernetes_http_fixture::Gate;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+    use tokio::time::timeout;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("slow"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("quick"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    let ready = Arc::new(Gate::new(2));
+    runtime.push(
+        "GET",
+        "/health",
+        Reply::Gate {
+            gate: ready.clone(),
+            response: Box::new(Reply::Status(200)),
+        },
+    );
+    runtime.push("GET", "/health", Reply::Status(200));
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let state = AppState::new_with_container_provider(
+        config.clone(),
+        Arc::new(manager(&fake, &runtime).await),
+    )
+    .await
+    .unwrap();
+    let register = |name: &str| {
+        let function = crate::resolve::resolve(
+            spec(name, false),
+            config.function_defaults,
+            config.max_lifetime,
+        )
+        .unwrap();
+        let state = state.clone();
+        tokio::spawn(async move { state.register_function(function).await })
+    };
+    let bound = Duration::from_secs(2);
+
+    let slow = register("slow");
+    timeout(bound, async {
+        while runtime.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the slow function is being checked");
+    let quick = timeout(bound, register("quick")).await;
+    quick
+        .expect("another function does not wait")
+        .unwrap()
+        .unwrap();
+
+    // Whoever wants the same name waits: its containers belong to the first registration.
+    let removal = tokio::spawn({
+        let state = state.clone();
+        async move { state.remove_function("slow").await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!removal.is_finished() && !slow.is_finished());
+    timeout(bound, ready.arrive_and_wait()).await.unwrap();
+    slow.await.unwrap().unwrap();
+    removal.await.unwrap().unwrap();
+    assert!(matches!(
+        register("quick").await.unwrap(),
+        Err(MutationError::Registry(_))
+    ));
+    assert_eq!(fake.requests().len(), 9);
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_registration_that_loses_the_last_place_removes_its_containers() {
+    use crate::catalog_coordinator::MutationError;
+    use crate::kubernetes_http_fixture::Gate;
+    use crate::registry::RegistryError;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+    use tokio::time::timeout;
+
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        create_response("slow"),
+        ResponseSpec::empty(204),
+        pull_response(),
+        create_response("quick"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    let ready = Arc::new(Gate::new(2));
+    runtime.push(
+        "GET",
+        "/health",
+        Reply::Gate {
+            gate: ready.clone(),
+            response: Box::new(Reply::Status(200)),
+        },
+    );
+    runtime.push("GET", "/health", Reply::Status(200));
+    let config = Config {
+        experimental_in_memory: true,
+        max_functions: 1,
+        ..Config::default()
+    };
+    let state = AppState::new_with_container_provider(
+        config.clone(),
+        Arc::new(manager(&fake, &runtime).await),
+    )
+    .await
+    .unwrap();
+    let register = |name: &str| {
+        let function = crate::resolve::resolve(
+            spec(name, false),
+            config.function_defaults,
+            config.max_lifetime,
+        )
+        .unwrap();
+        let state = state.clone();
+        tokio::spawn(async move { state.register_function(function).await })
+    };
+
+    let slow = register("slow");
+    timeout(Duration::from_secs(2), async {
+        while runtime.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    register("quick").await.unwrap().unwrap();
+    timeout(Duration::from_secs(2), ready.arrive_and_wait())
+        .await
+        .unwrap();
+    assert!(matches!(
+        slow.await.unwrap(),
+        Err(MutationError::Registry(RegistryError::CountCapacity))
+    ));
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 9);
+    assert_eq!(requests[8].method, "DELETE");
+    assert!(requests[8].path.contains("/containers/slow?"));
 
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
@@ -1766,14 +1934,15 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
         pull_response(),
         create_response("first"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("second"),
         ResponseSpec::empty(204),
+        ResponseSpec::empty(204),
+        create_response("third"),
         ResponseSpec::empty(204),
     ])
     .await;
     let runtime = Fixture::start().await;
-    for _ in 0..2 {
+    for _ in 0..3 {
         runtime.push("GET", "/health", Reply::Status(200));
     }
     let config = Config {
@@ -1784,7 +1953,7 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
     let mut function = spec("echo", false);
     function.scaling_config = Some(
         serde_json::from_value(json!({
-            "strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 3
+            "strategy": "INTERNAL", "minReplicas": 2, "maxReplicas": 3
         }))
         .unwrap(),
     );
@@ -1795,13 +1964,13 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
             .await
             .unwrap();
     state.register_function(function).await.unwrap();
-    state.scale_function("echo", 2).await.unwrap();
+    state.scale_function("echo", 1).await.unwrap();
     assert_eq!(
         state
             .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
             .await
             .unwrap(),
-        (2, 2)
+        (1, 1)
     );
     state.start_background();
 
@@ -1811,7 +1980,7 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
                 .replica_counts("echo", crate::replica_reads::ReadPath::Freshness)
                 .await
                 .unwrap()
-                == (1, 1)
+                == (2, 2)
             {
                 break;
             }
@@ -1820,7 +1989,12 @@ async fn autoscaler_background_applies_a_positive_replica_target() {
     })
     .await
     .expect("periodic autoscaler should apply positive replica target");
-    assert_eq!(fake.requests().len(), 8);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 9);
+    let pulls = requests
+        .iter()
+        .filter(|request| request.path.contains("/images/create"));
+    assert_eq!(pulls.count(), 1, "later replicas reuse the image");
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
@@ -1845,7 +2019,6 @@ async fn autoscaler_rejects_stale_catalog_observations_before_writing() {
         pull_response(),
         create_response("replacement"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("extra"),
         ResponseSpec::empty(204),
         ResponseSpec::json(500, r#"{"message":"temporary Engine failure"}"#),
@@ -2381,7 +2554,6 @@ async fn offload_ack_loss_and_recovery_are_published_by_the_activation_route() {
             pull_response(),
             create_response(&format!("{name}-first")),
             ResponseSpec::empty(204),
-            pull_response(),
             create_response(&format!("{name}-second")),
             ResponseSpec::empty(204),
             ResponseSpec::empty(204),
@@ -7291,7 +7463,6 @@ async fn offload_v1_degraded_plan_uses_ready_capacity_and_rejects_a_replacement_
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
         create_response("id-c"),
@@ -7726,7 +7897,6 @@ async fn docker_one_shot_transfers_memory_only_after_the_previous_function_drain
         ResponseSpec::empty(204),
         ResponseSpec::json(500, r#"{"message":"cannot remove the old replica"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("successor"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
@@ -7821,11 +7991,11 @@ async fn docker_one_shot_transfers_memory_only_after_the_previous_function_drain
 
     let requests = fake.requests();
     let transfer = &requests[8..];
-    assert_eq!(transfer.len(), 5);
+    assert_eq!(transfer.len(), 4);
     assert_eq!(transfer[1].method, "DELETE");
     assert!(transfer[1].path.contains("/containers/previous"));
-    assert!(transfer[3].path.contains("/containers/create"));
-    assert!(transfer[4].path.contains("/containers/successor/start"));
+    assert!(transfer[2].path.contains("/containers/create"));
+    assert!(transfer[3].path.contains("/containers/successor/start"));
     assert_eq!(
         epochs.router().unwrap().plan().functions["a-grow"].cloud_rate,
         0.0
@@ -7864,12 +8034,10 @@ async fn verify_transfer_after_physical_drain(busy_replicas: usize) {
         create_response("bootstrap"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204), // take the growing function to zero
-        pull_response(),
         create_response("f2"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204), // remove f2
         ResponseSpec::empty(204), // remove f1
-        pull_response(),
         create_response("g1"),
         ResponseSpec::empty(204),
         create_response("g2"),
@@ -8023,13 +8191,9 @@ async fn verify_transfer_after_physical_drain(busy_replicas: usize) {
         assert_eq!(request.method, "DELETE");
         assert!(request.path.contains(&format!("/containers/f{replica}?")));
     }
+    assert!(released[busy_replicas].path.contains("/containers/create?"));
     assert!(
         released[busy_replicas + 1]
-            .path
-            .contains("/containers/create?")
-    );
-    assert!(
-        released[busy_replicas + 2]
             .path
             .ends_with("/containers/g1/start")
     );
@@ -8096,7 +8260,6 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
@@ -8307,7 +8470,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
         Ok(Some(InvocationRoute::Local(2)))
     );
     epochs.retire_previous(&state).await.unwrap();
-    assert_eq!(fake.requests().len(), 7);
+    assert_eq!(fake.requests().len(), 6);
     assert_eq!(capacity.generation_state(&target).unwrap().in_flight, 1);
     tokio::time::pause();
     let route_cutoff = second_expiry + period / 2;
@@ -8330,7 +8493,7 @@ async fn docker_one_shot_driver_keeps_routes_until_successor_activation() {
     assert_eq!(select(generation, Origin::Original), Ok(None));
     drop(occupied);
     epochs.drain(&state).await.unwrap();
-    assert_eq!(fake.requests().len(), 9);
+    assert_eq!(fake.requests().len(), 8);
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -8365,7 +8528,6 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
@@ -8581,7 +8743,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         );
     }
     assert_eq!(select(), Ok(Some(InvocationRoute::Local(1))));
-    assert_eq!(fake.requests().len(), 7);
+    assert_eq!(fake.requests().len(), 6);
 
     let short_epoch = negotiate_echo(
         target.id,
@@ -8622,7 +8784,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         let failed: serde_json::Value = serde_json::from_slice(&failed).unwrap();
         assert_eq!(failed["status"], "FAILED");
         assert!(failed["plan"].is_null());
-        assert_eq!(fake.requests().len(), 7);
+        assert_eq!(fake.requests().len(), 6);
     }
     let occupied = capacity.try_acquire_direct("echo", 2).unwrap();
     #[cfg(offload_one_shot)]
@@ -8632,7 +8794,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
         assert!(service.shutdown_final().await.is_err());
         assert_eq!(select(), Ok(None));
         assert!(service.shutdown().await.is_ok());
-        assert_eq!(fake.requests().len(), 7);
+        assert_eq!(fake.requests().len(), 6);
         drop(occupied);
         state.close_catalog();
         state.join_catalog_mutations().await.unwrap();
@@ -8650,7 +8812,7 @@ async fn exercise_one_shot_owner_shutdown(_terminal: bool) {
     service.shutdown_final().await.unwrap();
     #[cfg(not(offload_one_shot))]
     service.shutdown().await.unwrap();
-    assert_eq!(fake.requests().len(), 9);
+    assert_eq!(fake.requests().len(), 8);
     state.close_catalog();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
@@ -8673,7 +8835,6 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
         create_response("id-a"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204), // release the expired candidate's inherited replica
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204), // final drain
@@ -8789,9 +8950,9 @@ async fn docker_one_shot_successor_retires_expired_candidate_after_cancelled_pre
     epochs.finish(&state, "session", 3).unwrap();
     assert!(epochs.router().is_some());
     assert!(capacity.can_dispatch(&target));
-    assert_eq!(fake.requests().len(), 8);
+    assert_eq!(fake.requests().len(), 7);
     epochs.drain(&state).await.unwrap();
-    assert_eq!(fake.requests().len(), 9);
+    assert_eq!(fake.requests().len(), 8);
     state.join_shutdown().await.unwrap();
     runtime.shutdown().await;
 }
@@ -8814,7 +8975,6 @@ async fn docker_one_shot_recovers_an_expired_published_epoch_after_drain() {
         ResponseSpec::empty(204),
         ResponseSpec::json(500, r#"{"message":"cannot remove the old replica"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
     ])
@@ -8920,12 +9080,12 @@ async fn docker_one_shot_recovers_an_expired_published_epoch_after_drain() {
         .await
         .unwrap();
     let requests = fake.requests();
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 8);
     assert!(requests[4..6].iter().all(|request| {
         request.method == "DELETE" && request.path.contains("/containers/id-a")
     }));
-    assert!(requests[7].path.contains("/containers/create?"));
-    assert!(requests[8].path.ends_with("/containers/id-b/start"));
+    assert!(requests[6].path.contains("/containers/create?"));
+    assert!(requests[7].path.ends_with("/containers/id-b/start"));
     assert_eq!(recovered.status.ready_replicas, 1);
     assert!(state.publish_one_shot_replicas(first).await.is_err());
     state
@@ -9434,7 +9594,6 @@ async fn docker_one_shot_pause_rejects_an_old_membership_capability() {
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
     ])
@@ -9557,7 +9716,6 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
         pull_response(),
         create_response("id-a"),
         ResponseSpec::empty(204),
-        pull_response(),
         create_response("id-b"),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
@@ -9632,7 +9790,7 @@ async fn docker_one_shot_epoch_owns_resize_through_cancellation_and_publication(
     );
     assert_eq!(
         fake.requests().len(),
-        7,
+        6,
         "retry does not create another replica"
     );
     assert!(state.scale_function("echo", 1).await.is_err());

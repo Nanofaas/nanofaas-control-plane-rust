@@ -124,22 +124,25 @@ pub enum DockerEngineError {
 impl fmt::Display for DockerEngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(error) => write!(formatter, "Docker Engine transport: {error}"),
+            Self::Transport(error) => write!(formatter, "container engine transport: {error}"),
             Self::Status { status, body } => {
-                write!(formatter, "Docker Engine returned status {status}: {body}")
+                write!(
+                    formatter,
+                    "container engine returned status {status}: {body}"
+                )
             }
             Self::StartFailed { id, source } => {
                 write!(
                     formatter,
-                    "Docker Engine could not start container {id}: {source}"
+                    "container engine could not start container {id}: {source}"
                 )
             }
             Self::Conflict => formatter.write_str("container name conflict"),
-            Self::NotFound => formatter.write_str("Docker Engine resource not found"),
+            Self::NotFound => formatter.write_str("container engine resource not found"),
             Self::ResponseTooLarge => {
-                formatter.write_str("Docker Engine response exceeded its bound")
+                formatter.write_str("container engine response exceeded its bound")
             }
-            Self::Json(error) => write!(formatter, "Docker Engine JSON: {error}"),
+            Self::Json(error) => write!(formatter, "container engine JSON: {error}"),
             Self::ImageMismatch { requested, actual } => {
                 write!(formatter, "image {requested} resolved to {actual}")
             }
