@@ -98,7 +98,11 @@ fn compose_oci_spec(
     if let Some(path) = overrides.network_namespace {
         namespaces.push(json!({"type": "network", "path": path}));
     }
-    let mut linux = json!({"namespaces": namespaces});
+    let mut linux = json!({
+        "namespaces": namespaces,
+        "maskedPaths": MASKED_PATHS,
+        "readonlyPaths": READONLY_PATHS,
+    });
     if let Some(path) = overrides.cgroups_path {
         linux["cgroupsPath"] = path.into();
     }
@@ -120,13 +124,53 @@ fn compose_oci_spec(
             "noNewPrivileges": true,
             "terminal": false,
         },
-        "mounts": [
-            {"destination": "/proc", "type": "proc", "source": "proc"},
-            {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"},
-        ],
+        "mounts": default_mounts(),
         "linux": linux,
     })
 }
+
+/// What every container engine mounts, like Java's `OciSpecBuilder`.
+fn default_mounts() -> Value {
+    json!([
+        {"destination": "/proc", "type": "proc", "source": "proc",
+            "options": ["nosuid", "noexec", "nodev"]},
+        {"destination": "/dev", "type": "tmpfs", "source": "tmpfs",
+            "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]},
+        {"destination": "/dev/pts", "type": "devpts", "source": "devpts",
+            "options": ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"]},
+        {"destination": "/dev/shm", "type": "tmpfs", "source": "shm",
+            "options": ["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"]},
+        {"destination": "/dev/mqueue", "type": "mqueue", "source": "mqueue",
+            "options": ["nosuid", "noexec", "nodev"]},
+        {"destination": "/sys", "type": "sysfs", "source": "sysfs",
+            "options": ["nosuid", "noexec", "nodev", "ro"]},
+        {"destination": "/sys/fs/cgroup", "type": "cgroup", "source": "cgroup",
+            "options": ["nosuid", "noexec", "nodev", "relatime", "ro"]},
+    ])
+}
+
+/// Files of the host's kernel that a function cannot read.
+const MASKED_PATHS: [&str; 10] = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+    "/proc/sched_debug",
+    "/sys/firmware",
+    "/proc/scsi",
+];
+
+/// Settings of the host's kernel that a function cannot change.
+const READONLY_PATHS: [&str; 5] = [
+    "/proc/bus",
+    "/proc/fs",
+    "/proc/irq",
+    "/proc/sys",
+    "/proc/sysrq-trigger",
+];
 
 fn resource_settings(settings: OciResourceSettings, cpuset_cpus: Option<&str>) -> Value {
     let mut resources = serde_json::Map::new();
@@ -284,12 +328,28 @@ mod tests {
         );
         assert_eq!(spec["process"]["noNewPrivileges"], true);
         assert_eq!(spec["process"]["terminal"], false);
+        let mounts: Vec<_> = spec["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mount| {
+                (
+                    mount["destination"].as_str().unwrap(),
+                    mount["type"].as_str().unwrap(),
+                )
+            })
+            .collect();
         assert_eq!(
-            spec["mounts"],
-            json!([
-                {"destination": "/proc", "type": "proc", "source": "proc"},
-                {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"}
-            ])
+            mounts,
+            [
+                ("/proc", "proc"),
+                ("/dev", "tmpfs"),
+                ("/dev/pts", "devpts"),
+                ("/dev/shm", "tmpfs"),
+                ("/dev/mqueue", "mqueue"),
+                ("/sys", "sysfs"),
+                ("/sys/fs/cgroup", "cgroup"),
+            ]
         );
         assert_eq!(
             spec["linux"]["namespaces"],
@@ -309,6 +369,44 @@ mod tests {
         .unwrap();
         assert_eq!(any.type_url, OCI_SPEC_TYPE_URL);
         assert_eq!(serde_json::from_slice::<Value>(&any.value).unwrap(), spec);
+    }
+
+    #[test]
+    fn functions_can_share_memory_but_not_see_or_change_the_host() {
+        let spec = compose_oci_spec(
+            &ImageProcess::default(),
+            &ImageUser::default(),
+            OciProcessOverrides::default(),
+        );
+        let options = |destination: &str| {
+            spec["mounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|mount| mount["destination"] == destination)
+                .unwrap()["options"]
+                .clone()
+        };
+        // Any user writes here: Python's multiprocessing keeps its semaphores in it.
+        assert_eq!(
+            options("/dev/shm"),
+            json!(["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"])
+        );
+        for read_only in ["/sys", "/sys/fs/cgroup"] {
+            assert!(
+                options(read_only)
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("ro")),
+                "{read_only}"
+            );
+        }
+        let hidden = spec["linux"]["maskedPaths"].as_array().unwrap();
+        assert!(hidden.contains(&json!("/sys/firmware")) && hidden.contains(&json!("/proc/kcore")));
+        let fixed = spec["linux"]["readonlyPaths"].as_array().unwrap();
+        assert!(
+            fixed.contains(&json!("/proc/sys")) && fixed.contains(&json!("/proc/sysrq-trigger"))
+        );
     }
 
     #[test]
@@ -570,7 +668,6 @@ mod tests {
             OciProcessOverrides::default(),
         );
         let linux = spec["linux"].as_object().unwrap();
-        assert_eq!(linux.len(), 1);
         assert!(!linux.contains_key("resources"));
         assert!(!linux.contains_key("cpu"));
         assert!(!linux.contains_key("memory"));
