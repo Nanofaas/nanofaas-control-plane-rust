@@ -522,8 +522,8 @@ impl CatalogCoordinator {
         }
     }
 
-    /// What the replicas of a function use, answered by `deadline`. `None` when its
-    /// backend does not measure them.
+    /// What the replicas of a function use, answered by `deadline`. `None` when no
+    /// backend here runs them.
     pub(crate) async fn usage(
         &self,
         name: &str,
@@ -534,7 +534,7 @@ impl CatalogCoordinator {
             feature = "container-deployment-provider"
         ))]
         if let Some(provider) = self.managed_backend() {
-            return provider.usage(name, deadline).await;
+            return Some(provider.usage(name, deadline).await);
         }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Some(provider) = self.containerd_backend(name) {

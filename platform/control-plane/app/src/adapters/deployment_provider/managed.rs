@@ -124,15 +124,12 @@ impl ManagedLifecycle for ManagedBackend<'_> {
         }
     }
 
-    async fn usage(&self, function: &str, deadline: tokio::time::Instant) -> Option<FunctionUsage> {
+    async fn usage(&self, function: &str, deadline: tokio::time::Instant) -> FunctionUsage {
         match self {
             #[cfg(feature = "k8s-deployment-provider")]
-            Self::Kubernetes(_) => {
-                let _ = (function, deadline);
-                None
-            }
+            Self::Kubernetes(provider) => provider.usage(function, deadline).await,
             #[cfg(all(unix, feature = "container-deployment-provider"))]
-            Self::Docker(provider) => Some(provider.usage(function, deadline).await),
+            Self::Docker(provider) => provider.usage(function, deadline).await,
         }
     }
 

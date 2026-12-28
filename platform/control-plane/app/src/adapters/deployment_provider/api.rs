@@ -253,12 +253,12 @@ pub(crate) trait ManagedLifecycle {
     ) -> impl std::future::Future<Output = Result<ResourceStatus, String>> + Send;
 
     /// What the replicas of a function use, answered by `deadline` with what is known by
-    /// then. `None` when the backend does not measure them.
+    /// then.
     fn usage(
         &self,
         function: &str,
         deadline: tokio::time::Instant,
-    ) -> impl std::future::Future<Output = Option<nanofaas_execution_runtime::usage::FunctionUsage>> + Send;
+    ) -> impl std::future::Future<Output = nanofaas_execution_runtime::usage::FunctionUsage> + Send;
 
     fn update_spec(
         &self,

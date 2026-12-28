@@ -4,6 +4,8 @@ pub mod api;
 #[path = "../cli/mod.rs"]
 pub mod cli;
 #[cfg(feature = "server")]
+mod kubernetes_usage;
+#[cfg(feature = "server")]
 mod kubernetes_bootstrap;
 #[cfg(feature = "server")]
 mod kubernetes_client;
@@ -23,6 +25,9 @@ pub mod kubernetes_retry;
 #[cfg(all(test, feature = "server"))]
 use nanofaas_execution_runtime::deployment as deployment_result;
 
+#[cfg(all(test, feature = "server"))]
+#[path = "../tests/support/kubernetes_usage.rs"]
+mod kubernetes_usage_tests;
 #[cfg(all(test, feature = "server"))]
 #[path = "../tests/support/kubernetes_bootstrap.rs"]
 mod kubernetes_bootstrap_tests;

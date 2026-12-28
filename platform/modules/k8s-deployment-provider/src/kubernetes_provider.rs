@@ -16,6 +16,7 @@ use crate::kubernetes_resource_manager::{
     KubernetesResourceManager, LimitsTarget, PartialDeprovision, ResourceOperationError,
 };
 use crate::kubernetes_resources::{KubernetesResourceBuilder, resource_name};
+use crate::kubernetes_usage::KubeletUsageReader;
 use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::watcher;
 #[cfg(not(test))]
@@ -29,6 +30,7 @@ use nanofaas_execution_runtime::managed_replica_pool::{
     ManagedReplicaLease, ManagedReplicaPool, per_replica_concurrency, pool_global_limit,
 };
 use nanofaas_execution_runtime::resource_limits::ContainerLimits;
+use nanofaas_execution_runtime::usage::FunctionUsage;
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -420,6 +422,7 @@ pub struct KubernetesProvider {
     resource_manager: KubernetesResourceManager,
     builder: KubernetesResourceBuilder,
     observer: Mutex<Option<EndpointSliceObserver>>,
+    usage: KubeletUsageReader,
     state: Arc<ProviderState>,
 }
 
@@ -471,6 +474,7 @@ impl KubernetesProvider {
     ) -> Self {
         let resource_manager = KubernetesResourceManager::new(client.client(), namespace.clone());
         Self {
+            usage: KubeletUsageReader::new(&client, &namespace),
             client,
             validation_namespace: namespace.clone(),
             namespace,
@@ -622,6 +626,16 @@ impl KubernetesProvider {
             .set_replicas(function_name, replicas)
             .await?;
         Ok(())
+    }
+
+    /// What the kubelets have measured of the pods of a function, answered by `deadline`
+    /// with what is known by then.
+    pub async fn usage(
+        &self,
+        function_name: &str,
+        deadline: tokio::time::Instant,
+    ) -> FunctionUsage {
+        self.usage.usage(function_name, deadline).await
     }
 
     pub async fn replica_status(

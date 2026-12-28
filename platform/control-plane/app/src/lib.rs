@@ -813,6 +813,14 @@ mod kubernetes_image_inventory_tests;
 mod kubernetes_environment_update_tests;
 
 #[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
+#[path = "../../../modules/k8s-deployment-provider/src/kubernetes_usage.rs"]
+mod kubernetes_usage;
+
+#[cfg(all(test, feature = "k8s-deployment-provider"))]
+#[path = "../../../modules/k8s-deployment-provider/tests/support/kubernetes_usage.rs"]
+mod kubernetes_usage_tests;
+
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../modules/k8s-deployment-provider/src/kubernetes_client.rs"]
 mod kubernetes_client;
 

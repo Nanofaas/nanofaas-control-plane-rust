@@ -53,6 +53,8 @@ pub(crate) enum Reply {
     StatusWithHeaders(u16, Vec<(String, String)>),
     /// Respond with this JSON body.
     Json(u16, Value),
+    /// Respond with this body as it is.
+    Text(u16, String),
     JsonWithHeaders(u16, Value, Vec<(String, String)>),
     /// Write response headers immediately, then wait before writing the body.
     /// Used to prove that the management send deadline ends at headers.
@@ -426,6 +428,10 @@ async fn respond(
             }
             Reply::Json(code, value) => {
                 write_json(reader, code, &value.to_string(), &[]).await?;
+                return Ok(ConnectionAction::Continue);
+            }
+            Reply::Text(code, body) => {
+                write_json(reader, code, &body, &[]).await?;
                 return Ok(ConnectionAction::Continue);
             }
             Reply::JsonWithHeaders(code, value, headers) => {
