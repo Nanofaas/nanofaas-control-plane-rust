@@ -1,6 +1,9 @@
 //! Native containerd Tasks operations for one caller-owned container identity.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, SystemTime},
+};
 
 use containerd_client::{
     Client,
@@ -18,12 +21,22 @@ use prost_types::Any;
 /// is not in the containerd API the client is generated from.
 #[derive(Clone, PartialEq, Message)]
 struct CgroupMetrics {
+    #[prost(message, optional, tag = "2")]
+    cpu: Option<CgroupCpu>,
     #[prost(message, optional, tag = "4")]
     memory: Option<CgroupMemory>,
 }
 
 #[derive(Clone, PartialEq, Message)]
+struct CgroupCpu {
+    #[prost(uint64, tag = "1")]
+    usage_usec: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
 struct CgroupMemory {
+    #[prost(uint64, tag = "13")]
+    inactive_file: u64,
     #[prost(uint64, tag = "32")]
     usage: u64,
     #[prost(uint64, tag = "33")]
@@ -38,6 +51,19 @@ pub struct MemoryUsage {
     pub used: u64,
     /// The most it may hold; `u64::MAX` without a limit.
     pub limit: u64,
+}
+
+/// What a running task has used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskUsage {
+    /// When containerd read it.
+    pub measured_at: SystemTime,
+    /// CPU time since the task started, which is when it was last zero.
+    pub cpu_time: Duration,
+    /// The bytes it holds now, page cache included.
+    pub memory: u64,
+    /// The part of `memory` that is page cache the kernel can drop at once.
+    pub inactive_file: u64,
 }
 
 /// Read-only view of the container's main task. `status` is reported exactly
@@ -66,6 +92,7 @@ pub enum TaskError {
     MissingProcess,
     UnknownStatus,
     NoMemoryUsage,
+    NoUsage,
     Rpc(Code),
 }
 
@@ -86,6 +113,7 @@ impl fmt::Display for TaskError {
             Self::MissingProcess => out.write_str("containerd task Get returned no process"),
             Self::UnknownStatus => out.write_str("containerd task reported an unknown status"),
             Self::NoMemoryUsage => out.write_str("containerd reports no memory use for the task"),
+            Self::NoUsage => out.write_str("containerd reports no usage for the task"),
             Self::Rpc(code) => write!(out, "containerd task RPC failed ({code})"),
         }
     }
@@ -254,6 +282,40 @@ impl<'a> Task<'a> {
         client: &Client,
         timeout: Duration,
     ) -> Result<MemoryUsage, TaskError> {
+        self.metrics(client, timeout)
+            .await?
+            .filter_map(|(_, metrics)| metrics.memory)
+            .map(|memory| MemoryUsage {
+                used: memory.usage,
+                limit: memory.usage_limit,
+            })
+            .find(|memory| memory.used > 0 && memory.limit > 0)
+            .ok_or(TaskError::NoMemoryUsage)
+    }
+
+    /// The CPU time and the memory the task's cgroup has counted. A cgroup v1
+    /// host does not report them.
+    pub async fn usage(&self, client: &Client, timeout: Duration) -> Result<TaskUsage, TaskError> {
+        self.metrics(client, timeout)
+            .await?
+            .filter_map(|(measured_at, metrics)| {
+                let memory = metrics.memory?;
+                Some(TaskUsage {
+                    measured_at: measured_at?,
+                    cpu_time: Duration::from_micros(metrics.cpu?.usage_usec),
+                    memory: memory.usage,
+                    inactive_file: memory.inactive_file,
+                })
+            })
+            .find(|usage| !usage.cpu_time.is_zero() && usage.memory > 0)
+            .ok_or(TaskError::NoUsage)
+    }
+
+    async fn metrics(
+        &self,
+        client: &Client,
+        timeout: Duration,
+    ) -> Result<impl Iterator<Item = (Option<SystemTime>, CgroupMetrics)>, TaskError> {
         let request = crate::request(
             self.namespace,
             MetricsRequest {
@@ -267,19 +329,18 @@ impl<'a> Task<'a> {
             .map_err(|status| TaskError::Rpc(status.code()))?;
         // Containerd leaves out a task it cannot measure. The id is checked
         // here too: a use must never belong to another container.
-        response
+        Ok(response
             .metrics
             .into_iter()
             .filter(|metric| metric.id == self.container_id)
-            .filter_map(|metric| metric.data)
-            .filter(|data| data.type_url.ends_with("io.containerd.cgroups.v2.Metrics"))
-            .filter_map(|data| CgroupMetrics::decode(data.value.as_slice()).ok()?.memory)
-            .map(|memory| MemoryUsage {
-                used: memory.usage,
-                limit: memory.usage_limit,
+            .filter_map(|metric| {
+                let at = metric.timestamp.and_then(|at| at.try_into().ok());
+                Some((at, metric.data?))
             })
-            .find(|memory| memory.used > 0 && memory.limit > 0)
-            .ok_or(TaskError::NoMemoryUsage)
+            .filter(|(_, data)| data.type_url.ends_with("io.containerd.cgroups.v2.Metrics"))
+            .filter_map(|(at, data)| {
+                Some((at, CgroupMetrics::decode(data.value.as_slice()).ok()?))
+            }))
     }
 
     /// Stop a task whose identity the caller has verified. Containerd delivers
@@ -401,7 +462,10 @@ mod tests {
     use prost_types::Any;
     use tokio::net::UnixListener;
 
-    use super::{CgroupMemory, CgroupMetrics, MemoryUsage, Task, TaskError, TaskObservation};
+    use super::{
+        CgroupCpu, CgroupMemory, CgroupMetrics, MemoryUsage, Task, TaskError, TaskObservation,
+        TaskUsage,
+    };
 
     const CREATE: &str = "/containerd.services.tasks.v1.Tasks/Create";
     const GET: &str = "/containerd.services.tasks.v1.Tasks/Get";
@@ -879,7 +943,12 @@ mod tests {
             data: Some(Any {
                 type_url: type_url.into(),
                 value: CgroupMetrics {
-                    memory: Some(CgroupMemory { usage, usage_limit }),
+                    memory: Some(CgroupMemory {
+                        usage,
+                        usage_limit,
+                        ..CgroupMemory::default()
+                    }),
+                    ..CgroupMetrics::default()
                 }
                 .encode_to_vec(),
             }),
@@ -923,6 +992,92 @@ mod tests {
             match expected {
                 Some(expected) => assert_eq!(usage.unwrap(), expected),
                 None => assert!(matches!(usage, Err(TaskError::NoMemoryUsage))),
+            }
+            stop(server, path).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_is_what_the_containers_cgroup_has_counted() {
+        const METRICS: &str = "/containerd.services.tasks.v1.Tasks/Metrics";
+        const V2: &str = "io.containerd.cgroups.v2.Metrics";
+        let at = prost_types::Timestamp {
+            seconds: 1_798_441_912,
+            nanos: 298_000_000,
+        };
+        let metric = |id: &str, type_url: &str, cpu: Option<u64>, usage, inactive_file| Metric {
+            id: id.into(),
+            timestamp: Some(at),
+            data: Some(Any {
+                type_url: type_url.into(),
+                value: CgroupMetrics {
+                    cpu: cpu.map(|usage_usec| CgroupCpu { usage_usec }),
+                    memory: Some(CgroupMemory {
+                        inactive_file,
+                        usage,
+                        usage_limit: u64::MAX,
+                    }),
+                }
+                .encode_to_vec(),
+            }),
+        };
+        let measured = |cpu, memory, inactive_file| TaskUsage {
+            measured_at: std::time::UNIX_EPOCH + Duration::from_millis(1_798_441_912_298),
+            cpu_time: Duration::from_micros(cpu),
+            memory,
+            inactive_file,
+        };
+        let other = metric("replica-r10", V2, Some(1), 2, 3);
+        let undated = Metric {
+            timestamp: None,
+            ..metric("replica-r1", V2, Some(1_000), 4_096, 0)
+        };
+        for (metrics, expected) in [
+            (
+                vec![
+                    other.clone(),
+                    metric("replica-r1", V2, Some(270_801), 120_909_824, 64_839_680),
+                ],
+                Some(measured(270_801, 120_909_824, 64_839_680)),
+            ),
+            // Protobuf leaves out a zero, which is what a container that read no file has.
+            (
+                vec![metric("replica-r1", V2, Some(1_000), 4_096, 0)],
+                Some(measured(1_000, 4_096, 0)),
+            ),
+            (vec![other], None),
+            (
+                vec![metric(
+                    "replica-r1",
+                    "io.containerd.cgroups.v1.Metrics",
+                    Some(1_000),
+                    4_096,
+                    0,
+                )],
+                None,
+            ),
+            (vec![metric("replica-r1", V2, None, 4_096, 0)], None),
+            (vec![metric("replica-r1", V2, Some(0), 4_096, 0)], None),
+            (vec![metric("replica-r1", V2, Some(1_000), 0, 0)], None),
+            (vec![undated], None),
+            (vec![], None),
+        ] {
+            let app = Router::new().route(
+                METRICS,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert_scope(&headers);
+                    let request = MetricsRequest::decode(&body[5..]).unwrap();
+                    assert_eq!(request.filters, [r#"id=="replica-r1""#]);
+                    response(Code::Ok, MetricsResponse { metrics })
+                }),
+            );
+            let (client, path, server) = serve(app, "usage").await;
+            let namespace = "edge".parse().unwrap();
+            let task = Task::new(&namespace, "replica-r1").unwrap();
+            let usage = task.usage(&client, Duration::from_secs(2)).await;
+            match expected {
+                Some(expected) => assert_eq!(usage.unwrap(), expected),
+                None => assert!(matches!(usage, Err(TaskError::NoUsage))),
             }
             stop(server, path).await;
         }
