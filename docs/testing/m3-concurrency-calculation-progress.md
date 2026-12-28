@@ -21,11 +21,11 @@ module-owned lifecycle.
 - **Adaptive per-pod** (`AdaptivePerPodConcurrencyController` and
   `AdaptiveConcurrencyState`): target, cooldown timestamps, previous cumulative
   count/total, drifting baseline and configured ceiling. Defaults are target 2,
-  min 1, max 8, up 30 s, down 60 s, high 0.5, low 0.15. Signed deltas use
-  wrapping i64 subtraction; invalid deltas update the previous reading before
-  returning `-1`; baseline starts at 0 and drifts by 1.002 per valid tick using
-  Java `Math.min` NaN behavior; thresholds and cooldown edges use the source
-  comparisons. Inactive mode calls return configured without clearing state.
+  min 1, max 8, up 30 s, down 60 s, high 0.5, low 0.15. The first reading and
+  invalid deltas return `-1` and become the previous reading; baseline starts at
+  0 and drifts by 1.002 per valid tick using Java `Math.min` NaN behavior;
+  thresholds and cooldown edges use the source comparisons. Inactive mode calls
+  return configured without clearing state.
 - **Latency intervals** (`LatencyIntervals`): first sample empty; every sample
   replaces the previous reading before validity tests; nonpositive count/total/
   time deltas return empty; reset is replacing the state value.

@@ -4,16 +4,11 @@
 
 use super::api::Workload;
 use super::scaling_decision::ScalingMetrics;
+use nanofaas_core_api::metrics::TimerReading;
 
 #[derive(Default)]
 pub struct ScalingObservation {
-    previous: Option<DispatchSample>,
-}
-
-struct DispatchSample {
-    generation: u64,
-    count: u64,
-    epoch_ms: i64,
+    previous: Option<TimerReading>,
 }
 
 impl ScalingObservation {
@@ -21,40 +16,19 @@ impl ScalingObservation {
         &mut self,
         metric: Option<&Workload>,
         queue_depth: usize,
-        wants_rps: bool,
         epoch_ms: i64,
     ) -> Option<ScalingMetrics> {
-        let Some(metric) = metric else {
-            self.previous = None;
-            return None;
-        };
-        let rps = if wants_rps {
-            self.rate(metric, epoch_ms)
-        } else {
-            0.0
-        };
-        Some(ScalingMetrics {
-            queue_depth: queue_depth as f64,
-            in_flight: f64::from(metric.in_flight),
-            rps,
-        })
-    }
-
-    fn rate(&mut self, metric: &Workload, epoch_ms: i64) -> f64 {
-        let previous = self.previous.replace(DispatchSample {
+        let dispatched = metric.map(|metric| TimerReading {
             generation: metric.generation,
             count: metric.dispatched,
-            epoch_ms,
+            total_ms: 0.0,
+            at_ms: epoch_ms,
         });
-        let Some(previous) = previous.filter(|sample| sample.generation == metric.generation)
-        else {
-            return 0.0;
-        };
-        let elapsed_ms = epoch_ms.saturating_sub(previous.epoch_ms);
-        let dispatched = metric.dispatched.saturating_sub(previous.count);
-        if elapsed_ms <= 0 {
-            return 0.0;
-        }
-        dispatched as f64 / (elapsed_ms as f64 / 1000.0)
+        let previous = std::mem::replace(&mut self.previous, dispatched);
+        Some(ScalingMetrics {
+            queue_depth: queue_depth as f64,
+            in_flight: f64::from(metric?.in_flight),
+            rps: dispatched?.per_second_since(previous.as_ref()),
+        })
     }
 }

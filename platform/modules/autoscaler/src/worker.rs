@@ -49,7 +49,8 @@ impl FunctionScaling {
     ) -> bool {
         let next = decision.desired_replicas;
         let reducing_to_zero = next == 0 && desired > 0;
-        let idle = self.zero_window_elapsed(now, reducing_to_zero && !has_work);
+        let quiet = reducing_to_zero && !has_work && !decision.incomplete;
+        let idle = self.zero_window_elapsed(now, quiet);
         if reducing_to_zero && !idle {
             return false;
         }
@@ -61,7 +62,10 @@ impl FunctionScaling {
         if next == desired {
             return false;
         }
-        (decision.downscale_signal || self.rollout_stuck(now, desired, ready))
+        // That fewer replicas are enough takes every metric: after a restart nobody knows the
+        // request rate yet, and zero would empty a busy function.
+        !decision.incomplete
+            && (decision.downscale_signal || self.rollout_stuck(now, desired, ready))
             && self
                 .last_down
                 .is_none_or(|last| now - last >= SCALE_DOWN_COOLDOWN)
@@ -221,18 +225,11 @@ pub async fn evaluate<B: Backend>(
             .get(&generation.function)
             .copied()
             .unwrap_or_default();
-        let wants_rps = target
-            .scaling()
-            .metrics
-            .iter()
-            .flatten()
-            .any(|metric| metric.r#type.as_deref() == Some("rps"));
         let now = Instant::now();
         let elapsed_ms = i64::try_from((now - started).as_millis()).unwrap_or(i64::MAX);
-        let Some(observations) =
-            history
-                .observation
-                .read(counts.as_ref(), queue_depth, wants_rps, elapsed_ms)
+        let Some(observations) = history
+            .observation
+            .read(counts.as_ref(), queue_depth, elapsed_ms)
         else {
             history.idle_since = None;
             continue;
@@ -242,7 +239,12 @@ pub async fn evaluate<B: Backend>(
             history.idle_since = None;
             continue;
         };
-        state.record(&target, decision);
+        if decision.incomplete {
+            // Nor does the next cycle know that fewer are enough: the callers may still be coming back.
+            history.last_down = Some(now);
+        } else {
+            state.record(&target, decision);
+        }
         let scale_up = decision.desired_replicas > desired;
         let has_work = decision.desired_replicas == 0
             && (observations.queue_depth > 0.0
@@ -264,6 +266,9 @@ pub async fn evaluate<B: Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
     fn recommendation(replicas: i32, downscale_signal: bool) -> ScalingDecision {
         ScalingDecision {
             current_replicas: 2,
@@ -272,6 +277,7 @@ mod tests {
             effective_replicas: 2,
             max_ratio: 1.0,
             downscale_signal,
+            incomplete: false,
         }
     }
 
@@ -412,5 +418,148 @@ mod tests {
         assert!(!history.should_apply(start + Duration::from_secs(61), 2, 2, zero, false,));
         assert!(!history.should_apply(start + Duration::from_secs(120), 2, 2, zero, false,));
         assert!(history.should_apply(start + Duration::from_secs(121), 2, 2, zero, false,));
+    }
+
+    /// Five ready replicas of a function with twenty requests in flight.
+    #[derive(Clone)]
+    struct Busy {
+        scaling: ScalingConfig,
+        queued: usize,
+        dispatched: Arc<AtomicU64>,
+        asked: Arc<Mutex<Vec<i32>>>,
+        published: Arc<Mutex<Vec<i32>>>,
+    }
+
+    struct BusyTarget(FunctionGeneration, ScalingConfig);
+
+    impl Target for BusyTarget {
+        fn generation(&self) -> &FunctionGeneration {
+            &self.0
+        }
+        fn scaling(&self) -> &ScalingConfig {
+            &self.1
+        }
+        fn retry(&self) -> Option<(i32, bool)> {
+            None
+        }
+        fn awaiting_ready(&self) -> Option<bool> {
+            None
+        }
+    }
+
+    impl Backend for Busy {
+        type Target = BusyTarget;
+        fn targets(&self) -> Vec<BusyTarget> {
+            let generation = FunctionGeneration::new("echo", 1).unwrap();
+            vec![BusyTarget(generation, self.scaling.clone())]
+        }
+        fn reservations(&self) -> HashMap<String, usize> {
+            HashMap::from([("echo".to_string(), self.queued)])
+        }
+        fn pending(&self, _: &str) -> bool {
+            true
+        }
+        fn workload(&self, generation: &FunctionGeneration) -> Option<Workload> {
+            Some(Workload {
+                generation: generation.id,
+                dispatched: self.dispatched.load(Ordering::Relaxed),
+                in_flight: 20,
+            })
+        }
+        fn record(&self, _: &BusyTarget, decision: ScalingDecision) {
+            self.published
+                .lock()
+                .unwrap()
+                .push(decision.desired_replicas);
+        }
+        async fn counts(&self, _: &str) -> Option<(i32, i32)> {
+            Some((5, 5))
+        }
+        async fn confirm(&self, _: &BusyTarget) {}
+        async fn apply(&self, _: BusyTarget, replicas: i32, _: bool) -> bool {
+            self.asked.lock().unwrap().push(replicas);
+            true
+        }
+    }
+
+    impl Busy {
+        fn new(queued: usize, metrics: &[(&str, &str)]) -> Self {
+            let metrics: Vec<_> = metrics
+                .iter()
+                .map(|(kind, target)| serde_json::json!({"type": kind, "target": target}))
+                .collect();
+            Self {
+                scaling: serde_json::from_value(serde_json::json!({
+                    "strategy": "INTERNAL", "minReplicas": 1, "maxReplicas": 10, "metrics": metrics
+                }))
+                .unwrap(),
+                queued,
+                dispatched: Arc::new(AtomicU64::new(1_000)),
+                asked: Arc::default(),
+                published: Arc::default(),
+            }
+        }
+
+        /// The replicas asked for in as many cycles as the numbers of requests between them, plus one.
+        async fn cycles(&self, requests: &[u64]) -> Vec<i32> {
+            let started = Instant::now();
+            let mut functions = HashMap::new();
+            evaluate(self, &mut functions, started).await;
+            for count in requests {
+                self.dispatched.fetch_add(*count, Ordering::Relaxed);
+                tokio::time::advance(Duration::from_secs(5)).await;
+                evaluate(self, &mut functions, started).await;
+            }
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_cycle_after_a_restart_does_not_remove_replicas() {
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert!(busy.cycles(&[]).await.is_empty());
+        assert!(busy.published.lock().unwrap().is_empty(), "nothing decided");
+
+        // 4 a second over 5 replicas at 10 each: known, but the callers may still be coming back.
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert!(busy.cycles(&[20; 11]).await.is_empty());
+        assert_eq!(*busy.published.lock().unwrap(), [2; 11]);
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert_eq!(busy.cycles(&[20; 12]).await, [2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn callers_that_come_back_later_find_the_replicas() {
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert!(busy.cycles(&[0, 0, 50, 50]).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_known_may_ask_for_more_replicas_but_not_for_fewer() {
+        let metrics = [("rps", "10"), ("queue_depth", "5")];
+        assert_eq!(Busy::new(8, &metrics).cycles(&[]).await, [8]);
+        assert!(Busy::new(0, &metrics).cycles(&[]).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_request_at_all_is_known() {
+        let busy = Busy::new(0, &[("rps", "10")]);
+        assert_eq!(busy.cycles(&[0; 12]).await, [1]);
+    }
+
+    #[test]
+    fn a_rate_nobody_knows_restarts_the_zero_window() {
+        let start = Instant::now();
+        let mut history = FunctionScaling::default();
+        let zero = recommendation(0, true);
+        let unknown = ScalingDecision {
+            incomplete: true,
+            ..zero
+        };
+        assert!(!history.should_apply(start, 1, 1, zero, false));
+        let interruption = start + SCALE_TO_ZERO_IDLE;
+        assert!(!history.should_apply(interruption, 1, 1, unknown, false));
+        assert!(!history.should_apply(interruption, 1, 1, zero, false));
+        assert!(history.should_apply(interruption + SCALE_TO_ZERO_IDLE, 1, 1, zero, false));
     }
 }

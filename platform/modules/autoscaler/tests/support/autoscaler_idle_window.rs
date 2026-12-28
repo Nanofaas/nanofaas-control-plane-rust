@@ -39,7 +39,7 @@ async fn autoscaler_restarts_idle_window_after_failed_observations_and_immediate
         serde_json::from_value(json!({
             "name": "echo", "image": "unused", "executionMode": "DEPLOYMENT",
             "scalingConfig": {"strategy": "INTERNAL", "minReplicas": 0, "maxReplicas": 1,
-                "metrics": [{"type": "rps", "target": "100"}]}
+                "metrics": [{"type": "in_flight", "target": "100"}]}
         }))
         .unwrap(),
         None,

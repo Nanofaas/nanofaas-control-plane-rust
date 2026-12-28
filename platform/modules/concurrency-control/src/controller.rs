@@ -5,24 +5,23 @@
 //! `AdaptiveConcurrencyState`, `LatencyIntervals`, `LoadForecast`, `ConcurrencyDemand` and
 //! `ConcurrencyBudgetAllocator`, `SloDemandEstimator` and `SojournConcurrencyController`.
 //!
-//! Arithmetic notes: signed deltas use wrapping i64 subtraction; the adaptive baseline uses Java
-//! `Math.min` NaN behavior; the budget allocator uses i32 wrapping floor/budget sums, the Java
-//! compensated double sum for total weight, and `floor`-then-`int` share casting. Nonfinite direct
-//! demand constructors are library-scope fixtures, not public-input validation proof.
+//! Arithmetic notes: two readings are compared by `nanofaas_core_api::metrics`; the adaptive
+//! baseline uses Java `Math.min` NaN behavior; the budget allocator uses i32 wrapping floor/budget
+//! sums, the Java compensated double sum for total weight, and `floor`-then-`int` share casting.
+//! Nonfinite direct demand constructors are library-scope fixtures, not public-input validation
+//! proof.
 
 #[cfg(test)]
 use nanofaas_protocol::FunctionSpec;
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
+use nanofaas_core_api::metrics::TimerReading;
 use nanofaas_forecasting_math::HoltWeights;
 
 use super::api;
 
 use api::ControllerState;
-use api::{
-    AdaptiveState, ControllerDecision, Demand, ForecastState, LatencyIntervalState, LatencyReading,
-    SloState, SojournState,
-};
+use api::{AdaptiveState, ControllerDecision, Demand, ForecastState, SloState, SojournState};
 
 /// Source `AdaptivePerPodConcurrencyController.BASELINE_DRIFT_PER_TICK`.
 const BASELINE_DRIFT_PER_TICK: f64 = 1.002;
@@ -52,8 +51,7 @@ impl AdaptiveState {
             target_in_flight_per_pod: initial_target,
             last_increase_epoch_ms: 0,
             last_decrease_epoch_ms: 0,
-            last_latency_count: 0,
-            last_latency_total_ms: 0.0,
+            last_service: None,
             baseline_latency_ms: 0.0,
         }
     }
@@ -184,17 +182,13 @@ fn adaptive_initial_target(control: &ConcurrencyControlConfig) -> i32 {
 }
 
 impl AdaptiveState {
-    /// Consumes the cumulative timer readings before the validity checks, then returns the
-    /// degradation against the drifting baseline or `-1` when the interval carried no completion.
-    fn sample_degradation(&mut self, latency_count: i64, latency_total_ms: f64) -> f64 {
-        let delta_count = latency_count.wrapping_sub(self.last_latency_count);
-        let delta_total = latency_total_ms - self.last_latency_total_ms;
-        self.last_latency_count = latency_count;
-        self.last_latency_total_ms = latency_total_ms;
-        if delta_count <= 0 || delta_total <= 0.0 {
+    /// Returns the degradation of the cycle just ended against the drifting baseline, or `-1` when
+    /// nobody knows its latency: nothing ended, or this is the first reading.
+    fn sample_degradation(&mut self, service: TimerReading) -> f64 {
+        let Some(interval) = latency_interval(&mut self.last_service, service) else {
             return -1.0;
-        }
-        let mean_ms = delta_total / (delta_count as f64);
+        };
+        let mean_ms = interval.mean_latency_ms;
         let baseline_ms = if self.baseline_latency_ms <= 0.0 {
             mean_ms
         } else {
@@ -228,16 +222,13 @@ impl ControllerDecision {
 }
 
 impl ControllerState {
-    #[allow(clippy::too_many_arguments)]
     pub fn adaptive(
         &mut self,
         configured: i32,
         control: Option<&ConcurrencyControlConfig>,
         default_target: i32,
         ready_replicas: i32,
-        latency_count: i64,
-        latency_total_ms: f64,
-        now_epoch_ms: i64,
+        service: TimerReading,
     ) -> (i32, ControllerDecision) {
         let state = self.adaptive.get_or_insert_with(|| {
             AdaptiveState::new(
@@ -251,9 +242,7 @@ impl ControllerState {
             control,
             ready_replicas,
             state,
-            latency_count,
-            latency_total_ms,
-            now_epoch_ms,
+            service,
         );
         (
             effective,
@@ -269,16 +258,9 @@ impl ControllerState {
         configured: i32,
         control: Option<&ConcurrencyControlConfig>,
         in_flight: i32,
-        latency_count: i64,
-        latency_total_ms: f64,
-        now_epoch_ms: i64,
+        service: TimerReading,
     ) -> Demand {
-        let interval = latency_interval(
-            &mut self.slo.intervals,
-            latency_count,
-            latency_total_ms,
-            now_epoch_ms,
-        );
+        let interval = latency_interval(&mut self.slo.last_service, service).unwrap_or_default();
         slo_demand(
             configured,
             control,
@@ -300,24 +282,18 @@ impl ControllerState {
         queue_size: i32,
         control: Option<&ConcurrencyControlConfig>,
         in_flight: i32,
-        e2e_count: i64,
-        e2e_total_ms: f64,
-        service_count: i64,
-        service_total_ms: f64,
+        end_to_end: TimerReading,
+        service: TimerReading,
         queue_depth: i32,
-        now_epoch_ms: i64,
     ) -> i32 {
         sojourn_limit(
             configured,
             queue_size,
             control,
             in_flight,
-            e2e_count,
-            e2e_total_ms,
-            service_count,
-            service_total_ms,
+            end_to_end,
+            service,
             queue_depth,
-            now_epoch_ms,
             &mut self.sojourn,
         )
     }
@@ -338,9 +314,7 @@ fn adaptive_effective_concurrency(
         control(spec),
         ready_replicas,
         state,
-        latency_count,
-        latency_total_ms,
-        now_epoch_ms,
+        tests::reading(latency_count, latency_total_ms, now_epoch_ms),
     )
 }
 
@@ -350,10 +324,9 @@ fn adaptive_effective_concurrency_core(
     control: Option<&ConcurrencyControlConfig>,
     ready_replicas: i32,
     state: &mut AdaptiveState,
-    latency_count: i64,
-    latency_total_ms: f64,
-    now_epoch_ms: i64,
+    service: TimerReading,
 ) -> i32 {
+    let now_epoch_ms = service.at_ms;
     let configured = configured.max(1);
     let Some(control) = control else {
         return configured;
@@ -363,7 +336,7 @@ fn adaptive_effective_concurrency_core(
     }
     let bounds = AdaptiveBounds::from_control(control);
     let mut target = state.target_in_flight_per_pod.clamp(bounds.min, bounds.max);
-    let degradation = state.sample_degradation(latency_count, latency_total_ms);
+    let degradation = state.sample_degradation(service);
     if degradation >= 0.0 {
         if degradation >= bounds.high_load_threshold {
             if now_epoch_ms.wrapping_sub(state.last_decrease_epoch_ms)
@@ -390,45 +363,24 @@ fn adaptive_effective_concurrency_core(
     effective.max(1)
 }
 
-/// One interval of the cumulative latency timer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a timer said about the cycle just ended. Zeros mean that nothing ended, or nobody knows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct LatencyInterval {
     mean_latency_ms: f64,
     throughput_rps: f64,
 }
 
-impl LatencyInterval {
-    const EMPTY: Self = Self {
-        mean_latency_ms: 0.0,
-        throughput_rps: 0.0,
-    };
-}
-
-/// Source `LatencyIntervals.sample`.
+/// Source `LatencyInterval.of`: compares a reading with the previous one, which it replaces.
 fn latency_interval(
-    state: &mut LatencyIntervalState,
-    count: i64,
-    total_ms: f64,
-    now_epoch_ms: i64,
-) -> LatencyInterval {
-    let previous = state.previous.replace(LatencyReading {
-        count,
-        total_ms,
-        at_epoch_ms: now_epoch_ms,
-    });
-    let Some(last) = previous else {
-        return LatencyInterval::EMPTY;
-    };
-    let delta_count = count.wrapping_sub(last.count);
-    let delta_total = total_ms - last.total_ms;
-    let delta_ms = now_epoch_ms.wrapping_sub(last.at_epoch_ms);
-    if delta_count <= 0 || delta_total <= 0.0 || delta_ms <= 0 {
-        return LatencyInterval::EMPTY;
-    }
-    LatencyInterval {
-        mean_latency_ms: delta_total / (delta_count as f64),
-        throughput_rps: (delta_count as f64) * 1000.0 / (delta_ms as f64),
-    }
+    last: &mut Option<TimerReading>,
+    reading: TimerReading,
+) -> Option<LatencyInterval> {
+    let previous = last.replace(reading);
+    let mean_latency_ms = reading.mean_ms_since(previous.as_ref())?;
+    (mean_latency_ms > 0.0).then_some(LatencyInterval {
+        mean_latency_ms,
+        throughput_rps: reading.per_second_since(previous.as_ref())?,
+    })
 }
 
 /// Source `LoadForecast.next`.
@@ -663,27 +615,14 @@ fn sojourn_limit(
     queue_size: i32,
     control: Option<&ConcurrencyControlConfig>,
     in_flight: i32,
-    e2e_count: i64,
-    e2e_total_ms: f64,
-    service_count: i64,
-    service_total_ms: f64,
+    end_to_end: TimerReading,
+    service: TimerReading,
     queue_depth: i32,
-    now_epoch_ms: i64,
     state: &mut SojournState,
 ) -> i32 {
     let bounds = sojourn_bounds(configured, queue_size, control);
-    let service = latency_interval(
-        &mut state.service_intervals,
-        service_count,
-        service_total_ms,
-        now_epoch_ms,
-    );
-    let sojourn = latency_interval(
-        &mut state.sojourn_intervals,
-        e2e_count,
-        e2e_total_ms,
-        now_epoch_ms,
-    );
+    let service = latency_interval(&mut state.last_service, service).unwrap_or_default();
+    let sojourn = latency_interval(&mut state.last_sojourn, end_to_end).unwrap_or_default();
     let mut needed = if service.mean_latency_ms <= 0.0 {
         in_flight.max(bounds.floor)
     } else {
@@ -769,6 +708,50 @@ pub fn allocate(demands: &[Demand], budget: i32) -> Vec<i32> {
 mod tests {
     use super::*;
     use nanofaas_protocol::{ExecutionMode, RuntimeMode, ScalingConfig, ScalingStrategy};
+
+    pub(super) fn reading(count: i64, total_ms: f64, at_ms: i64) -> TimerReading {
+        TimerReading {
+            generation: 1,
+            count: count.try_into().unwrap(),
+            total_ms,
+            at_ms,
+        }
+    }
+
+    fn latency_interval(
+        last: &mut Option<TimerReading>,
+        count: i64,
+        total_ms: f64,
+        at_ms: i64,
+    ) -> Option<LatencyInterval> {
+        super::latency_interval(last, reading(count, total_ms, at_ms))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sojourn_limit(
+        configured: i32,
+        queue_size: i32,
+        control: Option<&ConcurrencyControlConfig>,
+        in_flight: i32,
+        e2e_count: i64,
+        e2e_total_ms: f64,
+        service_count: i64,
+        service_total_ms: f64,
+        queue_depth: i32,
+        now: i64,
+        state: &mut SojournState,
+    ) -> i32 {
+        super::sojourn_limit(
+            configured,
+            queue_size,
+            control,
+            in_flight,
+            reading(e2e_count, e2e_total_ms, now),
+            reading(service_count, service_total_ms, now),
+            queue_depth,
+            state,
+        )
+    }
 
     fn scaling(control: Option<ConcurrencyControlConfig>) -> ScalingConfig {
         ScalingConfig {
@@ -886,8 +869,30 @@ mod tests {
         spec(name, concurrency, Some(scaling(Some(control))))
     }
 
+    /// Registered a moment ago, with one cycle already seen: the oracles start from the second.
     fn fresh_adaptive(control: &ConcurrencyControlConfig) -> AdaptiveState {
-        AdaptiveState::new(adaptive_initial_target(control))
+        AdaptiveState {
+            last_service: Some(reading(0, 0.0, -1)),
+            ..AdaptiveState::new(adaptive_initial_target(control))
+        }
+    }
+
+    #[test]
+    fn the_first_reading_does_not_move_the_adaptive_target() {
+        let control = adaptive_control(Some(4), Some(1), Some(8), Some(0), Some(0), None, None);
+        let spec = adaptive_spec("restarted", 100, control.clone());
+        let mut state = AdaptiveState::new(adaptive_initial_target(&control));
+        // A million calls since the start of the timer are not what happened in this cycle.
+        assert_eq!(
+            adaptive_effective_concurrency(&spec, 1, &mut state, 1_000_000, 5e6, 0),
+            4
+        );
+        assert_eq!(state.baseline_latency_ms, 0.0);
+        assert_eq!(
+            adaptive_effective_concurrency(&spec, 1, &mut state, 1_000_010, 5e6 + 100.0, 5_000),
+            5
+        );
+        assert_eq!(state.baseline_latency_ms, 10.0);
     }
 
     // Independent root oracle: actual Java controller, sequential configuration changes.
@@ -898,7 +903,7 @@ mod tests {
             (0, 4, 20, 1, 2, 20.0, 30_001, false, 2, 2),
             (0, 4, 20, 1, 3, 30.0, 60_000, false, 3, 3),
             (1, 8, 20, 1, 1, 10.0, 30_000, false, 3, 3),
-            (1, 8, 20, 1, 2, 10.0, 60_000, false, 3, 3),
+            (1, 8, 20, 1, 2, 10.0, 59_999, false, 3, 3),
             (1, 8, 20, 1, 3, 20.0, 60_000, false, 4, 4),
             (1, 8, 20, 1, 50, 1000.0, 90_000, true, 20, 4),
             (1, 8, 20, 1, 4, 30.0, 90_000, false, 5, 5),
@@ -907,7 +912,8 @@ mod tests {
             (2, 8, 4, 2, 2, 20.0, 60_000, false, 4, 4),
             (2, 8, 20, 2, 2, 20.0, 60_001, false, 8, 4),
         ];
-        let mut states = [AdaptiveState::new(2); 3];
+        let first = adaptive_control(Some(2), None, None, None, None, None, None);
+        let mut states = [fresh_adaptive(&first); 3];
         for (index, max, limit, replicas, count, total, now, fixed, effective, target) in rows {
             let mut cc = adaptive_control(Some(2), Some(1), Some(max), None, None, None, None);
             if fixed {
@@ -1830,53 +1836,32 @@ mod tests {
 
     #[test]
     fn latency_intervals_match_original_oracle() {
-        let mut state = LatencyIntervalState::default();
-        assert_eq!(
-            latency_interval(&mut state, 100, 1000.0, 1000),
-            LatencyInterval::EMPTY
-        );
-        let normal = latency_interval(&mut state, 110, 1200.0, 2000);
+        let mut state = None;
+        assert_eq!(latency_interval(&mut state, 100, 1000.0, 1000), None);
+        let normal = latency_interval(&mut state, 110, 1200.0, 2000).unwrap();
         assert_eq!(normal.mean_latency_ms, 20.0);
         assert_eq!(normal.throughput_rps, 10.0);
-        assert_eq!(
-            latency_interval(&mut state, 110, 1200.0, 3000),
-            LatencyInterval::EMPTY
-        );
-        let after_empty = latency_interval(&mut state, 112, 1220.0, 4000);
+        assert_eq!(latency_interval(&mut state, 110, 1200.0, 3000), None);
+        let after_empty = latency_interval(&mut state, 112, 1220.0, 4000).unwrap();
         assert_eq!(after_empty.mean_latency_ms, 10.0);
         assert_eq!(after_empty.throughput_rps, 2.0);
-        assert_eq!(
-            latency_interval(&mut state, 114, 1220.0, 5000),
-            LatencyInterval::EMPTY
-        );
-        let after_zero_total = latency_interval(&mut state, 116, 1240.0, 6000);
+        assert_eq!(latency_interval(&mut state, 114, 1220.0, 5000), None);
+        let after_zero_total = latency_interval(&mut state, 116, 1240.0, 6000).unwrap();
         assert_eq!(after_zero_total.mean_latency_ms, 10.0);
         assert_eq!(after_zero_total.throughput_rps, 2.0);
-        assert_eq!(
-            latency_interval(&mut state, 118, 1260.0, 5500),
-            LatencyInterval::EMPTY
-        );
-        let after_rollback = latency_interval(&mut state, 120, 1300.0, 6500);
+        assert_eq!(latency_interval(&mut state, 118, 1260.0, 5500), None);
+        let after_rollback = latency_interval(&mut state, 120, 1300.0, 6500).unwrap();
         assert_eq!(after_rollback.mean_latency_ms, 20.0);
         assert_eq!(after_rollback.throughput_rps, 2.0);
-        assert_eq!(
-            latency_interval(&mut state, 1, 5.0, 7000),
-            LatencyInterval::EMPTY
-        );
-        let after_reset = latency_interval(&mut state, 3, 25.0, 8000);
+        assert_eq!(latency_interval(&mut state, 1, 5.0, 7000), None);
+        let after_reset = latency_interval(&mut state, 3, 25.0, 8000).unwrap();
         assert_eq!(after_reset.mean_latency_ms, 10.0);
         assert_eq!(after_reset.throughput_rps, 2.0);
-        let mut other = LatencyIntervalState::default();
-        assert_eq!(
-            latency_interval(&mut other, 20, 200.0, 8000),
-            LatencyInterval::EMPTY
-        );
-        state = LatencyIntervalState::default();
-        assert_eq!(
-            latency_interval(&mut state, 100, 1000.0, 9000),
-            LatencyInterval::EMPTY
-        );
-        let after_reregister = latency_interval(&mut state, 102, 1020.0, 10000);
+        let mut other = None;
+        assert_eq!(latency_interval(&mut other, 20, 200.0, 8000), None);
+        state = None;
+        assert_eq!(latency_interval(&mut state, 100, 1000.0, 9000), None);
+        let after_reregister = latency_interval(&mut state, 102, 1020.0, 10000).unwrap();
         assert_eq!(after_reregister.mean_latency_ms, 10.0);
         assert_eq!(after_reregister.throughput_rps, 2.0);
     }

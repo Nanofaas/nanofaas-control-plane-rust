@@ -1,5 +1,5 @@
 //! Bind the module's serial governor to the process-owned generation fences.
-use crate::capacity::CapacityRegistry;
+use crate::capacity::{CapacityRegistry, DurationTotals};
 pub(crate) use crate::concurrency_control::governor::ConcurrencyGovernor;
 #[cfg(test)]
 pub(crate) use crate::concurrency_control::governor::govern_once;
@@ -10,7 +10,7 @@ use crate::concurrency_control::{
 use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
 use crate::queue::QueueRuntime;
 use crate::registry::Registry;
-use nanofaas_core_api::metrics::{Family, Level};
+use nanofaas_core_api::metrics::{Family, Level, TimerReading};
 use nanofaas_protocol::ConcurrencyControlMode;
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +30,15 @@ impl Catalog for HostCatalog {
 impl Reservations for QueueRuntime {
     fn counts(&self) -> std::collections::HashMap<String, usize> {
         self.reserved_counts()
+    }
+}
+
+fn reading(s: &ControlSnapshot, totals: DurationTotals, now: i64) -> TimerReading {
+    TimerReading {
+        generation: s.generation,
+        count: totals.count,
+        total_ms: totals.total_millis,
+        at_ms: now,
     }
 }
 
@@ -55,9 +64,7 @@ impl Capacity for CapacityRegistry {
             s.control.as_ref(),
             target,
             ready,
-            m.service.count as i64,
-            m.service.total_millis,
-            now,
+            reading(s, m.service, now),
         )
     }
     fn demand(&self, s: &ControlSnapshot, now: i64) -> Option<Demand> {
@@ -68,9 +75,7 @@ impl Capacity for CapacityRegistry {
             s.concurrency,
             s.control.as_ref(),
             m.in_flight,
-            m.service.count as i64,
-            m.service.total_millis,
-            now,
+            reading(s, m.service, now),
         )
     }
     fn sojourn(&self, s: &ControlSnapshot, depth: i32, now: i64) -> Option<bool> {
@@ -82,12 +87,9 @@ impl Capacity for CapacityRegistry {
             s.control.as_ref(),
             s.queue_size,
             m.in_flight,
-            m.end_to_end.count as i64,
-            m.end_to_end.total_millis,
-            m.service.count as i64,
-            m.service.total_millis,
+            reading(s, m.end_to_end, now),
+            reading(s, m.service, now),
             depth,
-            now,
         )
     }
     fn grant(&self, name: &str, generation: u64, grant: i32) -> Option<bool> {

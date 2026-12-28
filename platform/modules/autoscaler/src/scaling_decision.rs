@@ -18,7 +18,8 @@ pub const DEFAULT_TARGET: f64 = 50.0;
 pub struct ScalingMetrics {
     pub queue_depth: f64,
     pub in_flight: f64,
-    pub rps: f64,
+    /// None until two readings of the same version of the function can be compared.
+    pub rps: Option<f64>,
 }
 
 /// Reuse each metric observation across targets so evaluating the same type
@@ -44,12 +45,16 @@ pub fn calculate(
     };
 
     let mut max_ratio = 0.0_f64;
+    let mut incomplete = false;
     if let Some(metrics) = scaling.metrics.as_ref() {
         for metric in metrics {
             let observed = match metric.r#type.as_deref() {
                 Some("queue_depth") => observations.queue_depth,
                 Some("in_flight") => observations.in_flight,
-                Some("rps") => observations.rps,
+                Some("rps") => {
+                    incomplete |= observations.rps.is_none();
+                    observations.rps.unwrap_or_default()
+                }
                 _ => 0.0,
             };
             let target_value = metric_target(metric);
@@ -69,6 +74,7 @@ pub fn calculate(
         effective_replicas: normalized_current_replicas,
         max_ratio,
         downscale_signal: desired_replicas < normalized_current_replicas,
+        incomplete,
     })
 }
 
@@ -110,7 +116,7 @@ mod tests {
         for targets in [["1e99", "1"], ["1", "1e99"]] {
             let scaling = config(1, 10, targets.map(|target| metric("rps", target)).to_vec());
             let observations = ScalingMetrics {
-                rps: 1_000.0,
+                rps: Some(1_000.0),
                 ..Default::default()
             };
             assert_eq!(
@@ -207,7 +213,7 @@ mod tests {
             ScalingMetrics {
                 queue_depth: 15.0,
                 in_flight: 40.0,
-                rps: 50.0,
+                rps: Some(50.0),
             },
         )
         .unwrap();
@@ -326,17 +332,34 @@ mod tests {
     #[test]
     fn zero_replicas_and_zero_load_can_reach_zero() {
         let scaling = config(0, 1, vec![metric("rps", "100")]);
+        let quiet = ScalingMetrics {
+            rps: Some(0.0),
+            ..Default::default()
+        };
 
-        let running = calculate(&scaling, 1, ScalingMetrics::default()).unwrap();
+        let running = calculate(&scaling, 1, quiet).unwrap();
         assert_eq!(running.recommended_replicas, 0);
         assert_eq!(running.desired_replicas, 0);
         assert!(running.downscale_signal);
+        assert!(!running.incomplete);
 
-        let from_zero = calculate(&scaling, 0, ScalingMetrics::default()).unwrap();
+        let from_zero = calculate(&scaling, 0, quiet).unwrap();
         assert_eq!(from_zero.current_replicas, 1);
         assert_eq!(from_zero.recommended_replicas, 0);
         assert_eq!(from_zero.desired_replicas, 0);
         assert!(from_zero.downscale_signal);
+    }
+
+    #[test]
+    fn a_rate_nobody_knows_makes_only_the_decisions_that_need_it_incomplete() {
+        let unknown = queue_depth(40.0);
+        let by_rate = config(1, 10, vec![metric("rps", "10"), metric("queue_depth", "5")]);
+        let decision = calculate(&by_rate, 1, unknown).unwrap();
+        assert!(decision.incomplete);
+        assert_eq!(decision.desired_replicas, 8, "what is known still counts");
+
+        let by_queue = config(1, 10, vec![metric("queue_depth", "5")]);
+        assert!(!calculate(&by_queue, 1, unknown).unwrap().incomplete);
     }
 
     #[test]
@@ -354,7 +377,7 @@ mod tests {
                     ..Default::default()
                 },
                 "rps" => ScalingMetrics {
-                    rps: observed,
+                    rps: Some(observed),
                     ..Default::default()
                 },
                 _ => queue_depth(observed),

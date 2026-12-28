@@ -1,5 +1,6 @@
 //! A concurrency decision for the active function generation.
 
+use nanofaas_core_api::metrics::TimerReading;
 use nanofaas_protocol::{ConcurrencyControlConfig, ConcurrencyControlMode};
 
 /// Compact per-cycle governor input. It deliberately carries only the
@@ -48,23 +49,8 @@ pub(super) struct AdaptiveState {
     pub(super) target_in_flight_per_pod: i32,
     pub(super) last_increase_epoch_ms: i64,
     pub(super) last_decrease_epoch_ms: i64,
-    pub(super) last_latency_count: i64,
-    pub(super) last_latency_total_ms: f64,
+    pub(super) last_service: Option<TimerReading>,
     pub(super) baseline_latency_ms: f64,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct LatencyReading {
-    pub(super) count: i64,
-    pub(super) total_ms: f64,
-    pub(super) at_epoch_ms: i64,
-}
-
-/// Per-function `LatencyIntervals` state. Every sample replaces the previous reading before the
-/// validity tests; reset by replacing this value.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct LatencyIntervalState {
-    pub(super) previous: Option<LatencyReading>,
 }
 
 /// Per-function `LoadForecast` state. Reset by replacing this value.
@@ -86,21 +72,20 @@ pub struct Demand {
 
 /// Source `SloDemandEstimator` per-function state. `limit` is the optional
 /// granted/estimated limit; the two extremes are absent until the first growth
-/// tick consults the knee. The interval state is the source's separate
-/// `LatencyIntervals` used by the BUDGETED controller.
+/// tick consults the knee. The reading is the one of the last BUDGETED cycle.
 #[derive(Debug, Default)]
 pub(super) struct SloState {
     pub(super) limit: Option<i32>,
     pub(super) best_latency_ms: Option<f64>,
     pub(super) best_throughput_rps: Option<f64>,
-    pub(super) intervals: LatencyIntervalState,
+    pub(super) last_service: Option<TimerReading>,
 }
 
-/// Source `LoadForecast` plus the two `LatencyIntervals` owned by SOJOURN.
+/// Source `LoadForecast` plus the two readings of the last SOJOURN cycle.
 #[derive(Debug, Default)]
 pub(super) struct SojournState {
-    pub(super) sojourn_intervals: LatencyIntervalState,
-    pub(super) service_intervals: LatencyIntervalState,
+    pub(super) last_sojourn: Option<TimerReading>,
+    pub(super) last_service: Option<TimerReading>,
     pub(super) forecast: ForecastState,
 }
 
