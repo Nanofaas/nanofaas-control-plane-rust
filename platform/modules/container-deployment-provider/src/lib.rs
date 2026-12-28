@@ -7,6 +7,8 @@ pub mod cli;
 pub mod container_names;
 
 #[cfg(all(unix, feature = "server"))]
+pub mod cgroup_usage;
+#[cfg(all(unix, feature = "server"))]
 pub mod cli_container;
 #[cfg(all(unix, feature = "server"))]
 pub mod container_cleanup;

@@ -34,14 +34,17 @@
 //! Untrusted function-spec tokens used as CLI operands are rejected when they
 //! start with `-`, so they cannot be interpreted as options.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 
 use nanofaas_protocol::ResourceSpec;
 
+use super::cgroup_usage;
 use super::container_names::InspectedConfig;
 use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
@@ -61,6 +64,9 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct CliContainerRuntime {
     executable: OsString,
     engine: Mutex<Option<Engine>>,
+    /// The cgroup of each container of Podman, by its ID.
+    podman_cgroups: std::sync::Mutex<HashMap<String, PathBuf>>,
+    pub cgroups: PathBuf,
     pub stream_limit: usize,
     pub timeout: Duration,
     /// Shorter than the time between two readings of the usage: the containers of one
@@ -70,9 +76,21 @@ pub struct CliContainerRuntime {
 
 /// The API of the Docker the command acts on, or why there is none.
 struct Engine {
-    found: Result<DockerEngineClient, String>,
+    found: Result<DockerEngineClient, NoDocker>,
     asked: Instant,
     failed: bool,
+}
+
+#[derive(Clone)]
+enum NoDocker {
+    /// The command acts on one that cannot be asked from here.
+    Elsewhere(String),
+    /// The command names none, as Podman.
+    Unnamed(String),
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl CliContainerRuntime {
@@ -80,6 +98,8 @@ impl CliContainerRuntime {
         Self {
             executable: executable.into(),
             engine: Mutex::default(),
+            podman_cgroups: Default::default(),
+            cgroups: PathBuf::from("/sys/fs/cgroup"),
             stream_limit: nanofaas_execution_runtime::cli_command::DEFAULT_STREAM_LIMIT,
             timeout: nanofaas_execution_runtime::cli_command::DEFAULT_TIMEOUT,
             ask_again_after: Duration::from_secs(10),
@@ -469,7 +489,14 @@ impl CliContainerRuntime {
     /// What a running container has used so far. `docker stats` rounds and has
     /// no total of the CPU time: the API of the same Docker does.
     pub async fn usage(&self, id: &str) -> Result<ReplicaUsage, String> {
-        let engine = self.engine().await?;
+        if let Some(usage) = self.known_podman_usage(id) {
+            return Ok(usage);
+        }
+        let engine = match self.engine().await {
+            Ok(engine) => engine,
+            Err(NoDocker::Elsewhere(reason)) => return Err(reason),
+            Err(NoDocker::Unnamed(reason)) => return self.podman_usage(id, &reason).await,
+        };
         let limit = self.timeout.min(USAGE_TIMEOUT);
         let usage = tokio::time::timeout(limit, engine.usage(id)).await;
         let usage = usage.unwrap_or_else(|_| Err(format!("no answer in {} ms", limit.as_millis())));
@@ -481,8 +508,38 @@ impl CliContainerRuntime {
         usage
     }
 
+    fn known_podman_usage(&self, id: &str) -> Option<ReplicaUsage> {
+        let mut known = lock(&self.podman_cgroups);
+        let usage = cgroup_usage::read(known.get(id)?, id);
+        if usage.is_err() {
+            known.remove(id);
+        }
+        usage.ok()
+    }
+
+    /// The memory `podman stats` prints is only a part of what other runtimes count: the
+    /// kernel has it all.
+    async fn podman_usage(&self, id: &str, no_docker: &str) -> Result<ReplicaUsage, String> {
+        validate_container_id(id).map_err(|error| error.to_string())?;
+        let format = "{{.State.CgroupPath}}";
+        let args = ["container", "inspect", "--format", format, id].map(OsString::from);
+        let answer = self.run_success("container inspect", args.into()).await;
+        let answer = answer
+            .map_err(|error| format!("{no_docker}; 'container inspect' answered: {error}"))?;
+        let path = String::from_utf8_lossy(&answer.stdout);
+        let Some(path) = path.trim().strip_prefix('/') else {
+            return Err("it is not running".to_owned());
+        };
+        let cgroup = self.cgroups.join(path);
+        let usage = cgroup_usage::read(&cgroup, id).map_err(|error| {
+            format!("Podman runs on another machine or uses version 1 of cgroups ({error})")
+        })?;
+        lock(&self.podman_cgroups).insert(id.to_owned(), cgroup);
+        Ok(usage)
+    }
+
     /// Asks again after a failure: the context of the command may have changed.
-    async fn engine(&self) -> Result<DockerEngineClient, String> {
+    async fn engine(&self) -> Result<DockerEngineClient, NoDocker> {
         let mut known = self.engine.lock().await;
         if let Some(engine) = &*known
             && !(engine.failed && engine.asked.elapsed() >= self.ask_again_after)
@@ -500,7 +557,7 @@ impl CliContainerRuntime {
         engine.found.clone()
     }
 
-    async fn find_engine(&self) -> Result<DockerEngineClient, String> {
+    async fn find_engine(&self) -> Result<DockerEngineClient, NoDocker> {
         let format = "{{.Endpoints.docker.Host}}";
         let args = ["context", "inspect", "--format", format].map(OsString::from);
         let answer = match self.run_success("context inspect", args.into()).await {
@@ -511,14 +568,18 @@ impl CliContainerRuntime {
         let address = answer.lines().last().unwrap_or_default().trim();
         let socket = address.strip_prefix("unix://");
         let socket = socket.filter(|path| !path.is_empty()).ok_or_else(|| {
-            format!(
+            let reason = format!(
                 "the usage of containers needs a Unix socket of Docker, and '{} context inspect' answered: {answer}",
                 self.executable.to_string_lossy()
-            )
+            );
+            match address.contains("://") {
+                true => NoDocker::Elsewhere(reason),
+                false => NoDocker::Unnamed(reason),
+            }
         })?;
         DockerEngineClient::connect(socket)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| NoDocker::Elsewhere(error.to_string()))
     }
 
     /// Moves a running container to the limits of `resources` without restarting it.
@@ -558,6 +619,7 @@ impl CliContainerRuntime {
     /// ID inventory.
     pub async fn remove_container(&self, engine_id: &str) -> Result<(), CliError> {
         validate_container_id(engine_id)?;
+        lock(&self.podman_cgroups).remove(engine_id);
         let output = run(&self.command(vec![
             OsString::from("rm"),
             OsString::from("-f"),
