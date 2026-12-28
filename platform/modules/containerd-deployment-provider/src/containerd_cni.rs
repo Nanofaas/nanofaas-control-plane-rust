@@ -559,7 +559,6 @@ async fn run_command(spec: &CommandSpec, name: &str) -> Result<Vec<u8>, PluginFa
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -599,12 +598,18 @@ mod tests {
         }
     }
 
+    /// Another process writes the program. A command that a parallel test starts
+    /// meanwhile would inherit a file open for writing here, and a program that
+    /// somebody may still write does not start ("Text file busy").
     fn write_plugin(dir: &Path, name: &str, script: &str) {
-        let path = dir.join(name);
-        fs::write(&path, script).expect("write fake plugin");
-        let mut permissions = fs::metadata(&path).expect("stat fake plugin").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).expect("make fake plugin executable");
+        let source = dir.join(format!("{name}.sh"));
+        fs::write(&source, script).expect("write fake plugin");
+        let installed = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .args([source, dir.join(name)])
+            .status()
+            .expect("run install");
+        assert!(installed.success());
     }
 
     fn fake_plugin(dir: &Path, name: &str, stdout: &str, stderr: &str, exit: u8) -> String {
