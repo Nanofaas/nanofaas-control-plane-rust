@@ -47,6 +47,11 @@ use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics, function_time
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
 use crate::log_event::LogEvent;
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(unix, feature = "container-deployment-provider")
+))]
+use crate::managed_deployment::ManagedBackend;
 use crate::metric_history::{Configuration, MetricHistory};
 use crate::persistence::ModuleRecordStore;
 use crate::process::ProcessMetrics;
@@ -255,6 +260,57 @@ struct AppStateInner {
     offload_invocation: std::sync::OnceLock<crate::offload_invocation::OffloadIngress>,
 }
 
+/// Reconciles the functions that `backend` had before the restart, then saves
+/// the catalog. A function that fails joins `pending`, with its generation.
+#[cfg(any(
+    feature = "k8s-deployment-provider",
+    all(unix, feature = "container-deployment-provider")
+))]
+async fn restore_managed(
+    backend: &ManagedBackend<'_>,
+    registry: &mut Registry,
+    max_registry_bytes: usize,
+    storage: &Catalog,
+    limits: CatalogLimits,
+    pending: &mut Vec<(String, u64)>,
+) -> Result<(), AppStateError> {
+    use crate::deployment_result::ManagedLifecycle as _;
+
+    let names = registry.recovery_names_for(backend.backend_id());
+    if names.is_empty() {
+        return Ok(());
+    }
+    for name in names {
+        let mut entry = registry
+            .recovery_entry(&name)
+            .expect("known recovery record");
+        match crate::catalog_coordinator::reconcile_managed_entry(backend, &mut entry).await {
+            Ok(()) => {
+                registry
+                    .replace_entry(&name, entry, max_registry_bytes)
+                    .map_err(|error| AppStateError::Registry(error.to_string()))?;
+                #[cfg(feature = "k8s-deployment-provider")]
+                if matches!(backend, ManagedBackend::Kubernetes(_)) {
+                    registry.await_initial_readiness(&name);
+                }
+            }
+            Err(error) => {
+                registry.mark_restore_failed(&name, error.to_string());
+                let generation = registry
+                    .generation(&name)
+                    .expect("known recovery generation");
+                pending.push((name, generation));
+            }
+        }
+    }
+    let storage = storage.clone();
+    let entries = registry.catalog_entries();
+    tokio::task::spawn_blocking(move || storage.save(&entries, limits))
+        .await
+        .map_err(|error| AppStateError::Catalog(error.to_string()))?
+        .map_err(|error| AppStateError::Catalog(error.to_string()))
+}
+
 #[cfg(any(test, feature = "p2p-membership-preview"))]
 impl crate::core_api::FunctionCatalogView for AppState {
     fn catalog_failed(&self) -> bool {
@@ -450,80 +506,29 @@ impl AppState {
         let mut restore_pending = Vec::new();
         #[cfg(feature = "k8s-deployment-provider")]
         if let (Some(provider), Some(storage)) = (&provider, &catalog) {
-            let names = registry.recovery_names_for(provider.backend_id());
-            if !names.is_empty() {
-                for name in names {
-                    let mut entry = registry
-                        .recovery_entry(&name)
-                        .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_managed_entry(
-                        &crate::managed_deployment::ManagedBackend::Kubernetes(provider),
-                        &mut entry,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            registry
-                                .replace_entry(&name, entry, config.max_registry_bytes)
-                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                            #[cfg(any(
-                                feature = "k8s-deployment-provider",
-                                all(test, feature = "autoscaler")
-                            ))]
-                            registry.await_initial_readiness(&name);
-                        }
-                        Err(error) => {
-                            registry.mark_restore_failed(&name, error.to_string());
-                            let generation = registry
-                                .generation(&name)
-                                .expect("known recovery generation");
-                            restore_pending.push((name, generation));
-                        }
-                    }
-                }
-                let storage = storage.clone();
-                let entries = registry.catalog_entries();
-                tokio::task::spawn_blocking(move || storage.save(&entries, catalog_limits))
-                    .await
-                    .map_err(|error| AppStateError::Catalog(error.to_string()))?
-                    .map_err(|error| AppStateError::Catalog(error.to_string()))?;
-            }
+            let backend = ManagedBackend::Kubernetes(provider);
+            restore_managed(
+                &backend,
+                &mut registry,
+                config.max_registry_bytes,
+                storage,
+                catalog_limits,
+                &mut restore_pending,
+            )
+            .await?;
         }
         #[cfg(all(unix, feature = "container-deployment-provider"))]
         if let (Some(provider), Some(storage)) = (&container_provider, &catalog) {
-            let names = registry.recovery_names_for(provider.backend_id());
-            if !names.is_empty() {
-                for name in names {
-                    let mut entry = registry
-                        .recovery_entry(&name)
-                        .expect("known recovery record");
-                    match crate::catalog_coordinator::reconcile_managed_entry(
-                        &crate::managed_deployment::ManagedBackend::Docker(provider),
-                        &mut entry,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            registry
-                                .replace_entry(&name, entry, config.max_registry_bytes)
-                                .map_err(|error| AppStateError::Registry(error.to_string()))?;
-                        }
-                        Err(error) => {
-                            registry.mark_restore_failed(&name, error.to_string());
-                            let generation = registry
-                                .generation(&name)
-                                .expect("known recovery generation");
-                            restore_pending.push((name, generation));
-                        }
-                    }
-                }
-                let storage = storage.clone();
-                let entries = registry.catalog_entries();
-                tokio::task::spawn_blocking(move || storage.save(&entries, catalog_limits))
-                    .await
-                    .map_err(|error| AppStateError::Catalog(error.to_string()))?
-                    .map_err(|error| AppStateError::Catalog(error.to_string()))?;
-            }
+            let backend = ManagedBackend::Docker(provider);
+            restore_managed(
+                &backend,
+                &mut registry,
+                config.max_registry_bytes,
+                storage,
+                catalog_limits,
+                &mut restore_pending,
+            )
+            .await?;
         }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         let containerd_admission = containerd

@@ -89,8 +89,6 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The only catalog schema this build understands, matching Java's `SCHEMA`.
-
 const TEMP_PREFIX: &str = ".functions-";
 const TEMP_SUFFIX: &str = ".json.tmp";
 

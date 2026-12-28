@@ -309,30 +309,11 @@ impl IdempotencyStore {
         expected_execution_id: &str,
         now: Instant,
     ) -> bool {
-        let Some(binding) = self.get(function, key) else {
-            return false;
+        let next = Binding::Abandoned {
+            execution_id: expected_execution_id.to_owned(),
+            expires_at: deadline(now, self.max_lifetime),
         };
-        if binding.is_expired(now) {
-            self.remove(function, key);
-            return false;
-        }
-        let matches = matches!(
-            binding,
-            Binding::Published { execution_id, .. } if execution_id == expected_execution_id
-        );
-        if matches {
-            self.replace(
-                function,
-                key,
-                Binding::Abandoned {
-                    execution_id: expected_execution_id.to_owned(),
-                    expires_at: deadline(now, self.max_lifetime),
-                },
-            );
-            true
-        } else {
-            false
-        }
+        self.replace_published(function, key, expected_execution_id, now, next)
     }
 
     /// Moves a published binding to the terminal tombstone. Retention starts
@@ -346,6 +327,22 @@ impl IdempotencyStore {
         expected_execution_id: &str,
         now: Instant,
     ) -> bool {
+        let next = Binding::Terminal {
+            execution_id: expected_execution_id.to_owned(),
+            expires_at: deadline(now, self.terminal_ttl),
+        };
+        self.replace_published(function, key, expected_execution_id, now, next)
+    }
+
+    /// Replaces a live `Published` binding that still points at the execution.
+    fn replace_published(
+        &mut self,
+        function: &str,
+        key: &str,
+        expected_execution_id: &str,
+        now: Instant,
+        next: Binding,
+    ) -> bool {
         let Some(binding) = self.get(function, key) else {
             return false;
         };
@@ -358,18 +355,9 @@ impl IdempotencyStore {
             Binding::Published { execution_id, .. } if execution_id == expected_execution_id
         );
         if matches {
-            self.replace(
-                function,
-                key,
-                Binding::Terminal {
-                    execution_id: expected_execution_id.to_owned(),
-                    expires_at: deadline(now, self.terminal_ttl),
-                },
-            );
-            true
-        } else {
-            false
+            self.replace(function, key, next);
         }
+        matches
     }
 
     /// Explicit maintenance: releases every slot whose deadline has passed,

@@ -33,7 +33,7 @@ use crate::config::{
 };
 use crate::java_text::java_is_blank;
 use crate::spring_number::{spring_integer, spring_long};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, btree_map::Entry};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -50,863 +50,429 @@ const DEFAULT_HTTP_MAX_IDLE_MS: i32 = 30_000;
 const ASYNC_ENABLED_ENV_ALIAS: &str = "NANOFAAS_INVOCATION_ASYNC_ENABLED";
 
 /// Canonical properties supported in this build.
-/// Each row is `(canonical property, canonical environment spelling)`.
-const SUPPORTED_INPUTS: &[(&str, &str)] = &[
-    ("server.port", "SERVER_PORT"),
-    ("management.server.port", "MANAGEMENT_SERVER_PORT"),
-    ("nanofaas.registry.path", "NANOFAAS_REGISTRY_PATH"),
+/// [`environment_name`] gives the environment spelling of each.
+const SUPPORTED_INPUTS: &[&str] = &[
+    "server.port",
+    "management.server.port",
+    "nanofaas.registry.path",
     #[cfg(any(
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider"
     ))]
-    (
-        "nanofaas.registry.restore-retry-interval",
-        "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
-    ),
-    ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
-    ("nanofaas.metrics.keep", "NANOFAAS_METRICS_KEEP"),
-    (
-        "management.endpoints.web.exposure.include",
-        "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
-    ),
-    (
-        "management.endpoints.web.exposure.exclude",
-        "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_EXCLUDE",
-    ),
-    (
-        "management.endpoint.prometheus.enabled",
-        "MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED",
-    ),
-    (
-        "management.prometheus.metrics.export.enabled",
-        "MANAGEMENT_PROMETHEUS_METRICS_EXPORT_ENABLED",
-    ),
-    ("nanofaas.log.format", "NANOFAAS_LOG_FORMAT"),
-    ("nanofaas.queue-observation", "NANOFAAS_QUEUE_OBSERVATION"),
-    ("nanofaas.log.level", "NANOFAAS_LOG_LEVEL"),
-    ("nanofaas.log.service", "NANOFAAS_LOG_SERVICE"),
-    ("nanofaas.rate.max-per-second", "NANOFAAS_RATE_MAXPERSECOND"),
+    "nanofaas.registry.restore-retry-interval",
+    "nanofaas.metrics.profile",
+    "nanofaas.metrics.keep",
+    "management.endpoints.web.exposure.include",
+    "management.endpoints.web.exposure.exclude",
+    "management.endpoint.prometheus.enabled",
+    "management.prometheus.metrics.export.enabled",
+    "nanofaas.log.format",
+    "nanofaas.queue-observation",
+    "nanofaas.log.level",
+    "nanofaas.log.service",
+    "nanofaas.rate.max-per-second",
     #[cfg(feature = "runtime-config")]
-    (
-        "nanofaas.admin.runtime-config.enabled",
-        "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
-    ),
+    "nanofaas.admin.runtime-config.enabled",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.enabled", "NANOFAAS_P2P_ENABLED"),
+    "nanofaas.p2p.enabled",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.ping-interval", "NANOFAAS_P2P_PINGINTERVAL"),
+    "nanofaas.p2p.ping-interval",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.ping-timeout", "NANOFAAS_P2P_PINGTIMEOUT"),
+    "nanofaas.p2p.ping-timeout",
     #[cfg(feature = "ordinary-offload-preview")]
-    ("nanofaas.offload.enabled", "NANOFAAS_OFFLOAD_ENABLED"),
+    "nanofaas.offload.enabled",
     #[cfg(feature = "ordinary-offload-preview")]
-    (
-        "nanofaas.offload.pressure-enabled",
-        "NANOFAAS_OFFLOAD_PRESSUREENABLED",
-    ),
+    "nanofaas.offload.pressure-enabled",
     #[cfg(feature = "ordinary-offload-preview")]
-    ("nanofaas.offload.target-url", "NANOFAAS_OFFLOAD_TARGETURL"),
+    "nanofaas.offload.target-url",
     #[cfg(any(feature = "ordinary-offload-preview", offload_one_shot))]
-    (
-        "nanofaas.offload.one-shot.enabled",
-        "NANOFAAS_OFFLOAD_ONESHOT_ENABLED",
-    ),
+    "nanofaas.offload.one-shot.enabled",
     #[cfg(offload_one_shot)]
-    (
-        "nanofaas.offload.one-shot.peer-timeout",
-        "NANOFAAS_OFFLOAD_ONESHOT_PEERTIMEOUT",
-    ),
+    "nanofaas.offload.one-shot.peer-timeout",
     #[cfg(offload_one_shot)]
-    (
-        "nanofaas.offload.one-shot.preparation-budget",
-        "NANOFAAS_OFFLOAD_ONESHOT_PREPARATIONBUDGET",
-    ),
+    "nanofaas.offload.one-shot.preparation-budget",
     #[cfg(offload_one_shot)]
-    (
-        "nanofaas.offload.one-shot.drain-grace",
-        "NANOFAAS_OFFLOAD_ONESHOT_DRAINGRACE",
-    ),
+    "nanofaas.offload.one-shot.drain-grace",
     #[cfg(offload_one_shot)]
-    (
-        "nanofaas.offload.one-shot.clock-threshold",
-        "NANOFAAS_OFFLOAD_ONESHOT_CLOCKTHRESHOLD",
-    ),
+    "nanofaas.offload.one-shot.clock-threshold",
     #[cfg(offload_one_shot)]
-    (
-        "nanofaas.offload.one-shot.clock-max-age",
-        "NANOFAAS_OFFLOAD_ONESHOT_CLOCKMAXAGE",
-    ),
+    "nanofaas.offload.one-shot.clock-max-age",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.port", "NANOFAAS_P2P_PORT"),
+    "nanofaas.p2p.port",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.external-host", "NANOFAAS_P2P_EXTERNALHOST"),
+    "nanofaas.p2p.external-host",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.node-id", "NANOFAAS_P2P_NODEID"),
+    "nanofaas.p2p.node-id",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.seeds", "NANOFAAS_P2P_SEEDS"),
+    "nanofaas.p2p.seeds",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.max-neighbors", "NANOFAAS_P2P_MAXNEIGHBORS"),
+    "nanofaas.p2p.max-neighbors",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.max-latency-ms", "NANOFAAS_P2P_MAXLATENCYMS"),
+    "nanofaas.p2p.max-latency-ms",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.state-file", "NANOFAAS_P2P_STATEFILE"),
+    "nanofaas.p2p.state-file",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.state-record", "NANOFAAS_P2P_STATERECORD"),
+    "nanofaas.p2p.state-record",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.invocation-uri", "NANOFAAS_P2P_INVOCATIONURI"),
+    "nanofaas.p2p.invocation-uri",
     #[cfg(feature = "p2p-membership-preview")]
-    (
-        "nanofaas.p2p.share-resources",
-        "NANOFAAS_P2P_SHARERESOURCES",
-    ),
+    "nanofaas.p2p.share-resources",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.share-images", "NANOFAAS_P2P_SHAREIMAGES"),
+    "nanofaas.p2p.share-images",
     #[cfg(feature = "p2p-membership-preview")]
-    (
-        "nanofaas.p2p.share-functions",
-        "NANOFAAS_P2P_SHAREFUNCTIONS",
-    ),
+    "nanofaas.p2p.share-functions",
     #[cfg(feature = "p2p-membership-preview")]
-    ("nanofaas.p2p.admin.enabled", "NANOFAAS_P2P_ADMIN_ENABLED"),
-    (
-        "nanofaas.defaults.timeout-ms",
-        "NANOFAAS_DEFAULTS_TIMEOUTMS",
-    ),
-    (
-        "nanofaas.defaults.concurrency",
-        "NANOFAAS_DEFAULTS_CONCURRENCY",
-    ),
-    (
-        "nanofaas.defaults.queue-size",
-        "NANOFAAS_DEFAULTS_QUEUESIZE",
-    ),
-    (
-        "nanofaas.defaults.max-retries",
-        "NANOFAAS_DEFAULTS_MAXRETRIES",
-    ),
-    (
-        "nanofaas.execution-store.max-keys",
-        "NANOFAAS_EXECUTIONSTORE_MAXKEYS",
-    ),
-    (
-        "nanofaas.execution-store.max-outcomes",
-        "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMES",
-    ),
-    (
-        "nanofaas.execution-store.max-outcome-bytes",
-        "NANOFAAS_EXECUTIONSTORE_MAXOUTCOMEBYTES",
-    ),
-    (
-        "nanofaas.invocation-capacity.ingress-body-bytes",
-        "NANOFAAS_INVOCATIONCAPACITY_INGRESSBODYBYTES",
-    ),
-    (
-        "nanofaas.invocation-capacity.executions-global",
-        "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSGLOBAL",
-    ),
-    (
-        "nanofaas.invocation-capacity.executions-per-function",
-        "NANOFAAS_INVOCATIONCAPACITY_EXECUTIONSPERFUNCTION",
-    ),
-    (
-        "nanofaas.invocation-capacity.canonical-input-bytes-global",
-        "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESGLOBAL",
-    ),
-    (
-        "nanofaas.invocation-capacity.canonical-input-bytes-per-function",
-        "NANOFAAS_INVOCATIONCAPACITY_CANONICALINPUTBYTESPERFUNCTION",
-    ),
-    (
-        "nanofaas.invocation-capacity.waiters-global",
-        "NANOFAAS_INVOCATIONCAPACITY_WAITERSGLOBAL",
-    ),
-    (
-        "nanofaas.invocation-capacity.waiters-per-function",
-        "NANOFAAS_INVOCATIONCAPACITY_WAITERSPERFUNCTION",
-    ),
-    (
-        "nanofaas.invocation-capacity.max-input-references",
-        "NANOFAAS_INVOCATIONCAPACITY_MAXINPUTREFERENCES",
-    ),
-    (
-        "nanofaas.invocation-capacity.retained-input-max-depth",
-        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXDEPTH",
-    ),
-    (
-        "nanofaas.invocation-capacity.retained-input-max-container-entries",
-        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXCONTAINERENTRIES",
-    ),
-    (
-        "nanofaas.invocation-capacity.retained-input-max-visited-nodes",
-        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXVISITEDNODES",
-    ),
-    (
-        "nanofaas.invocation-capacity.retained-input-max-bytes-per-execution",
-        "NANOFAAS_INVOCATIONCAPACITY_RETAINEDINPUTMAXBYTESPEREXECUTION",
-    ),
-    (
-        "nanofaas.http-client.max-in-memory-size-mb",
-        "NANOFAAS_HTTPCLIENT_MAXINMEMORYSIZEMB",
-    ),
-    (
-        "nanofaas.http-client.max-idle-time-ms",
-        "NANOFAAS_HTTPCLIENT_MAXIDLETIMEMS",
-    ),
-    (
-        "nanofaas.http-client.connect-timeout-ms",
-        "NANOFAAS_HTTPCLIENT_CONNECTTIMEOUTMS",
-    ),
-    (
-        "nanofaas.http-client.max-connections",
-        "NANOFAAS_HTTPCLIENT_MAXCONNECTIONS",
-    ),
-    (
-        "nanofaas.http-client.pending-acquire-max-count",
-        "NANOFAAS_HTTPCLIENT_PENDINGACQUIREMAXCOUNT",
-    ),
-    (
-        "nanofaas.http-client.pending-acquire-timeout-ms",
-        "NANOFAAS_HTTPCLIENT_PENDINGACQUIRETIMEOUTMS",
-    ),
-    (
-        "nanofaas.http-client.max-life-time-ms",
-        "NANOFAAS_HTTPCLIENT_MAXLIFETIMEMS",
-    ),
-    (
-        "nanofaas.http-client.eviction-interval-ms",
-        "NANOFAAS_HTTPCLIENT_EVICTIONINTERVALMS",
-    ),
-    (
-        "nanofaas.http-client.inactive-pool-dispose-interval-ms",
-        "NANOFAAS_HTTPCLIENT_INACTIVEPOOLDISPOSEINTERVALMS",
-    ),
-    (
-        "nanofaas.http-client.pool-inactivity-ms",
-        "NANOFAAS_HTTPCLIENT_POOLINACTIVITYMS",
-    ),
-    (
-        "nanofaas.execution-store.ttl",
-        "NANOFAAS_EXECUTIONSTORE_TTL",
-    ),
-    (
-        "nanofaas.execution-store.sync-ttl",
-        "NANOFAAS_EXECUTIONSTORE_SYNCTTL",
-    ),
-    (
-        "nanofaas.execution-store.max-lifetime",
-        "NANOFAAS_EXECUTIONSTORE_MAXLIFETIME",
-    ),
-    (
-        "nanofaas.retry.initial-backoff",
-        "NANOFAAS_RETRY_INITIALBACKOFF",
-    ),
-    ("nanofaas.retry.max-backoff", "NANOFAAS_RETRY_MAXBACKOFF"),
+    "nanofaas.p2p.admin.enabled",
+    "nanofaas.defaults.timeout-ms",
+    "nanofaas.defaults.concurrency",
+    "nanofaas.defaults.queue-size",
+    "nanofaas.defaults.max-retries",
+    "nanofaas.execution-store.max-keys",
+    "nanofaas.execution-store.max-outcomes",
+    "nanofaas.execution-store.max-outcome-bytes",
+    "nanofaas.invocation-capacity.ingress-body-bytes",
+    "nanofaas.invocation-capacity.executions-global",
+    "nanofaas.invocation-capacity.executions-per-function",
+    "nanofaas.invocation-capacity.canonical-input-bytes-global",
+    "nanofaas.invocation-capacity.canonical-input-bytes-per-function",
+    "nanofaas.invocation-capacity.waiters-global",
+    "nanofaas.invocation-capacity.waiters-per-function",
+    "nanofaas.invocation-capacity.max-input-references",
+    "nanofaas.invocation-capacity.retained-input-max-depth",
+    "nanofaas.invocation-capacity.retained-input-max-container-entries",
+    "nanofaas.invocation-capacity.retained-input-max-visited-nodes",
+    "nanofaas.invocation-capacity.retained-input-max-bytes-per-execution",
+    "nanofaas.http-client.max-in-memory-size-mb",
+    "nanofaas.http-client.max-idle-time-ms",
+    "nanofaas.http-client.connect-timeout-ms",
+    "nanofaas.http-client.max-connections",
+    "nanofaas.http-client.pending-acquire-max-count",
+    "nanofaas.http-client.pending-acquire-timeout-ms",
+    "nanofaas.http-client.max-life-time-ms",
+    "nanofaas.http-client.eviction-interval-ms",
+    "nanofaas.http-client.inactive-pool-dispose-interval-ms",
+    "nanofaas.http-client.pool-inactivity-ms",
+    "nanofaas.execution-store.ttl",
+    "nanofaas.execution-store.sync-ttl",
+    "nanofaas.execution-store.max-lifetime",
+    "nanofaas.retry.initial-backoff",
+    "nanofaas.retry.max-backoff",
 ];
 
 /// Queue-module selection inputs. They are recognized when either queue
 /// feature is compiled; otherwise the same properties fail closed through
 /// [`UNSUPPORTED_INPUTS`].
 #[cfg(queue_runtime)]
-const QUEUE_INPUTS: &[(&str, &str)] = &[
-    ("nanofaas.admission.profile", "NANOFAAS_ADMISSION_PROFILE"),
-    (
-        "nanofaas.invocation.async-enabled",
-        "NANOFAAS_INVOCATION_ASYNCENABLED",
-    ),
-    ("nanofaas.scheduler.strategy", "NANOFAAS_SCHEDULER_STRATEGY"),
+const QUEUE_INPUTS: &[&str] = &[
+    "nanofaas.admission.profile",
+    "nanofaas.invocation.async-enabled",
+    "nanofaas.scheduler.strategy",
 ];
 
 #[cfg(not(queue_runtime))]
-const QUEUE_INPUTS: &[(&str, &str)] = &[];
+const QUEUE_INPUTS: &[&str] = &[];
 
 /// The eight `sync-queue.*` settings are recognized only with the sync module.
 #[cfg(feature = "sync-queue")]
-const SYNC_INPUTS: &[(&str, &str)] = &[
-    ("sync-queue.enabled", "SYNCQUEUE_ENABLED"),
-    ("sync-queue.admission-enabled", "SYNCQUEUE_ADMISSIONENABLED"),
-    ("sync-queue.max-depth", "SYNCQUEUE_MAXDEPTH"),
-    (
-        "sync-queue.max-estimated-wait",
-        "SYNCQUEUE_MAXESTIMATEDWAIT",
-    ),
-    ("sync-queue.max-queue-wait", "SYNCQUEUE_MAXQUEUEWAIT"),
-    (
-        "sync-queue.retry-after-seconds",
-        "SYNCQUEUE_RETRYAFTERSECONDS",
-    ),
-    ("sync-queue.throughput-window", "SYNCQUEUE_THROUGHPUTWINDOW"),
-    (
-        "sync-queue.per-function-min-samples",
-        "SYNCQUEUE_PERFUNCTIONMINSAMPLES",
-    ),
+const SYNC_INPUTS: &[&str] = &[
+    "sync-queue.enabled",
+    "sync-queue.admission-enabled",
+    "sync-queue.max-depth",
+    "sync-queue.max-estimated-wait",
+    "sync-queue.max-queue-wait",
+    "sync-queue.retry-after-seconds",
+    "sync-queue.throughput-window",
+    "sync-queue.per-function-min-samples",
 ];
 
 #[cfg(not(feature = "sync-queue"))]
-const SYNC_INPUTS: &[(&str, &str)] = &[];
+const SYNC_INPUTS: &[&str] = &[];
 
 #[cfg(feature = "concurrency-control")]
-const CONTROLLER_INPUTS: &[(&str, &str)] = &[
-    (
-        "nanofaas.concurrency-control.poll-interval-ms",
-        "NANOFAAS_CONCURRENCYCONTROL_POLLINTERVALMS",
-    ),
-    (
-        "nanofaas.concurrency-control.default-target-in-flight-per-pod",
-        "NANOFAAS_CONCURRENCYCONTROL_DEFAULTTARGETINFLIGHTPERPOD",
-    ),
-    (
-        "nanofaas.concurrency-control.total-budget",
-        "NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET",
-    ),
+const CONTROLLER_INPUTS: &[&str] = &[
+    "nanofaas.concurrency-control.poll-interval-ms",
+    "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+    "nanofaas.concurrency-control.total-budget",
 ];
 
 #[cfg(not(feature = "concurrency-control"))]
-const CONTROLLER_INPUTS: &[(&str, &str)] = &[];
+const CONTROLLER_INPUTS: &[&str] = &[];
 
-const SCALING_INPUTS: &[(&str, &str)] = &[
+const SCALING_INPUTS: &[&str] = &[
     #[cfg(feature = "autoscaler")]
-    (
-        "nanofaas.scaling.poll-interval-ms",
-        "NANOFAAS_SCALING_POLLINTERVALMS",
-    ),
+    "nanofaas.scaling.poll-interval-ms",
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
-    (
-        "nanofaas.deployment.wakeup.timeout",
-        "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
-    ),
+    "nanofaas.deployment.wakeup.timeout",
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
-    (
-        "nanofaas.deployment.wakeup.poll-interval",
-        "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
-    ),
+    "nanofaas.deployment.wakeup.poll-interval",
     #[cfg(any(feature = "autoscaler", feature = "k8s-deployment-provider"))]
-    (
-        "nanofaas.deployment.wakeup.ready-observation-max-age",
-        "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
-    ),
+    "nanofaas.deployment.wakeup.ready-observation-max-age",
 ];
 
 /// Provider inputs accepted only when the managed Kubernetes provider is
 /// compiled. The core-only binary keeps rejecting them by name.
 #[cfg(feature = "k8s-deployment-provider")]
-const PROVIDER_INPUTS: &[(&str, &str)] = &[
-    ("nanofaas.k8s.namespace", "NANOFAAS_K8S_NAMESPACE"),
-    ("nanofaas.k8s.app-armor", "NANOFAAS_K8S_APPARMOR"),
-    (
-        "nanofaas.k8s.image-pull-policy",
-        "NANOFAAS_K8S_IMAGEPULLPOLICY",
-    ),
+const PROVIDER_INPUTS: &[&str] = &[
+    "nanofaas.k8s.namespace",
+    "nanofaas.k8s.app-armor",
+    "nanofaas.k8s.image-pull-policy",
 ];
 
 #[cfg(not(feature = "k8s-deployment-provider"))]
-const PROVIDER_INPUTS: &[(&str, &str)] = &[];
+const PROVIDER_INPUTS: &[&str] = &[];
 
 #[cfg(feature = "container-deployment-provider")]
-const CONTAINER_INPUTS: &[(&str, &str)] = &[
-    (
-        "nanofaas.container-local.runtime-adapter",
-        "NANOFAAS_CONTAINERLOCAL_RUNTIMEADAPTER",
-    ),
-    (
-        "nanofaas.container-local.network-name",
-        "NANOFAAS_CONTAINERLOCAL_NETWORKNAME",
-    ),
-    (
-        "nanofaas.container-local.bind-host",
-        "NANOFAAS_CONTAINERLOCAL_BINDHOST",
-    ),
-    (
-        "nanofaas.container-local.namespace",
-        "NANOFAAS_CONTAINERLOCAL_NAMESPACE",
-    ),
-    (
-        "nanofaas.container-local.cpuset",
-        "NANOFAAS_CONTAINERLOCAL_CPUSET",
-    ),
-    (
-        "nanofaas.container-local.strict-memory",
-        "NANOFAAS_CONTAINERLOCAL_STRICTMEMORY",
-    ),
-    (
-        "nanofaas.container-local.readiness-timeout",
-        "NANOFAAS_CONTAINERLOCAL_READINESSTIMEOUT",
-    ),
-    (
-        "nanofaas.container-local.readiness-poll-interval",
-        "NANOFAAS_CONTAINERLOCAL_READINESSPOLLINTERVAL",
-    ),
+const CONTAINER_INPUTS: &[&str] = &[
+    "nanofaas.container-local.runtime-adapter",
+    "nanofaas.container-local.network-name",
+    "nanofaas.container-local.bind-host",
+    "nanofaas.container-local.namespace",
+    "nanofaas.container-local.cpuset",
+    "nanofaas.container-local.strict-memory",
+    "nanofaas.container-local.readiness-timeout",
+    "nanofaas.container-local.readiness-poll-interval",
 ];
 
 #[cfg(not(feature = "container-deployment-provider"))]
-const CONTAINER_INPUTS: &[(&str, &str)] = &[];
+const CONTAINER_INPUTS: &[&str] = &[];
 
 #[cfg(feature = "forecasting")]
-const FORECAST_INPUTS: &[(&str, &str)] = &[
-    (
-        "nanofaas.forecasting.enabled",
-        "NANOFAAS_FORECASTING_ENABLED",
-    ),
-    (
-        "nanofaas.forecasting.node-id",
-        "NANOFAAS_FORECASTING_NODEID",
-    ),
-    (
-        "nanofaas.forecasting.provider",
-        "NANOFAAS_FORECASTING_PROVIDER",
-    ),
-    ("nanofaas.forecasting.window", "NANOFAAS_FORECASTING_WINDOW"),
-    (
-        "nanofaas.forecasting.max-age",
-        "NANOFAAS_FORECASTING_MAXAGE",
-    ),
-    ("nanofaas.forecasting.alpha", "NANOFAAS_FORECASTING_ALPHA"),
-    (
-        "nanofaas.forecasting.max-functions",
-        "NANOFAAS_FORECASTING_MAXFUNCTIONS",
-    ),
-    (
-        "nanofaas.forecasting.history",
-        "NANOFAAS_FORECASTING_HISTORY",
-    ),
-    (
-        "nanofaas.forecasting.holt.level",
-        "NANOFAAS_FORECASTING_HOLT_LEVEL",
-    ),
-    (
-        "nanofaas.forecasting.holt.trend",
-        "NANOFAAS_FORECASTING_HOLT_TREND",
-    ),
-    (
-        "nanofaas.forecasting.holt.damping",
-        "NANOFAAS_FORECASTING_HOLT_DAMPING",
-    ),
-    (
-        "nanofaas.forecasting.ari.order",
-        "NANOFAAS_FORECASTING_ARI_ORDER",
-    ),
+const FORECAST_INPUTS: &[&str] = &[
+    "nanofaas.forecasting.enabled",
+    "nanofaas.forecasting.node-id",
+    "nanofaas.forecasting.provider",
+    "nanofaas.forecasting.window",
+    "nanofaas.forecasting.max-age",
+    "nanofaas.forecasting.alpha",
+    "nanofaas.forecasting.max-functions",
+    "nanofaas.forecasting.history",
+    "nanofaas.forecasting.holt.level",
+    "nanofaas.forecasting.holt.trend",
+    "nanofaas.forecasting.holt.damping",
+    "nanofaas.forecasting.ari.order",
 ];
 
 #[cfg(not(feature = "forecasting"))]
-const FORECAST_INPUTS: &[(&str, &str)] = &[];
+const FORECAST_INPUTS: &[&str] = &[];
 
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-const CONTAINERD_INPUTS: &[(&str, &str)] = &[
-    (
-        "nanofaas.deployment.default-backend",
-        "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
-    ),
-    (
-        "nanofaas.containerd.socket-path",
-        "NANOFAAS_CONTAINERD_SOCKETPATH",
-    ),
-    (
-        "nanofaas.containerd.namespace",
-        "NANOFAAS_CONTAINERD_NAMESPACE",
-    ),
-    (
-        "nanofaas.containerd.runtime-binary",
-        "NANOFAAS_CONTAINERD_RUNTIMEBINARY",
-    ),
-    (
-        "nanofaas.containerd.network-name",
-        "NANOFAAS_CONTAINERD_NETWORKNAME",
-    ),
-    (
-        "nanofaas.containerd.cni-plugin-directory",
-        "NANOFAAS_CONTAINERD_CNIPLUGINDIRECTORY",
-    ),
-    (
-        "nanofaas.containerd.cni-config-directory",
-        "NANOFAAS_CONTAINERD_CNICONFIGDIRECTORY",
-    ),
-    (
-        "nanofaas.containerd.cni-cache-directory",
-        "NANOFAAS_CONTAINERD_CNICACHEDIRECTORY",
-    ),
-    (
-        "nanofaas.containerd.state-directory",
-        "NANOFAAS_CONTAINERD_STATEDIRECTORY",
-    ),
-    (
-        "nanofaas.containerd.registry-hosts-directory",
-        "NANOFAAS_CONTAINERD_REGISTRYHOSTSDIRECTORY",
-    ),
-    (
-        "nanofaas.containerd.cni-plugin-timeout",
-        "NANOFAAS_CONTAINERD_CNIPLUGINTIMEOUT",
-    ),
-    (
-        "nanofaas.containerd.stop-timeout",
-        "NANOFAAS_CONTAINERD_STOPTIMEOUT",
-    ),
-    (
-        "nanofaas.containerd.availability-timeout",
-        "NANOFAAS_CONTAINERD_AVAILABILITYTIMEOUT",
-    ),
-    (
-        "nanofaas.containerd.readiness-timeout",
-        "NANOFAAS_CONTAINERD_READINESSTIMEOUT",
-    ),
-    (
-        "nanofaas.containerd.readiness-poll-interval",
-        "NANOFAAS_CONTAINERD_READINESSPOLLINTERVAL",
-    ),
-    (
-        "nanofaas.containerd.systemd-cgroup",
-        "NANOFAAS_CONTAINERD_SYSTEMDCGROUP",
-    ),
-    (
-        "nanofaas.containerd.cgroups-path",
-        "NANOFAAS_CONTAINERD_CGROUPSPATH",
-    ),
-    ("nanofaas.containerd.cpuset", "NANOFAAS_CONTAINERD_CPUSET"),
+const CONTAINERD_INPUTS: &[&str] = &[
+    "nanofaas.deployment.default-backend",
+    "nanofaas.containerd.socket-path",
+    "nanofaas.containerd.namespace",
+    "nanofaas.containerd.runtime-binary",
+    "nanofaas.containerd.network-name",
+    "nanofaas.containerd.cni-plugin-directory",
+    "nanofaas.containerd.cni-config-directory",
+    "nanofaas.containerd.cni-cache-directory",
+    "nanofaas.containerd.state-directory",
+    "nanofaas.containerd.registry-hosts-directory",
+    "nanofaas.containerd.cni-plugin-timeout",
+    "nanofaas.containerd.stop-timeout",
+    "nanofaas.containerd.availability-timeout",
+    "nanofaas.containerd.readiness-timeout",
+    "nanofaas.containerd.readiness-poll-interval",
+    "nanofaas.containerd.systemd-cgroup",
+    "nanofaas.containerd.cgroups-path",
+    "nanofaas.containerd.cpuset",
 ];
 
 #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
-const CONTAINERD_INPUTS: &[(&str, &str)] = &[];
+const CONTAINERD_INPUTS: &[&str] = &[];
 
 /// Configuration retained for compatibility with deployments of older releases.
-const REMOVED_CALLBACK_INPUTS: &[(&str, &str)] = &[
-    ("nanofaas.k8s.callback-url", "NANOFAAS_K8S_CALLBACKURL"),
-    (
-        "nanofaas.container-local.callback-url",
-        "NANOFAAS_CONTAINERLOCAL_CALLBACKURL",
-    ),
-    (
-        "nanofaas.containerd.callback-url",
-        "NANOFAAS_CONTAINERD_CALLBACKURL",
-    ),
+const REMOVED_CALLBACK_INPUTS: &[&str] = &[
+    "nanofaas.k8s.callback-url",
+    "nanofaas.container-local.callback-url",
+    "nanofaas.containerd.callback-url",
 ];
 
-fn supported_inputs() -> impl Iterator<Item = (&'static str, &'static str)> {
-    SUPPORTED_INPUTS
-        .iter()
-        .copied()
-        .chain(QUEUE_INPUTS.iter().copied())
-        .chain(SYNC_INPUTS.iter().copied())
-        .chain(CONTROLLER_INPUTS.iter().copied())
-        .chain(SCALING_INPUTS.iter().copied())
-        .chain(PROVIDER_INPUTS.iter().copied())
-        .chain(CONTAINER_INPUTS.iter().copied())
-        .chain(CONTAINERD_INPUTS.iter().copied())
-        .chain(FORECAST_INPUTS.iter().copied())
+fn supported_inputs() -> impl Iterator<Item = &'static str> {
+    [
+        SUPPORTED_INPUTS,
+        QUEUE_INPUTS,
+        SYNC_INPUTS,
+        CONTROLLER_INPUTS,
+        SCALING_INPUTS,
+        PROVIDER_INPUTS,
+        CONTAINER_INPUTS,
+        CONTAINERD_INPUTS,
+        FORECAST_INPUTS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+}
+
+/// The canonical environment spelling of a property: upper case, an underscore
+/// for each dot and no hyphens, as in Spring's relaxed binding.
+fn environment_name(property: &str) -> String {
+    if property == "nanofaas.queue-observation" {
+        // Only this server has it, and it was published with this spelling.
+        return "NANOFAAS_QUEUE_OBSERVATION".to_owned();
+    }
+    property
+        .replace('.', "_")
+        .replace('-', "")
+        .to_ascii_uppercase()
 }
 
 /// Inventory keys recognized but not implemented in this increment. They fail
 /// closed with the property name and the next area that owns them.
-struct UnsupportedInput {
-    property: &'static str,
-    env: &'static str,
-    area: &'static str,
-}
-
-const UNSUPPORTED_INPUTS: &[UnsupportedInput] = &[
-    UnsupportedInput {
-        // Java refuses it too: the application already sets `enabled`.
-        property: "management.endpoint.prometheus.access",
-        env: "MANAGEMENT_ENDPOINT_PROMETHEUS_ACCESS",
-        area: "use management.endpoint.prometheus.enabled",
-    },
-    UnsupportedInput {
-        property: "nanofaas.registry.restore-retry-interval",
-        env: "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
-        area: "provider reconciliation (M4)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.scheduler.strategy",
-        env: "NANOFAAS_SCHEDULER_STRATEGY",
-        area: "scheduler modules (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.admission.profile",
-        env: "NANOFAAS_ADMISSION_PROFILE",
-        area: "the async-queue module (not built in this binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.invocation.async-enabled",
-        env: "NANOFAAS_INVOCATION_ASYNCENABLED",
-        area: "the async-queue module (not built in this binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.invocation.async-enabled",
-        env: ASYNC_ENABLED_ENV_ALIAS,
-        area: "the async-queue module (not built in this binary)",
-    },
+/// Each row is `(area, canonical properties)`.
+const UNSUPPORTED_INPUTS: &[(&str, &[&str])] = &[
+    // Java refuses it too: the application already sets `enabled`.
+    (
+        "use management.endpoint.prometheus.enabled",
+        &["management.endpoint.prometheus.access"],
+    ),
+    (
+        "provider reconciliation (M4)",
+        &["nanofaas.registry.restore-retry-interval"],
+    ),
+    (
+        "scheduler modules (not built in the core-only binary)",
+        &["nanofaas.scheduler.strategy"],
+    ),
+    (
+        "the async-queue module (not built in this binary)",
+        &[
+            "nanofaas.admission.profile",
+            "nanofaas.invocation.async-enabled",
+        ],
+    ),
     #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
-    UnsupportedInput {
-        property: "nanofaas.deployment.default-backend",
-        env: "NANOFAAS_DEPLOYMENT_DEFAULTBACKEND",
-        area: "deployment provider modules (M4)",
-    },
+    (
+        "deployment provider modules (M4)",
+        &["nanofaas.deployment.default-backend"],
+    ),
     #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
-    UnsupportedInput {
-        property: "nanofaas.deployment.wakeup.timeout",
-        env: "NANOFAAS_DEPLOYMENT_WAKEUP_TIMEOUT",
-        area: "deployment provider modules (M4)",
-    },
-    #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
-    UnsupportedInput {
-        property: "nanofaas.deployment.wakeup.poll-interval",
-        env: "NANOFAAS_DEPLOYMENT_WAKEUP_POLLINTERVAL",
-        area: "deployment provider modules (M4)",
-    },
-    #[cfg(not(any(feature = "autoscaler", feature = "k8s-deployment-provider")))]
-    UnsupportedInput {
-        property: "nanofaas.deployment.wakeup.ready-observation-max-age",
-        env: "NANOFAAS_DEPLOYMENT_WAKEUP_READYOBSERVATIONMAXAGE",
-        area: "deployment provider modules (M4)",
-    },
+    (
+        "deployment provider modules (M4)",
+        &[
+            "nanofaas.deployment.wakeup.timeout",
+            "nanofaas.deployment.wakeup.poll-interval",
+            "nanofaas.deployment.wakeup.ready-observation-max-age",
+        ],
+    ),
     #[cfg(not(feature = "runtime-config"))]
-    UnsupportedInput {
-        property: "nanofaas.admin.runtime-config.enabled",
-        env: "NANOFAAS_ADMIN_RUNTIMECONFIG_ENABLED",
-        area: "the runtime-config module (not built in the core-only binary)",
-    },
+    (
+        "the runtime-config module (not built in the core-only binary)",
+        &["nanofaas.admin.runtime-config.enabled"],
+    ),
     #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.enabled",
-        env: "NANOFAAS_P2P_ENABLED",
-        area: "the private p2p-membership-preview feature",
-    },
+    (
+        "the private p2p-membership-preview feature",
+        &[
+            "nanofaas.p2p.enabled",
+            "nanofaas.p2p.port",
+            "nanofaas.p2p.external-host",
+            "nanofaas.p2p.node-id",
+            "nanofaas.p2p.seeds",
+            "nanofaas.p2p.invocation-uri",
+        ],
+    ),
     #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.port",
-        env: "NANOFAAS_P2P_PORT",
-        area: "the private p2p-membership-preview feature",
-    },
+    (
+        "the p2p-discovery module",
+        &[
+            "nanofaas.p2p.max-neighbors",
+            "nanofaas.p2p.max-latency-ms",
+            "nanofaas.p2p.ping-interval",
+            "nanofaas.p2p.ping-timeout",
+            "nanofaas.p2p.state-file",
+            "nanofaas.p2p.state-record",
+            "nanofaas.p2p.admin.enabled",
+        ],
+    ),
     #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.external-host",
-        env: "NANOFAAS_P2P_EXTERNALHOST",
-        area: "the private p2p-membership-preview feature",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.node-id",
-        env: "NANOFAAS_P2P_NODEID",
-        area: "the private p2p-membership-preview feature",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.seeds",
-        env: "NANOFAAS_P2P_SEEDS",
-        area: "the private p2p-membership-preview feature",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.max-neighbors",
-        env: "NANOFAAS_P2P_MAXNEIGHBORS",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.max-latency-ms",
-        env: "NANOFAAS_P2P_MAXLATENCYMS",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.ping-interval",
-        env: "NANOFAAS_P2P_PINGINTERVAL",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.ping-timeout",
-        env: "NANOFAAS_P2P_PINGTIMEOUT",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.invocation-uri",
-        env: "NANOFAAS_P2P_INVOCATIONURI",
-        area: "the private p2p-membership-preview feature",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.state-file",
-        env: "NANOFAAS_P2P_STATEFILE",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.state-record",
-        env: "NANOFAAS_P2P_STATERECORD",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.admin.enabled",
-        env: "NANOFAAS_P2P_ADMIN_ENABLED",
-        area: "the p2p-discovery module",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.share-functions",
-        env: "NANOFAAS_P2P_SHAREFUNCTIONS",
-        area: "the p2p-discovery module (not built in the core-only binary)",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.share-images",
-        env: "NANOFAAS_P2P_SHAREIMAGES",
-        area: "the p2p-discovery module (not built in the core-only binary)",
-    },
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.p2p.share-resources",
-        env: "NANOFAAS_P2P_SHARERESOURCES",
-        area: "the p2p-discovery module (not built in the core-only binary)",
-    },
+    (
+        "the p2p-discovery module (not built in the core-only binary)",
+        &[
+            "nanofaas.p2p.share-functions",
+            "nanofaas.p2p.share-images",
+            "nanofaas.p2p.share-resources",
+        ],
+    ),
     #[cfg(not(feature = "ordinary-offload-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.offload.enabled",
-        env: "NANOFAAS_OFFLOAD_ENABLED",
-        area: "the private ordinary-offload-preview feature",
-    },
-    #[cfg(not(feature = "ordinary-offload-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.offload.pressure-enabled",
-        env: "NANOFAAS_OFFLOAD_PRESSUREENABLED",
-        area: "the private ordinary-offload-preview feature",
-    },
-    #[cfg(not(feature = "ordinary-offload-preview"))]
-    UnsupportedInput {
-        property: "nanofaas.offload.target-url",
-        env: "NANOFAAS_OFFLOAD_TARGETURL",
-        area: "the private ordinary-offload-preview feature",
-    },
-    UnsupportedInput {
-        property: "nanofaas.k8s.app-armor",
-        env: "NANOFAAS_K8S_APPARMOR",
-        area: "the k8s-deployment-provider module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.k8s.namespace",
-        env: "NANOFAAS_K8S_NAMESPACE",
-        area: "the k8s-deployment-provider module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.k8s.image-pull-policy",
-        env: "NANOFAAS_K8S_IMAGEPULLPOLICY",
-        area: "the k8s-deployment-provider module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.concurrency-control.poll-interval-ms",
-        env: "NANOFAAS_CONCURRENCYCONTROL_POLLINTERVALMS",
-        area: "the concurrency-control module (not built in this binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.concurrency-control.default-target-in-flight-per-pod",
-        env: "NANOFAAS_CONCURRENCYCONTROL_DEFAULTTARGETINFLIGHTPERPOD",
-        area: "the concurrency-control module (not built in this binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.concurrency-control.total-budget",
-        env: "NANOFAAS_CONCURRENCYCONTROL_TOTALBUDGET",
-        area: "the concurrency-control module (not built in this binary)",
-    },
+    (
+        "the private ordinary-offload-preview feature",
+        &[
+            "nanofaas.offload.enabled",
+            "nanofaas.offload.pressure-enabled",
+            "nanofaas.offload.target-url",
+        ],
+    ),
+    (
+        "the k8s-deployment-provider module (not built in the core-only binary)",
+        &[
+            "nanofaas.k8s.app-armor",
+            "nanofaas.k8s.namespace",
+            "nanofaas.k8s.image-pull-policy",
+        ],
+    ),
+    (
+        "the concurrency-control module (not built in this binary)",
+        &[
+            "nanofaas.concurrency-control.poll-interval-ms",
+            "nanofaas.concurrency-control.default-target-in-flight-per-pod",
+            "nanofaas.concurrency-control.total-budget",
+        ],
+    ),
     #[cfg(not(feature = "autoscaler"))]
-    UnsupportedInput {
-        property: "nanofaas.scaling.poll-interval-ms",
-        env: "NANOFAAS_SCALING_POLLINTERVALMS",
-        area: "the autoscaler module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.scaling.default-min-replicas",
-        env: "NANOFAAS_SCALING_DEFAULTMINREPLICAS",
-        area: "the autoscaler module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "nanofaas.scaling.default-max-replicas",
-        env: "NANOFAAS_SCALING_DEFAULTMAXREPLICAS",
-        area: "the autoscaler module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.enabled",
-        env: "SYNCQUEUE_ENABLED",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.admission-enabled",
-        env: "SYNCQUEUE_ADMISSIONENABLED",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.max-depth",
-        env: "SYNCQUEUE_MAXDEPTH",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.max-estimated-wait",
-        env: "SYNCQUEUE_MAXESTIMATEDWAIT",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.max-queue-wait",
-        env: "SYNCQUEUE_MAXQUEUEWAIT",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.retry-after-seconds",
-        env: "SYNCQUEUE_RETRYAFTERSECONDS",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.throughput-window",
-        env: "SYNCQUEUE_THROUGHPUTWINDOW",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "sync-queue.per-function-min-samples",
-        env: "SYNCQUEUE_PERFUNCTIONMINSAMPLES",
-        area: "the sync-queue module (not built in the core-only binary)",
-    },
-    UnsupportedInput {
-        property: "spring.jackson.deserialization.fail-on-unknown-properties",
-        env: "SPRING_JACKSON_DESERIALIZATION_FAILONUNKNOWNPROPERTIES",
-        area: "Spring configuration is not read; this build always rejects unknown JSON fields",
-    },
-    UnsupportedInput {
-        property: "spring.autoconfigure.exclude",
-        env: "SPRING_AUTOCONFIGURE_EXCLUDE",
-        area: "Spring auto-configuration is not emulated",
-    },
-    UnsupportedInput {
-        property: "spring.profiles.active",
-        env: "SPRING_PROFILES_ACTIVE",
-        area: "Spring profiles are not emulated",
-    },
-    UnsupportedInput {
-        property: "spring.config.location",
-        env: "SPRING_CONFIG_LOCATION",
-        area: "Spring external configuration locations are not read",
-    },
-    UnsupportedInput {
-        property: "server.ssl.enabled",
-        env: "SERVER_SSL_ENABLED",
-        area: "server-side TLS is not implemented",
-    },
-    UnsupportedInput {
-        property: "logging.config",
-        env: "LOGGING_CONFIG",
-        area: "Spring logging configuration is not read",
-    },
-    UnsupportedInput {
-        property: "logging.level",
-        env: "LOGGING_LEVEL",
-        area: "Spring logging levels are not read",
-    },
-    UnsupportedInput {
-        property: "java.tool.options",
-        env: "JAVA_TOOL_OPTIONS",
-        area: "JVM options have no Rust equivalent",
-    },
-    UnsupportedInput {
-        property: "jdk.java.options",
-        env: "JDK_JAVA_OPTIONS",
-        area: "JVM options have no Rust equivalent",
-    },
+    (
+        "the autoscaler module (not built in the core-only binary)",
+        &["nanofaas.scaling.poll-interval-ms"],
+    ),
+    (
+        "the autoscaler module (not built in the core-only binary)",
+        &[
+            "nanofaas.scaling.default-min-replicas",
+            "nanofaas.scaling.default-max-replicas",
+        ],
+    ),
+    (
+        "the sync-queue module (not built in the core-only binary)",
+        &[
+            "sync-queue.enabled",
+            "sync-queue.admission-enabled",
+            "sync-queue.max-depth",
+            "sync-queue.max-estimated-wait",
+            "sync-queue.max-queue-wait",
+            "sync-queue.retry-after-seconds",
+            "sync-queue.throughput-window",
+            "sync-queue.per-function-min-samples",
+        ],
+    ),
+    (
+        "Spring configuration is not read; this build always rejects unknown JSON fields",
+        &["spring.jackson.deserialization.fail-on-unknown-properties"],
+    ),
+    (
+        "Spring auto-configuration is not emulated",
+        &["spring.autoconfigure.exclude"],
+    ),
+    (
+        "Spring profiles are not emulated",
+        &["spring.profiles.active"],
+    ),
+    (
+        "Spring external configuration locations are not read",
+        &["spring.config.location"],
+    ),
+    (
+        "server-side TLS is not implemented",
+        &["server.ssl.enabled"],
+    ),
+    (
+        "Spring logging configuration is not read",
+        &["logging.config"],
+    ),
+    ("Spring logging levels are not read", &["logging.level"]),
+    (
+        "JVM options have no Rust equivalent",
+        &["java.tool.options", "jdk.java.options"],
+    ),
 ];
 
 /// Process environment, captured once so CLI overrides can suppress a
@@ -1053,7 +619,7 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
             Some((name, value)) => (name, Some(value)),
             None => (body, None),
         };
-        if let Some((property, _)) = REMOVED_CALLBACK_INPUTS.iter().find(|(key, _)| *key == name) {
+        if let Some(property) = REMOVED_CALLBACK_INPUTS.iter().find(|key| **key == name) {
             required_value(args, &mut index, inline, name)?;
             removed_callback_properties.insert(*property);
         } else if let Some(meter) = meter_switch(name) {
@@ -1064,10 +630,9 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
         } else if let Some(property) = supported_property(name) {
             let value = required_value(args, &mut index, inline, name)?;
             apply_canonical_value(property, value, &format!("--{name}"), &mut state)?;
-        } else if let Some(input) = unsupported_property(name) {
+        } else if let Some((property, area)) = unsupported_input(|property| property == name) {
             return Err(format!(
-                "--{} is not implemented in this build: {}",
-                input.property, input.area
+                "--{property} is not implemented in this build: {area}"
             ));
         } else {
             match name {
@@ -1131,8 +696,8 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
     removed_callback_properties.extend(
         REMOVED_CALLBACK_INPUTS
             .iter()
-            .filter(|(_, env)| environment.get(env).is_some())
-            .map(|(property, _)| *property),
+            .filter(|property| environment.get(&environment_name(property)).is_some())
+            .copied(),
     );
     Ok(StartupInputs {
         config: state.config,
@@ -1142,9 +707,7 @@ pub fn parse(args: &[String], environment: &Environment) -> Result<StartupInputs
 }
 
 fn supported_property(name: &str) -> Option<&'static str> {
-    supported_inputs()
-        .find(|(property, _)| *property == name)
-        .map(|(property, _)| property)
+    supported_inputs().find(|property| *property == name)
 }
 
 /// The meter of `management.metrics.enable.<meter>` or `...enable[<meter>]`.
@@ -1166,9 +729,8 @@ fn apply_meter_environment(
             continue;
         };
         let meter = meter.to_ascii_lowercase().replace('_', ".");
-        let switches = &mut state.config.metrics_export.enable;
-        if !switches.contains_key(&meter) {
-            switches.insert(meter, parse_spring_bool(key, value)?);
+        if let Entry::Vacant(switch) = state.config.metrics_export.enable.entry(meter) {
+            switch.insert(parse_spring_bool(key, value)?);
         }
     }
     Ok(())
@@ -1192,10 +754,12 @@ fn parse_endpoint_ids(source: &str, value: &str, requested: bool) -> Result<Vec<
     }
 }
 
-fn unsupported_property(name: &str) -> Option<&'static UnsupportedInput> {
-    UNSUPPORTED_INPUTS
-        .iter()
-        .find(|input| input.property == name)
+/// The first unsupported property that matches, with the area that owns it.
+fn unsupported_input(matches: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
+    UNSUPPORTED_INPUTS.iter().find_map(|(area, properties)| {
+        let property = properties.iter().find(|property| matches(property))?;
+        Some((*property, *area))
+    })
 }
 
 fn required_value<'a>(
@@ -1917,12 +1481,13 @@ fn parse_controller_override(source: &str, value: &str) -> Result<Option<i32>, S
 
 fn apply_environment(state: &mut ParseState, environment: &Environment) -> Result<(), String> {
     apply_catalog_path(state, environment)?;
-    for (property, env_name) in supported_inputs() {
+    for property in supported_inputs() {
         if property == "nanofaas.registry.path" || state.explicit.contains(property) {
             continue;
         }
-        if let Some(value) = environment.get(env_name) {
-            apply_canonical_value(property, value, env_name, state)?;
+        let env_name = environment_name(property);
+        if let Some(value) = environment.get(&env_name) {
+            apply_canonical_value(property, value, &env_name, state)?;
         }
     }
     // Java `NANOFAAS_INVOCATION_ASYNCENABLED` is the canonical environment
@@ -2235,10 +1800,15 @@ fn reject_unsupported_environment(environment: &Environment) -> Result<(), Strin
         if is_supported_env(key) {
             continue;
         }
-        if let Some(input) = UNSUPPORTED_INPUTS.iter().find(|input| input.env == key) {
+        let canonical = match key {
+            ASYNC_ENABLED_ENV_ALIAS => "NANOFAAS_INVOCATION_ASYNCENABLED",
+            _ => key,
+        };
+        if let Some((property, area)) =
+            unsupported_input(|property| environment_name(property) == canonical)
+        {
             return Err(format!(
-                "unsupported environment input {key} ({}): {} is not implemented in this build",
-                input.property, input.area
+                "unsupported environment input {key} ({property}): {area} is not implemented in this build"
             ));
         }
         if key.starts_with("NANOFAAS_") && key != "NANOFAAS_JAVA_ROOT" {
@@ -2251,8 +1821,9 @@ fn reject_unsupported_environment(environment: &Environment) -> Result<(), Strin
 }
 
 fn is_supported_env(key: &str) -> bool {
-    supported_inputs().any(|(_, env)| env == key)
-        || REMOVED_CALLBACK_INPUTS.iter().any(|(_, env)| *env == key)
+    supported_inputs()
+        .chain(REMOVED_CALLBACK_INPUTS.iter().copied())
+        .any(|property| environment_name(property) == key)
         || (cfg!(queue_runtime) && key == ASYNC_ENABLED_ENV_ALIAS)
 }
 
@@ -3734,6 +3305,13 @@ mod tests {
         let scheduler = parse_err(&[], &[("NANOFAAS_SCHEDULER_STRATEGY", "fifo")]);
         #[cfg(not(queue_runtime))]
         {
+            let alias = parse_err(&[], &[("NANOFAAS_INVOCATION_ASYNC_ENABLED", "true")]);
+            assert!(
+                alias.contains(
+                    "NANOFAAS_INVOCATION_ASYNC_ENABLED (nanofaas.invocation.async-enabled)"
+                ),
+                "{alias}"
+            );
             assert!(
                 scheduler.contains("nanofaas.scheduler.strategy"),
                 "{scheduler}"

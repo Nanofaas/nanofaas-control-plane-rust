@@ -207,29 +207,8 @@ impl Composition {
                     "features".into(),
                     Value::Array(vec![Value::String(side.into())]),
                 );
-                if id == "runtime-config" && side == "server" {
-                    for feature in ["sync-queue", "forecasting"] {
-                        manifest["features"][feature]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(Value::String(format!("nanofaas-runtime-config/{feature}")));
-                    }
-                }
-                if id == "sync-queue" && side == "server" {
-                    manifest["features"]["runtime-config"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(Value::String("nanofaas-sync-queue/runtime-config".into()));
-                }
-                if id == "forecasting" && side == "server" {
-                    for feature in ["runtime-config", "forecasting-wasm"] {
-                        manifest["features"][feature]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(Value::String(format!("nanofaas-forecasting/{feature}")));
-                    }
-                }
                 if side == "server" {
+                    wire_server_features(&mut manifest, id);
                     let source = root.join("platform/modules").join(id).join("Cargo.toml");
                     let package: Value =
                         toml::from_str(&fs::read_to_string(source)?).map_err(io::Error::other)?;
@@ -294,6 +273,22 @@ impl Composition {
             }
         }
         Ok(())
+    }
+}
+
+/// The features of the server that switch on a feature of a selected module.
+fn wire_server_features(manifest: &mut Value, id: &str) {
+    let features: &[&str] = match id {
+        "runtime-config" => &["sync-queue", "forecasting"],
+        "sync-queue" => &["runtime-config"],
+        "forecasting" => &["runtime-config", "forecasting-wasm"],
+        _ => &[],
+    };
+    for feature in features {
+        manifest["features"][*feature]
+            .as_array_mut()
+            .unwrap()
+            .push(Value::String(format!("nanofaas-{id}/{feature}")));
     }
 }
 

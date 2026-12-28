@@ -281,14 +281,13 @@ impl MembershipRuntime {
             let changed_id = state.node_id.as_deref() != Some(&id);
             state.node_id = Some(id);
             let mut dirty = false;
-            if changed_id {
-                if let Err(error) = save_snapshot(Arc::clone(&store), state.clone()).await {
-                    nanofaas_core_api::log_events::stderr(
-                        nanofaas_core_api::log_events::Level::Warn,
-                        format_args!("warning: could not save the P2P node identity: {error}"),
-                    );
-                    dirty = true;
-                }
+            if changed_id && let Err(error) = save_snapshot(Arc::clone(&store), state.clone()).await
+            {
+                nanofaas_core_api::log_events::stderr(
+                    nanofaas_core_api::log_events::Level::Warn,
+                    format_args!("warning: could not save the P2P node identity: {error}"),
+                );
+                dirty = true;
             }
             let (source, updates) = remote_information.override_updates();
             Some(tokio::spawn(persist_members(

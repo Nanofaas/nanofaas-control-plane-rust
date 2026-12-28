@@ -81,15 +81,14 @@ impl Default for State {
 
 /// Private ordinary admission pool. All mutation and accounting goes through
 /// the single `State` mutex; leases share the same authority.
+#[derive(Default)]
 pub struct ManagedReplicaPool {
     state: Arc<Mutex<State>>,
 }
 
 impl ManagedReplicaPool {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(State::default())),
-        }
+        Self::default()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

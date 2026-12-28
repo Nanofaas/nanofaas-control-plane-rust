@@ -11413,7 +11413,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
         axum::http::StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!((fake.requests().len(), runtime.requests().len()), before);
-    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
         2
@@ -11530,7 +11530,7 @@ async fn docker_one_shot_epoch_keeps_failed_resize_fenced_for_retry() {
             .is_err()
     );
     assert_eq!(scale(0).await.unwrap().status().as_u16(), 200);
-    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         stored["functions"][0]["deploymentMetadata"]["desiredReplicas"],
         0

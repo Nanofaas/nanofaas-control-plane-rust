@@ -28,14 +28,8 @@ pub struct ResolvedSource {
     pub fingerprint: String,
 }
 
-/// Resolve one selected external module. Cargo does the actual Git and registry
-/// resolution, so configured private registries and Cargo credentials keep
-/// using Cargo's normal credential providers.
-pub fn resolve(
-    spec: &ExternalModule,
-    recipe_dir: &Path,
-    cache: &Path,
-) -> Result<ResolvedSource, String> {
+/// A module comes from exactly one place, with the fields of that place only.
+fn check_source(spec: &ExternalModule) -> Result<(), String> {
     validate_version(&spec.version)?;
     let selectors = usize::from(spec.path.is_some())
         + usize::from(spec.git.is_some())
@@ -63,33 +57,52 @@ pub fn resolve(
     if spec.registry.is_some() && spec.subdir.is_some() {
         return Err("registry sources cannot specify subdir".into());
     }
+    Ok(())
+}
 
+fn resolve_local(
+    spec: &ExternalModule,
+    path: &Path,
+    recipe_dir: &Path,
+) -> Result<ResolvedSource, String> {
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        recipe_dir.join(path)
+    };
+    let root = fs::canonicalize(&candidate).map_err(|error| {
+        format!(
+            "cannot resolve local source {}: {error}",
+            candidate.display()
+        )
+    })?;
+    if !root.is_dir() {
+        return Err(format!(
+            "local source is not a directory: {}",
+            root.display()
+        ));
+    }
+    reject_symlinks_outside(&root)?;
+    verify_package(&root, spec.package.as_deref(), &spec.version)?;
+    let fingerprint = content_fingerprint(&root)?;
+    Ok(ResolvedSource {
+        origin: root.display().to_string(),
+        root,
+        fingerprint,
+    })
+}
+
+/// Resolve one selected external module. Cargo does the actual Git and registry
+/// resolution, so configured private registries and Cargo credentials keep
+/// using Cargo's normal credential providers.
+pub fn resolve(
+    spec: &ExternalModule,
+    recipe_dir: &Path,
+    cache: &Path,
+) -> Result<ResolvedSource, String> {
+    check_source(spec)?;
     if let Some(path) = &spec.path {
-        let candidate = if path.is_absolute() {
-            path.clone()
-        } else {
-            recipe_dir.join(path)
-        };
-        let root = fs::canonicalize(&candidate).map_err(|error| {
-            format!(
-                "cannot resolve local source {}: {error}",
-                candidate.display()
-            )
-        })?;
-        if !root.is_dir() {
-            return Err(format!(
-                "local source is not a directory: {}",
-                root.display()
-            ));
-        }
-        reject_symlinks_outside(&root)?;
-        verify_package(&root, spec.package.as_deref(), &spec.version)?;
-        let fingerprint = content_fingerprint(&root)?;
-        return Ok(ResolvedSource {
-            origin: root.display().to_string(),
-            root,
-            fingerprint,
-        });
+        return resolve_local(spec, path, recipe_dir);
     }
 
     let (manifest, temp) = cargo_manifest(spec, cache)?;
@@ -769,7 +782,7 @@ mod tests {
             &temp.0.join("cache"),
         )
         .unwrap();
-        assert_eq!(source.root.join("Cargo.toml").is_file(), true);
+        assert!(source.root.join("Cargo.toml").is_file());
         assert_eq!(source.origin, format!("file://{}", repository.display()));
         assert_eq!(source.fingerprint.len(), 64);
     }

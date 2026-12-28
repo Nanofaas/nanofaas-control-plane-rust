@@ -232,7 +232,7 @@ async fn structured_upstream_json_keeps_its_wire_spelling() {
         .await;
         assert_eq!(response.status, 200);
         let envelope: BTreeMap<String, Box<RawValue>> =
-            serde_json::from_str(&response.text()).unwrap();
+            serde_json::from_str(response.text()).unwrap();
         assert_eq!(envelope["output"].get(), document, "marked={marked}");
     }
 }
