@@ -193,6 +193,8 @@ pub mod state;
 pub(crate) mod text_charset;
 #[path = "core/observability/timer.rs"]
 pub(crate) mod timer;
+#[path = "core/observability/usage_timeline.rs"]
+mod usage_timeline;
 #[path = "shared/utc_time.rs"]
 mod utc_time;
 

@@ -5,8 +5,9 @@
 
 use crate::config::LogLevel;
 use crate::log_event::single_line;
-use crate::metric_history::{Configuration, LATE};
+use crate::metric_history::Configuration;
 use crate::prometheus::{Collecting, Exposition, MetricSource, Sample, Series, collected};
+use crate::usage_timeline::{UsageTimeline, WAIT};
 use nanofaas_core_api::metrics::{Family, Level};
 use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,9 +56,7 @@ pub(crate) type Ask = Box<dyn Fn(String, Instant) -> Answer + Send + Sync>;
 /// The last reading of a function.
 #[derive(Default)]
 struct Usage {
-    cpu_by_replica: HashMap<String, f64>,
-    /// Absent until the first complete reading.
-    cpu_seconds: Option<f64>,
+    timeline: UsageTimeline,
     /// Of all replicas, and of the one that uses most. Unknown when one is missing.
     memory: Option<(u64, u64)>,
     measured: usize,
@@ -72,11 +71,13 @@ pub(crate) struct FunctionUsageMetrics {
     unmeasured: Mutex<BTreeSet<String>>,
 }
 
+/// What a reading adds to the history.
 #[derive(Default)]
 pub(crate) struct Reading {
-    /// What belongs in the history: complete readings that ended soon enough to be of this
-    /// moment, and the limits.
-    pub(crate) samples: HashMap<Series, Sample>,
+    /// The values that became known, by the tick they are of.
+    pub(crate) known: BTreeMap<u64, HashMap<Series, Sample>>,
+    /// The oldest tick each series is still unknown at.
+    pub(crate) awaited: HashMap<Series, u64>,
     pub(crate) log: Vec<(LogLevel, String)>,
 }
 
@@ -89,50 +90,62 @@ impl FunctionUsageMetrics {
         }
     }
 
-    /// Reads every function and publishes the result.
-    pub(crate) async fn read(&self, functions: &HashMap<String, Configuration>) -> Reading {
+    /// Reads every function at a tick of the history and publishes the result.
+    pub(crate) async fn read(
+        &self,
+        tick: u64,
+        functions: &HashMap<String, Configuration>,
+    ) -> Reading {
         let managed = functions.iter().filter_map(|(name, configuration)| {
             let backend = configuration.backend.as_ref()?;
             Some((name, backend, configuration))
         });
         let mut answers = self.answers(managed.clone().map(|it| it.0.clone())).await;
-        let (mut samples, mut log) = (HashMap::new(), Vec::new());
+        let mut reading = Reading::default();
+        reading.known.insert(tick, HashMap::new());
         let mut usages = self.usages.lock().unwrap_or_else(PoisonError::into_inner);
         usages.retain(|name, _| functions.get(name).is_some_and(|it| it.backend.is_some()));
         for (name, backend, configuration) in managed {
             let usage = usages.entry(name.clone()).or_default();
-            let kept = self.record(usage, name, backend, answers.remove(name), &mut log);
+            self.update(
+                usage,
+                tick,
+                name,
+                backend,
+                answers.remove(name),
+                &mut reading.log,
+            );
             usage.cpu_limit = configuration.cpu_limit;
             usage.memory_limit = configuration
                 .memory_limit_mib
                 .map(|it| f64::from(it) * MEBIBYTE);
-            for (metric, value) in usage.values() {
-                if let Some(value) = value
-                    && (kept || metric == CPU_LIMIT || metric == MEMORY_LIMIT)
-                {
-                    let counter = metric == CPU;
-                    samples.insert(
-                        Series::new(metric, &[("function", name)]),
-                        Sample { value, counter },
-                    );
+            let limits = [
+                (CPU_LIMIT, usage.cpu_limit),
+                (MEMORY_LIMIT, usage.memory_limit),
+            ];
+            for (metric, value) in limits {
+                if let Some(value) = value {
+                    reading.add(tick, metric, name, value);
                 }
             }
+            usage.settle(tick, name, &mut reading);
         }
-        Reading { samples, log }
+        reading
     }
 
-    /// Adds one answer to the usage of its function. True when the answer came in time
-    /// for the history.
-    fn record(
+    /// Adds one answer to the usage of its function.
+    fn update(
         &self,
         usage: &mut Usage,
+        tick: u64,
         name: &str,
         backend: &str,
-        answer: Option<(Option<FunctionUsage>, Duration)>,
+        answer: Option<Option<FunctionUsage>>,
         log: &mut Vec<(LogLevel, String)>,
-    ) -> bool {
+    ) {
+        usage.timeline.forget_from(tick);
         match answer {
-            Some((None, _)) => {
+            Some(None) => {
                 usage.unknown(0);
                 let mut unmeasured = self
                     .unmeasured
@@ -143,52 +156,24 @@ impl FunctionUsageMetrics {
                         "The backend {backend} does not report the CPU and memory of its functions"
                     )));
                 }
-                false
             }
-            Some((Some(answer), after)) if answer.missing.is_none() => {
-                usage.add(&answer.replicas);
-                let kept = after <= LATE;
-                if !kept {
-                    log.push((LogLevel::Debug, format!(
-                        "The CPU and memory of function {} came after {} ms: too late for the history",
-                        single_line(name), after.as_millis()
-                    )));
-                }
-                kept
-            }
+            Some(Some(answer)) if answer.missing.is_none() => usage.add(tick, &answer.replicas),
             incomplete => {
-                let answer = incomplete
-                    .and_then(|(answer, _)| answer)
-                    .unwrap_or_else(|| {
-                        FunctionUsage::unavailable(format!(
-                            "no answer in {} ms",
-                            TIMEOUT.as_millis()
-                        ))
-                    });
+                let answer = incomplete.flatten().unwrap_or_else(|| {
+                    FunctionUsage::unavailable(format!("no answer in {} ms", TIMEOUT.as_millis()))
+                });
                 usage.unknown(answer.replicas.len());
-                if !std::mem::replace(&mut usage.failing, true) {
-                    log.push((
-                        LogLevel::Warn,
-                        format!(
-                            "The CPU and memory of function {} are unknown: {}",
-                            single_line(name),
-                            single_line(&answer.missing.unwrap_or_default())
-                        ),
-                    ));
-                }
-                false
+                usage.warn(name, &answer.missing.unwrap_or_default(), log);
             }
         }
     }
 
-    /// The answer for each function, and how long it took. The ones that never came are
-    /// missing.
+    /// The answer for each function. The ones that never came are missing.
     async fn answers(
         &self,
         functions: impl Iterator<Item = String>,
-    ) -> HashMap<String, (Option<FunctionUsage>, Duration)> {
-        let started = Instant::now();
-        let deadline = started + TIMEOUT;
+    ) -> HashMap<String, Option<FunctionUsage>> {
+        let deadline = Instant::now() + TIMEOUT;
         let turns = Arc::new(Semaphore::new(AT_A_TIME));
         let mut asked = JoinSet::new();
         for name in functions {
@@ -196,7 +181,7 @@ impl FunctionUsageMetrics {
             asked.spawn(async move {
                 let _turn = turns.acquire().await;
                 let answer = ask(name.clone(), deadline).await;
-                (name, (answer, started.elapsed()))
+                (name, answer)
             });
         }
         let mut answers = HashMap::new();
@@ -207,29 +192,60 @@ impl FunctionUsageMetrics {
     }
 }
 
+impl Reading {
+    fn add(&mut self, tick: u64, metric: &'static str, function: &str, value: f64) {
+        let sample = Sample {
+            value,
+            counter: metric == CPU,
+        };
+        let samples = self.known.entry(tick).or_default();
+        samples.insert(Series::new(metric, &[("function", function)]), sample);
+    }
+}
+
 impl Usage {
-    fn add(&mut self, replicas: &[ReplicaUsage]) {
-        // The first reading is where counting starts. Adding what running replicas had used
-        // before would make Prometheus see it all again after every restart of the control
-        // plane.
-        let first = self.cpu_seconds.is_none();
-        let mut total = self.cpu_seconds.unwrap_or_default();
-        for replica in replicas {
-            let now = replica.cpu_seconds;
-            let known = self.cpu_by_replica.get(&replica.replica_id).copied();
-            let before = known.unwrap_or(if first { now } else { 0.0 });
-            // A replica that restarted counts from zero again.
-            total += if now >= before { now - before } else { now };
+    /// Gives the history the totals that became known.
+    fn settle(&mut self, now: u64, function: &str, reading: &mut Reading) {
+        while let Some((tick, total)) = self.timeline.next(now) {
+            let Some(total) = total else {
+                let reason = format!("no measurement in {} seconds", WAIT.as_secs());
+                self.warn(function, &reason, &mut reading.log);
+                continue;
+            };
+            self.failing = false;
+            for (metric, value) in [
+                (CPU, total.cpu_seconds),
+                (MEMORY, total.memory_bytes),
+                (MEMORY_MAX, total.memory_max_bytes),
+                (MEASURED, total.replicas as f64),
+            ] {
+                reading.add(tick, metric, function, value);
+            }
         }
-        let by_replica = replicas
-            .iter()
-            .map(|it| (it.replica_id.clone(), it.cpu_seconds));
-        self.cpu_by_replica = by_replica.collect();
-        self.cpu_seconds = Some(total);
+        if let Some(oldest) = self.timeline.awaited() {
+            let series = [CPU, MEMORY, MEMORY_MAX, MEASURED]
+                .map(|metric| (Series::new(metric, &[("function", function)]), oldest));
+            reading.awaited.extend(series);
+        }
+    }
+
+    /// Once, until it works again.
+    fn warn(&mut self, function: &str, reason: &str, log: &mut Vec<(LogLevel, String)>) {
+        if !std::mem::replace(&mut self.failing, true) {
+            let message = format!(
+                "The CPU and memory of function {} are unknown: {}",
+                single_line(function),
+                single_line(reason)
+            );
+            log.push((LogLevel::Warn, message));
+        }
+    }
+
+    fn add(&mut self, tick: u64, replicas: &[ReplicaUsage]) {
+        self.timeline.add(tick, replicas);
         let memory = || replicas.iter().map(|it| it.memory_bytes);
         self.memory = Some((memory().sum(), memory().max().unwrap_or_default()));
         self.measured = replicas.len();
-        self.failing = false;
     }
 
     fn unknown(&mut self, measured: usize) {
@@ -243,7 +259,7 @@ impl Usage {
             (all as f64, largest as f64)
         });
         [
-            (CPU, self.cpu_seconds),
+            (CPU, self.timeline.cpu_seconds()),
             (MEMORY, Some(memory)),
             (MEMORY_MAX, Some(largest)),
             (MEASURED, Some(self.measured as f64)),
@@ -274,12 +290,14 @@ impl MetricSource for FunctionUsageMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metric_history::at;
     use crate::prometheus::read;
     use std::future::{pending, ready};
     use tokio::sync::Barrier;
     use tokio::time::sleep;
 
     const DOCKER: &str = "container-local";
+    const T: u64 = 120_000;
 
     type Values = BTreeMap<&'static str, f64>;
 
@@ -293,12 +311,21 @@ mod tests {
         }
     }
 
+    /// Measured at T, or at the tick it is given for by [`Fixture::read_when`].
     fn used(replica_id: &str, cpu_seconds: f64, memory_bytes: u64) -> ReplicaUsage {
         ReplicaUsage {
             replica_id: replica_id.to_owned(),
+            at: at(T),
             cpu_seconds,
             memory_bytes,
         }
+    }
+
+    /// Three seconds before.
+    fn stale(cpu_seconds: f64, memory_bytes: u64) -> Option<FunctionUsage> {
+        let mut replica = used("a", cpu_seconds, memory_bytes);
+        replica.at -= Duration::from_secs(3);
+        all([replica])
     }
 
     fn all<const N: usize>(replicas: [ReplicaUsage; N]) -> Option<FunctionUsage> {
@@ -318,6 +345,8 @@ mod tests {
         functions: HashMap<String, Configuration>,
         metrics: Arc<FunctionUsageMetrics>,
         log: Vec<(LogLevel, String)>,
+        /// The next one. Docker measures when it is asked.
+        tick: u64,
     }
 
     impl Fixture {
@@ -342,25 +371,57 @@ mod tests {
                 functions: [("f".to_owned(), managed(Some(0.5), Some(256)))].into(),
                 metrics: Arc::new(FunctionUsageMetrics::new(Box::new(ask))),
                 log: Vec::new(),
+                tick: T,
             }
         }
 
-        /// What the history is given for `f`.
+        /// What the history is given at once of `f` at the tick it is asked for.
         async fn read(&mut self) -> Values {
-            let reading = self.metrics.read(&self.functions).await;
+            let tick = self.tick;
+            self.reading().await.0.remove(&tick).unwrap_or_default()
+        }
+
+        /// What becomes known of `f` for each tick, and the oldest tick still unknown.
+        async fn reading(&mut self) -> (BTreeMap<u64, Values>, Option<u64>) {
+            let reading = self.metrics.read(self.tick, &self.functions).await;
+            self.tick += 3;
             self.log = reading.log;
-            let samples = reading.samples.into_iter();
-            samples
-                .filter(|(series, _)| series.labels["function"] == "f")
-                .map(|(series, sample)| {
+            let f = |series: &Series| series.labels["function"] == "f";
+            let values = |samples: HashMap<Series, Sample>| {
+                let samples = samples.into_iter().filter(|(series, _)| f(series));
+                let samples = samples.map(|(series, sample)| {
                     assert_eq!(sample.counter, series.name == CPU, "{}", series.name);
                     (name(&series), sample.value)
-                })
-                .collect()
+                });
+                samples.collect()
+            };
+            let known = reading.known.into_iter();
+            let awaited = BTreeMap::from_iter(
+                reading
+                    .awaited
+                    .iter()
+                    .filter(|(series, _)| f(series))
+                    .map(|(series, tick)| (name(series), *tick)),
+            );
+            let oldest = awaited.values().next().copied();
+            if let Some(tick) = oldest {
+                let all = [CPU, MEMORY, MEMORY_MAX, MEASURED].map(|name| (name, tick));
+                assert_eq!(awaited, all.into());
+            }
+            (known.map(|(tick, it)| (tick, values(it))).collect(), oldest)
+        }
+
+        /// Measured as long after the tick as the answer is after T.
+        fn answer(&mut self, mut answer: Option<FunctionUsage>) {
+            for replica in answer.iter_mut().flat_map(|it| &mut it.replicas) {
+                replica.at = replica.at + Duration::from_secs((720 + self.tick - T) * 5)
+                    - Duration::from_secs(3600);
+            }
+            *self.answer.lock().unwrap() = answer;
         }
 
         async fn read_when(&mut self, answer: Option<FunctionUsage>) -> Values {
-            *self.answer.lock().unwrap() = answer;
+            self.answer(answer);
             self.read().await
         }
 
@@ -375,7 +436,7 @@ mod tests {
         async fn published(&self) -> Values {
             let names = FAMILIES.iter().map(|family| family.name.to_owned());
             let sources = [Arc::clone(&self.metrics) as _];
-            let samples = read(&sources, &names.collect(), LATE).await;
+            let samples = read(&sources, &names.collect(), Duration::from_secs(1)).await;
             let samples = samples.into_iter();
             samples
                 .filter(|(series, _)| series.labels["function"] == "f")
@@ -546,8 +607,9 @@ mod tests {
 
     /// The names of the functions `f` measured.
     async fn measured(f: &Fixture) -> Vec<String> {
-        let samples = f.metrics.read(&f.functions).await.samples;
-        let mut names = Vec::from_iter(samples.into_keys().filter(|it| it.name == CPU));
+        let mut known = f.metrics.read(T, &f.functions).await.known;
+        let samples = known.remove(&T).unwrap().into_keys();
+        let mut names = Vec::from_iter(samples.filter(|it| it.name == CPU));
         names.sort_by(|left, right| left.labels.cmp(&right.labels));
         let names = names.into_iter();
         names
@@ -594,7 +656,7 @@ mod tests {
         for name in ["stuck", "bug"] {
             f.functions.insert(name.to_owned(), managed(None, None));
         }
-        let log = f.metrics.read(&f.functions).await.log;
+        let log = f.metrics.read(T, &f.functions).await.log;
         assert_eq!(log.len(), 2);
         for (_, reason) in log {
             assert!(reason.ends_with("no answer in 4000 ms"), "{reason}");
@@ -624,21 +686,68 @@ mod tests {
     }
 
     /// The total is right whenever it is read, but a row says exactly from when to when.
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_answer_is_published_and_not_kept() {
-        let mut f = Fixture::asking(|_, _| {
-            Box::pin(async {
-                sleep(LATE + Duration::from_millis(1)).await;
-                all([used("a", 1.0, 5)])
-            })
-        });
-        assert_eq!(f.read().await, LIMITS.into());
+    #[tokio::test]
+    async fn what_was_measured_at_another_moment_is_published_and_waits_for_the_next_measurement() {
+        let mut f = Fixture::new();
+        f.answer(stale(10.0, 100));
+        let (known, awaited) = f.reading().await;
+        assert_eq!(known, [(T, LIMITS.into())].into());
+        assert_eq!(awaited, Some(T));
         let published = f.published().await;
-        assert_eq!(
-            (published[CPU], published[MEMORY], published[MEASURED]),
-            (0.0, 5.0, 1.0)
-        );
-        assert_eq!(f.log.len(), 1);
-        assert_eq!(f.log[0].0, LogLevel::Debug);
+        let values = [CPU, MEMORY, MEASURED].map(|name| published[name]);
+        assert_eq!(values, [0.0, 100.0, 1.0]);
+
+        f.answer(stale(25.0, 400));
+        let (known, awaited) = f.reading().await;
+        let expected = [
+            (CPU, 3.0),
+            (MEMORY, 160.0),
+            (MEMORY_MAX, 160.0),
+            (MEASURED, 1.0),
+        ];
+        assert_eq!(known[&T], expected.into());
+        assert_eq!(awaited, Some(T + 3));
+        let published = f.published().await;
+        assert_eq!((published[CPU], published[MEMORY]), (15.0, 400.0));
+    }
+
+    #[tokio::test]
+    async fn a_failed_reading_leaves_the_tick_before_waiting() {
+        let mut f = Fixture::new();
+        f.answer(stale(10.0, 100));
+        f.reading().await;
+        f.answer(unavailable("no answer"));
+        assert_eq!(f.reading().await.1, Some(T));
+        f.answer(stale(40.0, 100));
+        let (known, awaited) = f.reading().await;
+        assert_eq!(known[&T][CPU], 3.0);
+        assert!(!known.contains_key(&(T + 3)));
+        assert_eq!(awaited, Some(T + 6));
+    }
+
+    /// Rows end where the oldest unknown tick is, so it cannot be waited for without end.
+    #[tokio::test]
+    async fn a_tick_is_unknown_after_half_a_minute_without_a_measurement() {
+        let mut f = Fixture::new();
+        f.answer(stale(10.0, 100));
+        assert_eq!(f.reading().await.1, Some(T));
+        assert_eq!(f.reading().await.1, Some(T));
+        assert_eq!(f.log, []);
+        let (known, awaited) = f.reading().await;
+        assert_eq!(Vec::from_iter(known.into_keys()), [T + 6]);
+        assert_eq!(awaited, Some(T + 3));
+        let warning = "The CPU and memory of function f are unknown: no measurement in 30 seconds";
+        assert_eq!(f.log, [(LogLevel::Warn, warning.to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_clock_set_back_leaves_no_tick_waiting_in_the_future() {
+        let mut f = Fixture::new();
+        f.answer(stale(10.0, 100));
+        f.reading().await;
+        f.tick = T - 720;
+        f.answer(stale(11.0, 100));
+        assert_eq!(f.reading().await.1, Some(T - 720));
+        assert_eq!(f.published().await[CPU], 1.0);
     }
 }

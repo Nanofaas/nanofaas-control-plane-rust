@@ -1,10 +1,14 @@
 //! What the replicas of a function use, as a provider reports it.
 
+use std::time::SystemTime;
+
 /// What one replica has used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplicaUsage {
     /// Changes when the replica is replaced, not when it restarts.
     pub replica_id: String,
+    /// When it was measured, which may be well before it was asked for.
+    pub at: SystemTime,
     /// Since the replica started: it goes back to zero at a restart.
     pub cpu_seconds: f64,
     /// In use, without the file cache the kernel can drop at once.

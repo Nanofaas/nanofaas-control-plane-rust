@@ -5,9 +5,9 @@
 
 use crate::prometheus::{Labels, Sample, Series};
 use nanofaas_core_api::metrics::increase;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How often the metrics are read.
 pub(crate) const TICK_SECONDS: u64 = 5;
@@ -60,6 +60,21 @@ struct Readings {
     values: Box<[f64]>,
     counter: bool,
     written: u64,
+    /// The oldest tick at which it is unknown and may still become known.
+    awaited: Option<u64>,
+}
+
+impl Readings {
+    fn put(&mut self, tick: u64, sample: Sample) {
+        self.values[slot(tick)] = sample.value;
+        self.counter = sample.counter;
+        self.written = self.written.max(tick);
+    }
+
+    /// Whether no row has reached that tick: the clock may have been set back.
+    fn unseen(&self, tick: u64, newest: Option<u64>) -> bool {
+        newest.is_none_or(|newest| tick > newest) || self.awaited.is_some_and(|it| tick >= it)
+    }
 }
 
 type Functions = Arc<HashMap<String, Arc<Configuration>>>;
@@ -126,29 +141,9 @@ impl MetricHistory {
         });
         kept.size = kept.series.values().map(HashMap::len).sum();
         for (series, sample) in samples {
-            let known = kept.series.get(&series.name);
-            if !known.is_some_and(|by_labels| by_labels.contains_key(&series.labels)) {
-                if kept.size >= MAX_SERIES {
-                    if !std::mem::replace(&mut kept.full, true) {
-                        warning = Some(format!(
-                            "The metrics history already keeps {MAX_SERIES} series: {} and any \
-                             other new one is left out",
-                            series.name
-                        ));
-                    }
-                    continue;
-                }
-                kept.size += 1;
+            if let Some(readings) = kept.readings(series, &mut warning) {
+                readings.put(tick, sample);
             }
-            let by_labels = kept.series.entry(series.name).or_default();
-            let readings = by_labels.entry(series.labels).or_insert_with(|| Readings {
-                values: vec![f64::NAN; SLOTS].into(),
-                counter: false,
-                written: 0,
-            });
-            readings.values[slot] = sample.value;
-            readings.counter = sample.counter;
-            readings.written = tick;
         }
         if kept.slots.is_empty() {
             kept.first = tick;
@@ -171,8 +166,49 @@ impl MetricHistory {
         warning
     }
 
-    /// The rows of `period` up to the last reading, from the oldest. Each starts on a multiple
-    /// of `step`, so the same row asked twice has the same values.
+    /// Adds what became known of earlier ticks, and says from which tick on each series is
+    /// still unknown: no row reaches it until then, so a row never changes. To be called before
+    /// [`Self::record`] for the same tick, or a reader in between would see that tick without a
+    /// value. Returns what to log.
+    pub(crate) fn complete(
+        &self,
+        known: BTreeMap<u64, HashMap<Series, Sample>>,
+        awaited: HashMap<Series, u64>,
+    ) -> Option<String> {
+        let mut kept = self.kept();
+        let kept = &mut *kept;
+        let (newest, mut warning) = (kept.last, None);
+        for (tick, samples) in known {
+            if kept.functions(tick).is_none() {
+                continue;
+            }
+            for (series, sample) in samples {
+                let by_labels = kept.series.get_mut(&series.name);
+                if let Some(readings) = by_labels.and_then(|it| it.get_mut(&series.labels))
+                    && readings.unseen(tick, newest)
+                {
+                    readings.put(tick, sample);
+                }
+            }
+        }
+        let mut still = awaited;
+        still.retain(|series, tick| {
+            kept.readings(series.clone(), &mut warning)
+                .is_some_and(|it| it.unseen(*tick, newest))
+        });
+        let all = kept.series.values_mut().flat_map(HashMap::values_mut);
+        all.for_each(|readings| readings.awaited = None);
+        for (series, tick) in still {
+            if let Some(readings) = kept.readings(series, &mut warning) {
+                readings.awaited = Some(tick);
+                readings.written = readings.written.max(tick);
+            }
+        }
+        warning
+    }
+
+    /// The rows of `period` up to the last reading of every name, from the oldest. Each starts
+    /// on a multiple of `step`, so the same row asked twice has the same values.
     pub(crate) fn rows(
         &self,
         names: &[String],
@@ -198,7 +234,8 @@ impl MetricHistory {
             )));
         };
         let length = step / TICK_SECONDS;
-        let end = last / length * length;
+        let awaited = columns.iter().flatten().filter_map(|it| it.awaited).min();
+        let end = awaited.map_or(last, |tick| last.min(tick.saturating_sub(1))) / length * length;
         let count = period / TICK_SECONDS / length;
         let starts = (1..=count).rev().map(|back| end.checked_sub(back * length));
         let function = asked.get(FUNCTION).map(String::as_str);
@@ -211,6 +248,31 @@ impl MetricHistory {
 }
 
 impl Kept {
+    /// Makes room for a new series, if there is any left.
+    fn readings(&mut self, series: Series, warning: &mut Option<String>) -> Option<&mut Readings> {
+        let known = self.series.get(&series.name);
+        if !known.is_some_and(|by_labels| by_labels.contains_key(&series.labels)) {
+            if self.size >= MAX_SERIES {
+                if !std::mem::replace(&mut self.full, true) {
+                    *warning = Some(format!(
+                        "The metrics history already keeps {MAX_SERIES} series: {} and any \
+                         other new one is left out",
+                        series.name
+                    ));
+                }
+                return None;
+            }
+            self.size += 1;
+        }
+        let by_labels = self.series.entry(series.name).or_default();
+        Some(by_labels.entry(series.labels).or_insert_with(|| Readings {
+            values: vec![f64::NAN; SLOTS].into(),
+            counter: false,
+            written: 0,
+            awaited: None,
+        }))
+    }
+
     fn functions(&self, tick: u64) -> Option<&HashMap<String, Arc<Configuration>>> {
         let (held, functions) = self.slots.get(slot(tick))?;
         (*held == tick).then_some(&**functions)
@@ -289,6 +351,10 @@ impl Kept {
             "{name} has more than one series: add {missing}"
         )))
     }
+}
+
+pub(crate) fn at(tick: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(tick * TICK_SECONDS)
 }
 
 fn slot(tick: u64) -> usize {
@@ -621,6 +687,101 @@ mod tests {
         let asked = history.ask("calls_total,depth", &labels, 600, 5);
         let message = "No reading of calls_total, depth with labels {function=g, path=sync}";
         assert_eq!(asked, Err(RowsError::NoSeries(message.to_owned())));
+    }
+
+    /// Values of the series `cpu` of `f`.
+    fn cpu<T: Copy>(value: T) -> HashMap<Series, T> {
+        [(Series::new("cpu", F), value)].into()
+    }
+
+    fn total(value: f64) -> HashMap<Series, Sample> {
+        cpu(Sample {
+            value,
+            counter: true,
+        })
+    }
+
+    impl Fixture {
+        /// Of `cpu`, what is known of earlier ticks and the tick from which it is awaited.
+        fn complete(&self, known: Option<(u64, f64)>, awaited: Option<u64>) {
+            let known = known.map(|(tick, value)| (tick, total(value)));
+            let known = known.into_iter().collect();
+            let awaited = awaited.map(cpu).unwrap_or_default();
+            assert_eq!(self.0.complete(known, awaited), None);
+        }
+
+        fn ends(&self, names: &str) -> Vec<u64> {
+            let rows = self.ask(names, F, 600, 15).unwrap();
+            rows.iter().map(|row| row.to / 5).collect()
+        }
+    }
+
+    #[test]
+    fn a_row_ends_before_a_tick_that_is_still_unknown() {
+        let history = Fixture::default();
+        for tick in [T, T + 3, T + 6] {
+            history.complete(None, (tick >= T + 3).then_some(T + 3));
+            history.calls(tick, 1.0);
+        }
+        assert_eq!(history.ends("calls_total"), [T + 3, T + 6]);
+        assert!(history.ends("cpu").is_empty(), "the first value is awaited");
+        assert!(history.ends("calls_total,cpu").is_empty());
+    }
+
+    #[test]
+    fn a_value_known_later_adds_rows_and_changes_none() {
+        let history = Fixture::default();
+        let mut seen: Vec<Row> = Vec::new();
+        for i in 0..12 {
+            let tick = T + 3 * i;
+            // As the kubelet does: at each tick the one before becomes known.
+            let known = i.checked_sub(1).map(|before| (tick - 3, before as f64));
+            history.complete(known, Some(tick));
+            history.calls(tick, i as f64);
+            let rows = history.ask("calls_total,cpu", F, 600, 15).unwrap();
+            assert_eq!(rows.len() as u64, i.saturating_sub(1));
+            assert_eq!(rows[..seen.len()], seen);
+            seen = rows;
+        }
+        assert!(seen.iter().all(|row| row.values == [Some(1.0), Some(1.0)]));
+    }
+
+    #[test]
+    fn a_tick_given_up_is_unknown() {
+        let history = Fixture::default();
+        history.complete(None, Some(T));
+        history.calls(T, 0.0);
+        history.complete(None, Some(T + 3));
+        history.calls(T + 3, 1.0);
+        history.complete(Some((T + 3, 5.0)), None);
+        history.calls(T + 6, 2.0);
+        let rows = history.ask("cpu", F, 600, 15).unwrap();
+        assert_eq!(firsts(&rows), [None, None]);
+    }
+
+    /// Someone may have read it already.
+    #[test]
+    fn a_tick_that_is_not_awaited_never_changes() {
+        let history = Fixture::default();
+        for (tick, value) in [(T, 1.0), (T + 3, 2.0)] {
+            let functions = [("f".to_owned(), V1)].into();
+            history.0.record(tick, total(value), functions);
+        }
+        history.complete(Some((T + 3, 9.0)), Some(T));
+        let rows = history.ask("cpu", F, 600, 15).unwrap();
+        assert_eq!(firsts(&rows), [Some(1.0)]);
+    }
+
+    #[test]
+    fn a_value_for_a_tick_no_longer_kept_is_ignored() {
+        let history = Fixture::default();
+        history.complete(None, Some(T));
+        history.calls(T, 0.0);
+        history.calls(T + 240, 1.0);
+        history.complete(Some((T, 9.0)), None);
+        history.calls(T + 243, 2.0);
+        let rows = history.ask("calls_total,cpu", F, 600, 15).unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|row| row.values[1].is_none()));
     }
 
     /// Two hundred functions whose limits change at every tick would fill the memory with copies.

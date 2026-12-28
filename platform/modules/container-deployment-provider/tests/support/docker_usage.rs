@@ -9,13 +9,14 @@ use axum::{body::Body, http::Request};
 use nanofaas_core_api::metrics::Level;
 use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 use tower::ServiceExt;
 
 fn used(replica_id: &str, cpu_seconds: f64, memory_bytes: u64) -> ReplicaUsage {
     ReplicaUsage {
         replica_id: replica_id.to_owned(),
+        at: SystemTime::UNIX_EPOCH,
         cpu_seconds,
         memory_bytes,
     }
@@ -30,7 +31,13 @@ fn answer(cpu_seconds: u64) -> ResponseSpec {
 async fn read(statistics: ResponseSpec) -> Result<ReplicaUsage, String> {
     let fake = FakeDocker::start(vec![version_response(), statistics]).await;
     let engine = DockerEngineClient::connect(fake.socket()).await.unwrap();
-    let usage = DockerRuntime::from(engine).usage("id-1").await;
+    let started = SystemTime::now();
+    let mut usage = DockerRuntime::from(engine).usage("id-1").await;
+    if let Ok(usage) = &mut usage {
+        // Docker measures when it is asked.
+        assert!((started..=SystemTime::now()).contains(&usage.at));
+        usage.at = SystemTime::UNIX_EPOCH;
+    }
     let path = "/v1.44/containers/id-1/stats?stream=false&one-shot=true";
     assert_eq!(fake.requests()[1].path, path);
     usage
@@ -98,6 +105,9 @@ async fn two_replicas(statistics: [ResponseSpec; 2], wait: Duration) -> Function
     usage
         .replicas
         .sort_by(|left, right| left.replica_id.cmp(&right.replica_id));
+    for replica in &mut usage.replicas {
+        replica.at = SystemTime::UNIX_EPOCH;
+    }
     runtime.shutdown().await;
     usage
 }
@@ -199,7 +209,9 @@ async fn prometheus_gets_the_usage_of_a_deployed_function() {
     let usage = state
         .function_usage()
         .expect("the advanced profile shows it");
-    let reading = usage.read(&state.metric_configurations()).await;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let tick = now.unwrap().as_secs() / 5;
+    let reading = usage.read(tick, &state.metric_configurations()).await;
     assert!(reading.log.is_empty(), "{:?}", reading.log);
     let text = expose(state.metric_sources(), state.config().metric_selection()).await;
     for line in [
