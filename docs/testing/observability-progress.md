@@ -175,15 +175,16 @@ Every provider reports them, as in Java:
 | Provider | Where the numbers come from | What it needs |
 |---|---|---|
 | `container-deployment-provider`, Docker | The API of Docker, through a Unix socket. With the command-line adapter `docker context inspect` says which one | Nothing |
-| `container-deployment-provider`, Podman | The cgroup of each container | The control plane on the same machine, not inside a container, and cgroup version 2 |
+| `container-deployment-provider`, Podman | The cgroup of each container | The control plane on the same machine, not inside a container, and cgroup version 2. Without root also systemd, or the containers have no cgroup of their own |
 | `containerd-deployment-provider` | containerd | cgroup version 2 |
-| `k8s-deployment-provider` | The kubelet of each node, port 10250 | `get` on `nodes/metrics` for the whole cluster |
+| `k8s-deployment-provider` | The kubelet of each node, port 10250 | `get` on `nodes/metrics` for the whole cluster, and kubelets whose certificate is signed by its authority |
 
 `usage_timeline` works out what a function had used at each multiple of 15 seconds, on the
 line between the measurements before and after it. Docker, Podman and containerd measure when
 they are asked, so the value is known at once. A kubelet answers with its last measurement,
 which can be 20 seconds old, so on Kubernetes the value is known one or two readings later;
-after half a minute it is given up and the row is `null`.
+after half a minute it is given up and the row is `null`. That is also what happens when the
+clocks of a node and of the control plane are more than half a minute apart.
 
 `scripts/function_usage_check.py` of the Java repository compares them with the cgroup of a
 real container, for either server and any provider:

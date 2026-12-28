@@ -16,7 +16,7 @@ use crate::kubernetes_http_fixture::{Fixture, Reply};
 use crate::kubernetes_management_retries_tests::{
     TLS_TEST_CERT_PEM, start_tls_server_with_headers,
 };
-use crate::kubernetes_usage::{KubeletUsageReader, metrics_url};
+use crate::kubernetes_usage::{KubeletUsageReader, MAX_ANSWER_BYTES, metrics_url};
 
 const PODS: &str = "/api/v1/namespaces/functions/pods";
 const METRICS: &str = "/metrics/resource";
@@ -79,7 +79,9 @@ impl Cluster {
     fn run(&mut self, name: &str, function: &str, node: &str) {
         self.pods.push(json!({
             "metadata": {"name": name, "labels": {"app": "nanofaas", "function": function}},
-            "status": {"phase": "Running", "hostIP": node},
+            "status": {"phase": "Running", "hostIP": node, "containerStatuses": [
+                {"name": "proxy", "state": {"running": {}}},
+                {"name": "function", "state": {"running": {"startedAt": "2026-12-28T09:00:00Z"}}}]},
         }));
         self.list();
     }
@@ -220,12 +222,15 @@ pod_cpu_usage_seconds_total{{namespace="functions",pod="a-1"}} 300 {AT_MILLIS}
 #[tokio::test]
 async fn pods_that_do_not_run_or_are_going_away_do_not_count() {
     let mut cluster = Cluster::start().await;
-    for name in ["a-1", "a-2", "a-3"] {
+    for name in ["a-1", "a-2", "a-3", "a-4"] {
         cluster.run(name, "a", "10.0.0.1");
     }
     cluster.pods[0]["status"] = json!({"phase": "Pending"});
     cluster.pods[1]["metadata"]["deletionTimestamp"] = json!("2026-12-28T09:00:00Z");
     cluster.pods[2]["status"]["phase"] = json!("Succeeded");
+    // Its phase stays "Running" between a crash and the next.
+    cluster.pods[3]["status"]["containerStatuses"][1]["state"] =
+        json!({"waiting": {"reason": "CrashLoopBackOff"}});
     cluster.list();
     let reader = cluster.reader().await;
     assert_eq!(read(&reader, "a").await, FunctionUsage::default());
@@ -245,8 +250,46 @@ async fn a_pod_not_measured_yet_is_missing_and_not_zero() {
     assert_eq!(usage.missing.as_deref(), Some(missing));
 }
 
+/// The API server went away in the middle of its answer, and nobody closed the connection.
 #[tokio::test]
-async fn a_node_that_does_not_answer_only_loses_its_own_pods() {
+async fn a_list_of_pods_that_never_ends_is_asked_again() {
+    let mut cluster = Cluster::start().await;
+    cluster.run("a-1", "a", "10.0.0.1");
+    cluster.measure(0, metrics("a-1", 1.5, 5000));
+    let mut reader = cluster.reader().await;
+    reader.shared_for = Duration::ZERO;
+    reader.answer_within = Duration::from_millis(200);
+    let endless = Reply::DelayedJson {
+        code: 200,
+        value: json!({}),
+        delay: Duration::from_secs(60),
+    };
+    cluster.api.set_contains("GET", PODS, endless);
+    let missing = read(&reader, "a").await.missing.unwrap();
+    assert_eq!(
+        missing,
+        "Kubernetes did not list the pods: no answer in time"
+    );
+    cluster.list();
+    let usage = read(&reader, "a").await;
+    assert_eq!(usage, available([used("a-1", 1.5, 5000)]));
+}
+
+#[tokio::test]
+async fn an_answer_too_long_for_a_kubelet_is_not_read_to_the_end() {
+    let mut cluster = Cluster::start().await;
+    cluster.run("a-1", "a", "10.0.0.1");
+    cluster.measure(0, metrics("a-1", 1.5, 5000) + &"#".repeat(MAX_ANSWER_BYTES));
+    let usage = read(&cluster.reader().await, "a").await;
+    let missing = usage.missing.unwrap();
+    assert!(
+        missing.contains("did not finish its answer: length limit exceeded"),
+        "{missing}"
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_does_not_answer_only_loses_its_own_pods_and_long_before_the_deadline() {
     let mut cluster = Cluster::start().await;
     cluster.run("a-1", "a", "10.0.0.1");
     cluster.run("a-2", "a", "10.0.0.2");
@@ -254,21 +297,15 @@ async fn a_node_that_does_not_answer_only_loses_its_own_pods() {
     cluster.measure(0, metrics("a-1", 1.5, 5000) + &metrics("b-1", 7.0, 1000));
     cluster.nodes[1].set_reply(METRICS, Reply::Hold);
     let mut reader = cluster.reader().await;
-    reader.shared_for = Duration::ZERO;
+    reader.answer_within = Duration::from_millis(300);
 
     let start = Instant::now();
-    let soon = start + Duration::from_millis(500);
-    let (a, b) = tokio::join!(reader.usage("a", soon), reader.usage("b", soon));
+    let (a, b) = tokio::join!(read(&reader, "a"), read(&reader, "b"));
     assert!(start.elapsed() < Duration::from_secs(2));
     assert_eq!(b, available([used("b-1", 7.0, 1000)]));
     assert_eq!(a.replicas, [used("a-1", 1.5, 5000)]);
     let missing = "the kubelet of node 10.0.0.2 did not answer in time";
     assert_eq!(a.missing.as_deref(), Some(missing));
-
-    // The question that waits is still the only one.
-    read(&reader, "b").await;
-    let asked = cluster.asked();
-    assert!(asked[1] >= 2 && asked[2] == 1, "{asked:?}");
 }
 
 #[tokio::test]

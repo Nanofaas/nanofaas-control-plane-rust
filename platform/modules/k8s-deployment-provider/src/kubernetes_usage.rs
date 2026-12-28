@@ -2,17 +2,21 @@
 //! every function: they share it when they are read at the same time.
 
 use crate::kubernetes_client::SharedTokenClient;
+use crate::kubernetes_resources::FUNCTION_CONTAINER_NAME;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
+use http_body_util::{BodyExt, Limited};
 use k8s_openapi::api::core::v1::Pod;
+use kube::client::Body;
 use kube::{Api, Client, api::ListParams};
 use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 const PORT: u16 = 10250;
-const ANSWER_WITHIN: Duration = Duration::from_secs(4);
+/// A long line for each container: a node with 250 pods stays far below it.
+pub(crate) const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 
 /// What somebody else may be waiting for too. It goes on when nobody waits.
 type Answer<T> = Shared<BoxFuture<'static, Result<Arc<T>, String>>>;
@@ -28,6 +32,9 @@ struct Snapshot {
 pub(crate) struct KubeletUsageReader {
     /// Shorter than the time between two readings.
     pub(crate) shared_for: Duration,
+    /// Shorter than a reading lasts: the functions with a pod on a node that is silent must not
+    /// keep the others waiting until it is too late.
+    pub(crate) answer_within: Duration,
     pods: Api<Pod>,
     nodes: Client,
     namespace: Arc<str>,
@@ -55,6 +62,7 @@ impl KubeletUsageReader {
     ) -> Self {
         Self {
             shared_for: Duration::from_secs(5),
+            answer_within: Duration::from_secs(3),
             pods: Api::namespaced(client.client(), namespace),
             nodes: client.nodes(),
             namespace: namespace.into(),
@@ -100,19 +108,17 @@ impl KubeletUsageReader {
             .latest
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut before = None;
-        if let Some((taken_at, snapshot)) = &*latest {
-            match snapshot.clone().now_or_never() {
-                Some(taken) if taken_at.elapsed() >= self.shared_for => before = taken.ok(),
-                _ => return snapshot.clone(),
-            }
+        if let Some((taken_at, snapshot)) = &*latest
+            && (taken_at.elapsed() < self.shared_for || snapshot.peek().is_none())
+        {
+            return snapshot.clone();
         }
         let snapshot = share(take(
             self.pods.clone(),
             self.nodes.clone(),
             Arc::clone(&self.namespace),
             Arc::clone(&self.url),
-            before,
+            self.answer_within,
         ));
         *latest = Some((Instant::now(), snapshot.clone()));
         snapshot
@@ -131,13 +137,12 @@ fn share<T: Send + Sync + 'static>(
         .shared()
 }
 
-/// Leaves a node that has not answered yet alone.
 async fn take(
     pods: Api<Pod>,
     nodes: Client,
     namespace: Arc<str>,
     url: Arc<NodeUrl>,
-    before: Option<Arc<Snapshot>>,
+    answer_within: Duration,
 ) -> Result<Snapshot, String> {
     let mut snapshot = Snapshot {
         pods_by_function: HashMap::new(),
@@ -145,10 +150,18 @@ async fn take(
     };
     // Any version is what the API server has in memory: the list costs it nothing.
     let functions = ListParams::default().labels("app=nanofaas").match_any();
-    for pod in pods.list(&functions).await.map_err(|it| why(&it))? {
+    let listed = timeout(answer_within, pods.list(&functions)).await;
+    let listed = listed.map_err(|_| "no answer in time")?;
+    for pod in listed.map_err(|it| why(&it))? {
         let status = pod.status.unwrap_or_default();
-        let running = status.phase.as_deref() == Some("Running");
-        if !running || pod.metadata.deletion_timestamp.is_some() {
+        // The phase of a pod that keeps crashing stays "Running", but no container is measured.
+        let containers = status.container_statuses.iter().flatten();
+        let mut functions = containers.filter(|it| it.name == FUNCTION_CONTAINER_NAME);
+        let running = functions.any(|it| it.state.as_ref().is_some_and(|it| it.running.is_some()));
+        if !running
+            || status.phase.as_deref() != Some("Running")
+            || pod.metadata.deletion_timestamp.is_some()
+        {
             continue;
         }
         let function = pod.metadata.labels.and_then(|mut it| it.remove("function"));
@@ -158,11 +171,11 @@ async fn take(
             continue;
         };
         if !snapshot.usage_by_node.contains_key(&node) {
-            let asked = before.as_ref().and_then(|it| it.usage_by_node.get(&node));
-            let waiting = asked.filter(|it| (*it).clone().now_or_never().is_none());
-            let answer = waiting
-                .cloned()
-                .unwrap_or_else(|| share(ask(nodes.clone(), url(&node), Arc::clone(&namespace))));
+            let answer = ask(nodes.clone(), url(&node), Arc::clone(&namespace));
+            let answer = share(async move {
+                let answer = timeout(answer_within, answer).await;
+                answer.map_err(|_| "did not answer in time")?
+            });
             snapshot.usage_by_node.insert(node.clone(), answer);
         }
         let pods = snapshot.pods_by_function.entry(function).or_default();
@@ -172,26 +185,34 @@ async fn take(
 }
 
 async fn ask(nodes: Client, url: String, namespace: Arc<str>) -> Result<UsageByPod, String> {
-    let request = hyper::Request::get(url).body(Vec::new());
+    let request = hyper::Request::get(url).body(Body::empty());
     let request = request.map_err(|error| format!("cannot be reached: {error}"))?;
-    let answer = tokio::time::timeout(ANSWER_WITHIN, nodes.request_text(request)).await;
-    match answer.map_err(|_| "did not answer in time")? {
-        Ok(metrics) => Ok(read(&metrics, &namespace)),
-        Err(kube::Error::Api(status)) if matches!(status.code, 401 | 403) => Err(
+    let answer = nodes.send(request).await.map_err(|error| {
+        let why = why(&error);
+        if why.contains("invalid peer certificate") {
+            format!("has a certificate this cluster did not sign: {why}")
+        } else {
+            format!("cannot be reached: {why}")
+        }
+    })?;
+    let status = answer.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(
             "refuses to say what its pods use: the service account of the control plane \
              needs 'get' on 'nodes/metrics', which the chart gives with rbac.nodeMetrics"
                 .to_owned(),
-        ),
-        Err(kube::Error::Api(status)) => Err(format!("answered with status {}", status.code)),
-        Err(error) => {
-            let why = why(&error);
-            Err(if why.contains("invalid peer certificate") {
-                format!("has a certificate this cluster did not sign: {why}")
-            } else {
-                format!("cannot be reached: {why}")
-            })
-        }
+        );
     }
+    if !status.is_success() {
+        return Err(format!("answered with status {}", status.as_u16()));
+    }
+    let metrics = Limited::new(answer.into_body(), MAX_ANSWER_BYTES).collect();
+    let metrics = metrics.await;
+    let metrics = metrics.map_err(|error| format!("did not finish its answer: {error}"))?;
+    Ok(read(
+        &String::from_utf8_lossy(&metrics.to_bytes()),
+        &namespace,
+    ))
 }
 
 /// What went wrong first: the errors around it only say that a request failed.

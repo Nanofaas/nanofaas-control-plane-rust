@@ -478,11 +478,16 @@ async fn a_removed_container_is_forgotten() {
 }
 
 #[tokio::test]
-async fn a_container_that_does_not_run_is_an_error() {
+async fn a_container_without_a_cgroup_of_its_own_is_an_error() {
     let podman = Podman::new();
-    let fake = FakeCli::new(vec![FakeResponse::ok(""), FakeResponse::ok("\n")]);
-    let reason = podman.runtime(&fake).usage("a").await.unwrap_err();
-    assert!(reason.contains("not running"), "{reason}");
+    // Rootless Podman without systemd names the cgroup of the session, which holds everything.
+    podman.running("session", 1, 1, 1);
+    let shared = "/user.slice/user@1000.service/libpod-session.scope";
+    for path in ["", shared] {
+        let fake = FakeCli::new(vec![FakeResponse::ok(""), FakeResponse::ok(path)]);
+        let reason = podman.runtime(&fake).usage("a1b2").await.unwrap_err();
+        assert!(reason.contains("no cgroup of its own"), "{reason}");
+    }
 }
 
 #[tokio::test]
@@ -493,7 +498,7 @@ async fn podman_on_another_machine_says_so() {
         FakeResponse::ok("/user.slice/libpod-1.scope"),
     ];
     let fake = FakeCli::new(answers);
-    let reason = podman.runtime(&fake).usage("a").await.unwrap_err();
+    let reason = podman.runtime(&fake).usage("1").await.unwrap_err();
     let cause = "another machine or uses version 1 of cgroups";
     assert!(reason.contains(cause), "{reason}");
 }

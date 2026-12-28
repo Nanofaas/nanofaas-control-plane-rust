@@ -36,7 +36,7 @@ use crate::kubernetes_retry::{
 };
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use hyper::header::{AUTHORIZATION, HeaderValue};
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use k8s_openapi::jiff::Timestamp;
 use kube::Client;
 use kube::Config;
@@ -807,6 +807,8 @@ fn node_client(config: &Config) -> Result<Client, kube::Error> {
     // That is the name of the API server, and no node has it.
     config.tls_server_name = None;
     let nodes = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        // Closes the connections to the nodes that are no longer asked.
+        .pool_timer(TokioTimer::new())
         .build::<_, Body>(config.rustls_https_connector()?);
     Ok(Client::new(nodes, config.default_namespace))
 }

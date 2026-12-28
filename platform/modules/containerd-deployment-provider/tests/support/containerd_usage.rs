@@ -57,7 +57,7 @@ enum Answer {
 }
 
 #[tokio::test]
-async fn only_the_replicas_in_service_are_read_and_the_silent_ones_are_named() {
+async fn the_replicas_that_run_are_read_and_the_silent_ones_are_named() {
     let directory = std::env::temp_dir().join(format!("cd-usage-{}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
     let listener = tokio::net::UnixListener::bind(directory.join("engine.sock")).unwrap();
@@ -67,6 +67,7 @@ async fn only_the_replicas_in_service_are_read_and_the_silent_ones_are_named() {
         ("replica-42", Answer::Measured),
         ("replica-43", Answer::Measured),
         ("replica-44", Answer::Measured),
+        ("replica-45", Answer::Unknown),
     ])));
     let served = Arc::clone(&answers);
     let server = serve_socket_fixture(listener, move |path, body| {
@@ -107,18 +108,23 @@ async fn only_the_replicas_in_service_are_read_and_the_silent_ones_are_named() {
     };
     let mut starting = published_attempt(&config, 43);
     starting.phase = AttemptPhase::Pending;
-    let mut closing = published_attempt(&config, 44);
-    closing.phase = AttemptPhase::Replacing;
+    // One goes on serving when it cannot be closed; the other is no longer there.
+    let [closing, closed] = [44, 45].map(|id| {
+        let mut leaving = published_attempt(&config, id);
+        leaving.phase = AttemptPhase::Replacing;
+        leaving
+    });
     let objects = recorded(BTreeMap::from([
         (1, published_attempt(&config, 41)),
         (2, published_attempt(&config, 42)),
         (3, starting),
         (4, closing),
+        (5, closed),
     ]));
     let enough = Duration::from_secs(5);
 
     let expected = FunctionUsage {
-        replicas: vec![used("replica-41"), used("replica-42")],
+        replicas: ["replica-41", "replica-42", "replica-44"].map(used).into(),
         missing: None,
     };
     assert_eq!(read(&objects, enough).await, expected);
@@ -127,7 +133,7 @@ async fn only_the_replicas_in_service_are_read_and_the_silent_ones_are_named() {
     let start = Instant::now();
     let usage = read(&objects, Duration::from_millis(300)).await;
     assert!(start.elapsed() < Duration::from_millis(1_500));
-    assert_eq!(usage.replicas, [used("replica-41")]);
+    assert_eq!(usage.replicas, ["replica-41", "replica-44"].map(used));
     assert_eq!(
         usage.missing.unwrap(),
         "containerd does not report the usage of container 'replica-42': no answer in time"
@@ -138,7 +144,7 @@ async fn only_the_replicas_in_service_are_read_and_the_silent_ones_are_named() {
         .unwrap()
         .insert("replica-42", Answer::Unknown);
     let usage = read(&objects, enough).await;
-    assert_eq!(usage.replicas, [used("replica-41")]);
+    assert_eq!(usage.replicas, ["replica-41", "replica-44"].map(used));
     let missing = usage.missing.unwrap();
     assert!(missing.contains("no usage for the task"), "{missing}");
 

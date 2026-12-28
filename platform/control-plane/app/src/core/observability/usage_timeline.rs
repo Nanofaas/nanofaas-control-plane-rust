@@ -2,7 +2,7 @@
 //! measures when it wants, the kubelet every 11 to 20 seconds, while a row says exactly from
 //! when to when.
 
-use crate::metric_history::{LATE, TICK_SECONDS, at};
+use crate::metric_history::{KEPT_SECONDS, LATE, TICK_SECONDS, at};
 use nanofaas_execution_runtime::usage::ReplicaUsage;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
@@ -28,7 +28,9 @@ struct Measurement {
 }
 
 struct Replica {
+    /// What it had used at known moments.
     measurements: Vec<Measurement>,
+    cpu_seconds: f64,
     /// What the backend last said, which goes back to zero at a restart.
     counted: f64,
     gone: bool,
@@ -47,8 +49,14 @@ struct Moment {
 pub(crate) struct UsageTimeline {
     replicas: HashMap<String, Replica>,
     cpu_seconds_of_the_gone: f64,
+    /// What the backend last said of a replica that is gone, and when: it may come back.
+    left: HashMap<String, (u64, f64)>,
     started: bool,
     awaited: BTreeMap<u64, Moment>,
+    /// The highest totals given, now and at a tick. The same numbers added in another order may
+    /// give a little less, which would look like a counter that starts again.
+    cpu_seconds: f64,
+    cpu_seconds_at_a_tick: f64,
 }
 
 impl UsageTimeline {
@@ -58,23 +66,34 @@ impl UsageTimeline {
         let mut gone = std::mem::take(&mut self.replicas);
         for usage in usages {
             let known = gone.remove(&usage.replica_id);
+            let before = self
+                .left
+                .remove(&usage.replica_id)
+                .map(|(_, counted)| counted);
             // The first reading is where counting starts. Adding what running replicas had used
             // before would make Prometheus see it all again after every restart of the control
             // plane.
+            let start = if self.started { 0.0 } else { usage.cpu_seconds };
             let mut replica = known.unwrap_or_else(|| Replica {
                 measurements: Vec::new(),
-                counted: if self.started { 0.0 } else { usage.cpu_seconds },
+                cpu_seconds: 0.0,
+                counted: before.unwrap_or(start),
                 gone: false,
             });
-            replica.add(usage);
+            replica.add(usage, now + WAIT);
             replica.forget_before(now - WAIT);
             self.replicas.insert(usage.replica_id.clone(), replica);
         }
-        for replica in gone.values_mut() {
+        for (id, replica) in &mut gone {
             replica.gone = true;
-            self.cpu_seconds_of_the_gone += replica.cpu_seconds();
+            self.cpu_seconds_of_the_gone += replica.cpu_seconds;
+            self.left.insert(id.clone(), (tick, replica.counted));
         }
+        self.left
+            .retain(|_, (then, _)| tick.saturating_sub(*then) * TICK_SECONDS < KEPT_SECONDS);
         self.started = true;
+        let running: f64 = self.replicas.values().map(|it| it.cpu_seconds).sum();
+        self.cpu_seconds = self.cpu_seconds.max(self.cpu_seconds_of_the_gone + running);
         let moment = Moment {
             at: now,
             known: Vec::new(),
@@ -98,7 +117,11 @@ impl UsageTimeline {
     /// compared with.
     pub(crate) fn next(&mut self, now: u64) -> Option<(u64, Option<Total>)> {
         let oldest = self.awaited.first_entry()?;
-        let total = oldest.get().total();
+        let mut total = oldest.get().total();
+        if let Some(total) = &mut total {
+            total.cpu_seconds = total.cpu_seconds.max(self.cpu_seconds_at_a_tick);
+            self.cpu_seconds_at_a_tick = total.cpu_seconds;
+        }
         let waited = now.saturating_sub(*oldest.key()) * TICK_SECONDS;
         (total.is_some() || waited >= WAIT.as_secs()).then(|| (oldest.remove_entry().0, total))
     }
@@ -116,34 +139,32 @@ impl UsageTimeline {
     /// By the last measurement of each replica. It never goes down; absent before the first
     /// reading.
     pub(crate) fn cpu_seconds(&self) -> Option<f64> {
-        let running: f64 = self.replicas.values().map(Replica::cpu_seconds).sum();
-        self.started
-            .then_some(self.cpu_seconds_of_the_gone + running)
+        self.started.then_some(self.cpu_seconds)
     }
 }
 
 impl Replica {
-    fn cpu_seconds(&self) -> f64 {
-        self.measurements.last().map_or(0.0, |it| it.cpu_seconds)
-    }
-
-    fn add(&mut self, usage: &ReplicaUsage) {
+    /// A measurement after `latest` comes from a clock that is wrong: when that moment comes,
+    /// it would say too little.
+    fn add(&mut self, usage: &ReplicaUsage, latest: SystemTime) {
         let now = usage.cpu_seconds;
         let more = if now >= self.counted {
             now - self.counted
         } else {
             now
         };
-        let cpu_seconds = self.cpu_seconds() + more;
+        self.cpu_seconds += more;
         self.counted = now;
         // The same measurement again, or a clock set back: what it said to be later is at no
         // known moment.
         self.measurements.retain(|it| it.at < usage.at);
-        self.measurements.push(Measurement {
-            at: usage.at,
-            cpu_seconds,
-            memory_bytes: usage.memory_bytes as f64,
-        });
+        if usage.at <= latest {
+            self.measurements.push(Measurement {
+                at: usage.at,
+                cpu_seconds: self.cpu_seconds,
+                memory_bytes: usage.memory_bytes as f64,
+            });
+        }
     }
 
     /// Keeps one measurement before the moment.
@@ -360,6 +381,52 @@ mod tests {
         }
         assert!(totals.len() > 12 && totals.is_sorted(), "{totals:?}");
         assert!((timeline.0.cpu_seconds().unwrap() - 600.0).abs() < 1e-9);
+    }
+
+    /// The same numbers added in another order may give a little less.
+    #[test]
+    fn the_total_of_idle_replicas_stays_where_it_is() {
+        let (mut timeline, mut totals) = (UsageTimeline::default(), Vec::new());
+        for tick in (T..T + 720).step_by(3) {
+            let second = ((tick - T) * TICK_SECONDS) as f64;
+            let idle = |id: u32| {
+                let seconds = if tick == T {
+                    0.0
+                } else {
+                    f64::from(id) * 1.1 + 0.137
+                };
+                used(&id.to_string(), second, seconds, 1)
+            };
+            timeline.add(tick, &Vec::from_iter((0..10).map(idle)));
+            let known = timeline.next(tick).unwrap().1.unwrap().cpu_seconds;
+            totals.push((known, timeline.cpu_seconds().unwrap()));
+        }
+        assert!(totals.is_sorted_by(|a, b| a.0 <= b.0 && a.1 <= b.1));
+    }
+
+    #[test]
+    fn a_replica_that_comes_back_is_not_counted_again() {
+        let mut timeline = Fixture::default();
+        timeline.add(0, [used("a", 0.0, 10.0, 1), used("b", 0.0, 10.0, 1)]);
+        let both = [used("a", 15.0, 11.0, 1), used("b", 15.0, 3610.0, 1)];
+        assert_eq!(timeline.cpu(15, both), 3601.0);
+        assert_eq!(timeline.cpu(30, [used("a", 30.0, 11.0, 1)]), 3601.0);
+        let both = [used("a", 45.0, 11.0, 1), used("b", 45.0, 3614.0, 1)];
+        assert_eq!(timeline.cpu(45, both), 3605.0);
+    }
+
+    /// What it says to have used now would become the total of a moment still to come.
+    #[test]
+    fn a_node_whose_clock_is_minutes_ahead_leaves_its_ticks_unknown() {
+        let mut timeline = Fixture::default();
+        for second in (0..=1200).step_by(15) {
+            timeline.add(second, [used("a", second as f64 + 300.0, second as f64, 1)]);
+            while let Some((_, total)) = timeline.0.next(T + second / TICK_SECONDS) {
+                assert_eq!(total, None);
+            }
+        }
+        assert_eq!(timeline.0.cpu_seconds(), Some(1200.0), "it was used anyway");
+        assert!(timeline.0.replicas["a"].measurements.is_empty());
     }
 
     #[test]

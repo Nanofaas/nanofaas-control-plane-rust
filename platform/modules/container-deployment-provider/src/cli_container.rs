@@ -527,8 +527,13 @@ impl CliContainerRuntime {
         let answer = answer
             .map_err(|error| format!("{no_docker}; 'container inspect' answered: {error}"))?;
         let path = String::from_utf8_lossy(&answer.stdout);
-        let Some(path) = path.trim().strip_prefix('/') else {
-            return Err("it is not running".to_owned());
+        let own = path.trim().strip_prefix('/').filter(|it| it.contains(id));
+        let Some(path) = own else {
+            return Err(format!(
+                "it has no cgroup of its own, but '{}': it is not running, or Podman runs \
+                 without root and without systemd",
+                path.trim()
+            ));
         };
         let cgroup = self.cgroups.join(path);
         let usage = cgroup_usage::read(&cgroup, id).map_err(|error| {

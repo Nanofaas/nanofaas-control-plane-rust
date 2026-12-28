@@ -27,7 +27,7 @@ grafo Cargo e sui riferimenti visibili nei sorgenti.
 | `UsageTimelineTest` (13 metodi) | Portato · i test di `usage_timeline.rs` con lo stesso nome usano gli stessi casi. |
 | `CgroupUsageTest` (sette metodi) | Portato · i test sul kernel e su Podman in `docker_usage.rs`. `anotherContainerWithTheSameNameIsAnotherReplica` è vero per costruzione: in Rust la replica è l’ID immutabile del container. |
 | `KubeletUsageReaderTest` (11 metodi) | Portato · i test di `kubernetes_usage.rs`. `a_token_that_changes_between_two_readings_is_read_again` è in più, perché qui il client dei nodi è scritto nel provider. |
-| `ContainerdRuntimeAdapterTest.usageIsMemoryWithoutTheDroppableCacheAndTheProcessTellsReplicasApart` | Portato · `only_the_replicas_in_service_are_read_and_the_silent_ones_are_named`. |
+| `ContainerdRuntimeAdapterTest.usageIsMemoryWithoutTheDroppableCacheAndTheProcessTellsReplicasApart` | Portato · `the_replicas_that_run_are_read_and_the_silent_ones_are_named`. |
 | `DeclaredMetricsTest` (tre metodi) | Equivalente · `Exposition` rifiuta un campione non dichiarato in ogni build di debug (`a_source_must_declare_what_it_writes`), quindi in ogni prova che legge le metriche. |
 | `MeasuredWhileHiddenTest.theGovernorStillSeesTheLatencyOfACall` | Vero per costruzione · il governor legge i timer da `CapacityRegistry`. |
 | `HiddenHpaMetricWarningTest` (cinque metodi) | Portato · i test di `hidden_hpa_metric.rs`; `an_hpa_that_cannot_see_its_metric_is_reported_at_every_registration_and_restart` osserva il processo. |
