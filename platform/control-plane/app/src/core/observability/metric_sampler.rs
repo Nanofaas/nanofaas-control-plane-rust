@@ -1,7 +1,7 @@
 //! Reads the metrics to keep every five seconds.
 
 use crate::config::{LogLevel, LoggingConfig};
-use crate::function_usage::{self, FunctionUsageMetrics, Reading};
+use crate::function_usage::{self, FunctionUsageMetrics};
 use crate::log_event::LogEvent;
 use crate::metric_history::{Configuration, LATE, MetricHistory, TICK_SECONDS, USAGE_TICK_SECONDS};
 use crate::prometheus::{MetricSource, Series, read};
@@ -53,32 +53,24 @@ async fn sample(
     let ordinary = ordinary(history);
     // Kubernetes measures it no more often, and other backends would not be comparable.
     let usage = usage.filter(|_| tick.is_multiple_of(USAGE_TICK_SECONDS / TICK_SECONDS));
-    let used = async {
-        match usage {
-            Some(usage) => usage.read(tick, &functions).await,
-            None => Reading::default(),
-        }
-    };
+    let used = async { Some(usage?.read(tick, &functions).await) };
     let (mut samples, used) = tokio::join!(read(sources, &ordinary, LATE), used);
-    let Reading {
-        mut known,
-        mut awaited,
-        log,
-    } = used;
-    let keep = |series: &Series| history.keep().contains(&series.name);
-    awaited.retain(|series, _| keep(series));
-    for samples in known.values_mut() {
-        samples.retain(|series, _| keep(series));
+    let (mut log, mut warnings) = (Vec::new(), Vec::new());
+    // Not at the ticks in between: they do not say what is still awaited.
+    if let Some(mut used) = used {
+        let keep = |series: &Series| history.keep().contains(&series.name);
+        used.awaited.retain(|series, _| keep(series));
+        for samples in used.known.values_mut() {
+            samples.retain(|series, _| keep(series));
+        }
+        samples.extend(used.known.remove(&tick).unwrap_or_default());
+        warnings.extend(history.complete(used.known, used.awaited));
+        log = used.log;
     }
-    samples.extend(known.remove(&tick).unwrap_or_default());
-    let warnings = [
-        history.complete(known, awaited),
-        history.record(tick, samples, functions),
-    ];
-    let warnings = warnings.into_iter().flatten();
+    warnings.extend(history.record(tick, samples, functions));
     log.into_iter()
         .map(|(level, message)| (level, function_usage::LOGGER, message))
-        .chain(warnings.map(|it| (LogLevel::Warn, LOGGER, it)))
+        .chain(warnings.into_iter().map(|it| (LogLevel::Warn, LOGGER, it)))
         .collect()
 }
 
@@ -230,7 +222,8 @@ mod tests {
             settings: String::new(),
         };
         let functions = HashMap::from([("f".to_owned(), configuration)]);
-        for tick in (120_000..=120_009).step_by(3) {
+        // The ticks in between read only the other metrics.
+        for tick in 120_000..=120_009 {
             sample(&history, &[], Some(&usage), functions.clone(), tick).await;
         }
         let f = [("function".to_owned(), "f".to_owned())].into();
