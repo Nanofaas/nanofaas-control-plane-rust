@@ -42,16 +42,6 @@ struct Replica {
     memory: Option<(u64, u64)>,
 }
 
-fn varint_field(output: &mut Vec<u8>, tag: u64, value: u64) {
-    for mut rest in [tag << 3, value] {
-        while rest > 0x7f {
-            output.push(rest as u8 | 0x80);
-            rest >>= 7;
-        }
-        output.push(rest as u8);
-    }
-}
-
 /// `Metric{id = 2, data = 3}` with the containerd/cgroups
 /// `Metrics{memory = 4: {usage = 32, usage_limit = 33}}`.
 fn metric(container: &str, (held, limit): (u64, u64)) -> Vec<u8> {

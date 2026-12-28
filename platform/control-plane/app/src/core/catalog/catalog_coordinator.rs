@@ -61,6 +61,7 @@ use crate::resolve::ResolvedFunctionSpec;
     feature = "containerd-backend"
 ))]
 use nanofaas_execution_runtime::resource_limits::with_limits;
+use nanofaas_execution_runtime::usage::FunctionUsage;
 use nanofaas_protocol::FunctionResponse;
 #[cfg(any(
     feature = "k8s-deployment-provider",
@@ -527,13 +528,26 @@ impl CatalogCoordinator {
         &self,
         name: &str,
         deadline: tokio::time::Instant,
-    ) -> Option<nanofaas_execution_runtime::usage::FunctionUsage> {
+    ) -> Option<FunctionUsage> {
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
         ))]
         if let Some(provider) = self.managed_backend() {
             return provider.usage(name, deadline).await;
+        }
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Some(provider) = self.containerd_backend(name) {
+            let entry = match self.lock_registry().replica_target(name) {
+                Ok(target) => target.entry.clone(),
+                Err(error) => return Some(FunctionUsage::unavailable(error.to_string())),
+            };
+            let objects = &entry.deployment_metadata.deployment_objects;
+            return Some(
+                provider
+                    .usage(objects, self.limits.max_bytes, deadline)
+                    .await,
+            );
         }
         let _ = (name, deadline);
         None

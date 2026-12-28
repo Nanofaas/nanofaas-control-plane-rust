@@ -57,8 +57,6 @@ pub const BACKEND_ID: &str = "container-local";
 pub const DEPLOYMENT_PREFIX_KEY: &str = "containerNamePrefix";
 pub const INVOCATION_TARGET_KEY: &str = "invocationTargetInstance";
 const READINESS_DEADLINE: Duration = Duration::from_secs(20);
-/// Each one is a connection to the runtime.
-const USAGES_AT_A_TIME: usize = 16;
 const READINESS_POLL: Duration = Duration::from_millis(250);
 /// Java ordinary teardown fallback when the function timeout is absent.
 const DEFAULT_FUNCTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1287,33 +1285,11 @@ impl DockerProvider {
                 .map(|it| (it.id.clone(), it.name.clone()))
                 .collect()
         };
-        let turns = Arc::new(Semaphore::new(USAGES_AT_A_TIME));
-        let mut readings = JoinSet::new();
-        for (id, name) in containers {
-            let (runtime, turns) = (self.runtime.clone(), Arc::clone(&turns));
-            readings.spawn(async move {
-                let reading = tokio::time::timeout_at(deadline, async {
-                    let _turn = turns.acquire().await;
-                    runtime.usage(&id).await
-                });
-                let reason = match reading.await {
-                    Ok(Ok(usage)) => return Ok(usage),
-                    Ok(Err(reason)) => reason,
-                    Err(_) => "no answer in time".to_owned(),
-                };
-                Err(format!(
-                    "Docker does not report the usage of container '{name}': {reason}"
-                ))
-            });
-        }
-        let mut usage = FunctionUsage::default();
-        while let Some(reading) = readings.join_next().await {
-            match reading.unwrap_or_else(|panic| Err(panic.to_string())) {
-                Ok(replica) => usage.replicas.push(replica),
-                Err(reason) => usage.missing = Some(reason),
-            }
-        }
-        usage
+        let readings = containers.into_iter().map(|(id, name)| {
+            let runtime = self.runtime.clone();
+            (name, async move { runtime.usage(&id).await })
+        });
+        FunctionUsage::read("Docker", readings, deadline).await
     }
 
     async fn start_live_replica(

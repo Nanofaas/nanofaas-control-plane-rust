@@ -380,6 +380,8 @@ mod limits;
 mod scale;
 #[path = "containerd_startup.rs"]
 mod startup;
+#[path = "containerd_usage.rs"]
+mod usage;
 
 use self::startup::{classify_startup, plan_startup_restore};
 
