@@ -12,14 +12,20 @@ configuration-file format accepted on startup.
 
 `GET /actuator/prometheus` is exposed only on the management listener. The
 `--metrics-profile basic` default exports `execution_store_size` (retained terminal
-outcomes) and `execution_in_flight_records` (live executions). The explicit `soak`
+outcomes) and `execution_in_flight_records` (live executions). The `advanced`
 profile adds `invocation_execution_reservations`,
 `invocation_canonical_input_bytes`, and `execution_waiters_retained`, taken from
 the actual admission counters. It also adds `function_capacity_retired_generations`
 and `execution_expiry_queue_depth`, which is 1 while the expiry pass has retained
 records to examine and 0 otherwise, as in Java. Input bytes follow the admission
 accounting policy; they do not measure heap allocations or process RSS. There are
-no JVM metrics or fabricated counters.
+no JVM metrics or fabricated counters. `soak` shows the same as `advanced`; the
+name stays for the settings that use it.
+
+As in Java, `advanced` also has the `scheduler_pending`, `_claimed`, `_submitting`
+and `_delayed` totals and the `reactor_netty_http_server_data_*` and
+`_response_time_seconds` families. To have the last two under `basic`, start with
+`--management.metrics.enable.reactor.netty.http.server=true`.
 
 ## Java parity
 
@@ -37,7 +43,7 @@ type and labels. These are the readings whose source differs:
 | `logback_events_total` | Structured events and startup or background diagnostics, by level |
 | `replica_snapshot_*` | Provider reads. `periodic` is the autoscaler and concurrency governor, `freshness` an API request. `rejected` stays 0: targets wait for a probe slot and are never refused |
 | `nanofaas_gc_metrics_source` | `source="unavailable"`, Java's value for a runtime without a usable collector |
-| `gateway_service_target_load` | Registered scaling targets, in the detailed profiles |
+| `gateway_service_target_load` | Registered scaling targets, in every profile |
 
 These Java families have no Rust counterpart:
 

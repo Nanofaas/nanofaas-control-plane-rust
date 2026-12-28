@@ -50,27 +50,27 @@ const EXECUTIONS: &[Family] = &[
         "invocation_execution_reservations",
         "Execution admission reservations still owned.",
     )
-    .level(Level::Soak),
+    .level(Level::Advanced),
     Family::gauge(
         "invocation_canonical_input_bytes",
         "Accounted retained input bytes, not total process memory.",
     )
-    .level(Level::Soak),
+    .level(Level::Advanced),
     Family::gauge(
         "execution_waiters_retained",
         "Caller waiter reservations still owned.",
     )
-    .level(Level::Soak),
+    .level(Level::Advanced),
     Family::gauge(
         "execution_expiry_queue_depth",
         "Pending expiry passes with retained records to examine.",
     )
-    .level(Level::Soak),
+    .level(Level::Advanced),
     Family::gauge(
         "function_capacity_retired_generations",
         "Retired function generations still draining.",
     )
-    .level(Level::Soak),
+    .level(Level::Advanced),
 ];
 
 impl MetricSource for ExecutionMetrics {

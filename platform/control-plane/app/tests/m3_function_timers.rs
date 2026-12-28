@@ -497,14 +497,7 @@ async fn advanced_and_soak_export_histograms_completion_series_and_profile_gauge
                 < 1e-9,
             "the completion sample is the terminal e2e sample"
         );
-        if profile == MetricsProfile::Soak {
-            assert!(text.contains("invocation_execution_reservations"));
-        } else {
-            assert!(
-                !text.contains("invocation_execution_reservations"),
-                "the soak-only gauges stay SOAK-only"
-            );
-        }
+        assert!(text.contains("invocation_execution_reservations"));
 
         server.shutdown().await;
         upstream.shutdown().await;

@@ -928,6 +928,7 @@ async fn scheduler_switch_preserves_pending_invocation_and_dispatches_it_once() 
     let server = TestServer::start(Config {
         runtime_config_enabled: true,
         experimental_in_memory: true,
+        metrics_profile: MetricsProfile::Advanced,
         ..common::retry_default()
     })
     .await;

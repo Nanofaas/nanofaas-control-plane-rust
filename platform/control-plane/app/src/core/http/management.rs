@@ -68,34 +68,95 @@ async fn liveness() -> Json<HealthResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, MetricsProfile};
 
-    /// Each case was observed on the Java server.
-    #[tokio::test]
-    async fn meters_are_switched_by_micrometer_name() {
-        let state = AppState::new(Config {
+    async fn state() -> AppState {
+        AppState::new(Config {
             experimental_in_memory: true,
             ..Config::default()
         })
         .await
-        .unwrap();
-        let shown = |settings: &[(&str, bool)]| {
-            let enable = settings
-                .iter()
-                .map(|(meter, on)| ((*meter).to_owned(), *on))
-                .collect();
-            let selection = crate::prometheus::Selection {
-                profile: crate::config::MetricsProfile::Basic,
-                enable: &enable,
-                keep: &Default::default(),
-            };
-            let families = state
-                .metric_sources()
-                .iter()
-                .flat_map(|source| source.families());
-            let names = families.filter(|family| selection.shows(family));
-            names.map(|family| family.name).collect::<Vec<_>>()
+        .unwrap()
+    }
+
+    fn shown(
+        state: &AppState,
+        profile: MetricsProfile,
+        settings: &[(&str, bool)],
+    ) -> Vec<&'static str> {
+        let enable = settings
+            .iter()
+            .map(|(meter, on)| ((*meter).to_owned(), *on))
+            .collect();
+        let selection = crate::prometheus::Selection {
+            profile,
+            enable: &enable,
+            keep: &Default::default(),
         };
+        let families = state
+            .metric_sources()
+            .iter()
+            .flat_map(|source| source.families());
+        let names = families.filter(|family| selection.shows(family));
+        names.map(|family| family.name).collect()
+    }
+
+    const HTTP_DETAILS: [&str; 5] = [
+        "reactor_netty_http_server_data_received_bytes",
+        "reactor_netty_http_server_data_received_time_seconds",
+        "reactor_netty_http_server_data_sent_bytes",
+        "reactor_netty_http_server_data_sent_time_seconds",
+        "reactor_netty_http_server_response_time_seconds",
+    ];
+
+    /// What each profile shows is a decision: moving one of these must be one too.
+    #[tokio::test]
+    async fn basic_leaves_the_details_to_advanced() {
+        let state = state().await;
+        let basic = shown(&state, MetricsProfile::Basic, &[]);
+        let advanced = shown(&state, MetricsProfile::Advanced, &[]);
+        let owners = [
+            "invocation_execution_reservations",
+            "invocation_canonical_input_bytes",
+            "execution_waiters_retained",
+            "execution_expiry_queue_depth",
+            "function_capacity_retired_generations",
+        ];
+        for name in HTTP_DETAILS.iter().chain(&owners) {
+            assert!(!basic.contains(name), "basic shows {name}");
+            assert!(advanced.contains(name), "advanced hides {name}");
+        }
+        for name in [
+            "http_server_requests_seconds",
+            "reactor_netty_http_server_connections",
+            "reactor_netty_http_server_connections_active",
+        ] {
+            assert!(basic.contains(&name), "basic hides {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn soak_is_another_name_for_advanced() {
+        let state = state().await;
+        assert_eq!(
+            shown(&state, MetricsProfile::Soak, &[]),
+            shown(&state, MetricsProfile::Advanced, &[])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_setting_brings_back_what_basic_leaves_out() {
+        let state = state().await;
+        let settings = [("reactor.netty.http.server", true)];
+        let chosen = shown(&state, MetricsProfile::Basic, &settings);
+        assert!(HTTP_DETAILS.iter().all(|name| chosen.contains(name)));
+    }
+
+    /// Each case was observed on the Java server.
+    #[tokio::test]
+    async fn meters_are_switched_by_micrometer_name() {
+        let state = state().await;
+        let shown = |settings: &[(&str, bool)]| shown(&state, MetricsProfile::Basic, settings);
 
         let http = shown(&[("http", false)]);
         assert!(!http.contains(&"http_server_requests_seconds"));
