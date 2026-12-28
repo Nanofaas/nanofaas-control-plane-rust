@@ -27,6 +27,8 @@ const LIMITS: CatalogLimits = CatalogLimits {
 
 #[path = "containerd_limits.rs"]
 mod limits;
+#[path = "containerd_usage.rs"]
+mod usage;
 
 async fn register(router: &axum::Router, body: Value) -> (u16, Value) {
     let response = router
@@ -858,6 +860,16 @@ fn fixture_bytes_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
     }
     message.push(length as u8);
     message.extend(value);
+}
+
+fn varint_field(output: &mut Vec<u8>, tag: u64, value: u64) {
+    for mut rest in [tag << 3, value] {
+        while rest > 0x7f {
+            output.push(rest as u8 | 0x80);
+            rest >>= 7;
+        }
+        output.push(rest as u8);
+    }
 }
 
 fn fixture_response(message: &[u8]) -> Body {

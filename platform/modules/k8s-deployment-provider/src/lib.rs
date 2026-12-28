@@ -19,6 +19,8 @@ mod kubernetes_resource_manager;
 pub mod kubernetes_resources;
 #[cfg(feature = "server")]
 pub mod kubernetes_retry;
+#[cfg(feature = "server")]
+mod kubernetes_usage;
 
 #[cfg(all(test, feature = "server"))]
 use nanofaas_execution_runtime::deployment as deployment_result;
@@ -50,6 +52,9 @@ mod kubernetes_resource_operations_tests;
 #[cfg(all(test, feature = "server"))]
 #[path = "../tests/support/kubernetes_shared_token_client.rs"]
 mod kubernetes_shared_token_client_tests;
+#[cfg(all(test, feature = "server"))]
+#[path = "../tests/support/kubernetes_usage.rs"]
+mod kubernetes_usage_tests;
 #[cfg(all(test, feature = "server"))]
 #[path = "../tests/support/kubernetes_watch_pacing.rs"]
 mod kubernetes_watch_pacing_tests;

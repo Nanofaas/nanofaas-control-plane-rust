@@ -36,11 +36,11 @@ use crate::kubernetes_retry::{
 };
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use hyper::header::{AUTHORIZATION, HeaderValue};
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use k8s_openapi::jiff::Timestamp;
 use kube::Client;
-#[cfg(test)]
 use kube::Config;
-use kube::client::Body;
+use kube::client::{Body, ConfigExt};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -496,6 +496,7 @@ impl State {
 /// all observe the same refreshed inner client.
 pub(crate) struct SharedTokenClient {
     client: Client,
+    nodes: Client,
     state: Option<Arc<State>>,
 }
 
@@ -617,6 +618,12 @@ impl SharedTokenClient {
         self.client.clone()
     }
 
+    /// Sends each request once, to the address it has, with the same certificates and
+    /// credentials: the way to the kubelets.
+    pub(crate) fn nodes(&self) -> Client {
+        self.nodes.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.state
@@ -670,10 +677,12 @@ impl SharedTokenClient {
         management_timeouts: ManagementTimeouts,
     ) -> Result<Self, kube::Error> {
         let inner = Client::try_from(config.clone())?;
+        let nodes = node_client(&config)?;
         let refresh_enabled = effective_token_file(&config);
         if !refresh_enabled && !management && !force_facade {
             return Ok(Self {
                 client: inner,
+                nodes,
                 state: None,
             });
         }
@@ -700,6 +709,7 @@ impl SharedTokenClient {
 
         Ok(Self {
             client: facade_client(&state, default_namespace),
+            nodes,
             state: Some(state),
         })
     }
@@ -757,6 +767,7 @@ impl SharedTokenClient {
         // requests; native kube retries must not compete behind it.
         config.default_retry = false;
         let default_namespace = config.default_namespace.clone();
+        let nodes = node_client(&config).map_err(SourceFacadeError::Native)?;
         let inner = Client::try_from(config).map_err(SourceFacadeError::Native)?;
         let state = Arc::new(State {
             current: Mutex::new(Current {
@@ -775,6 +786,7 @@ impl SharedTokenClient {
 
         Ok(Self {
             client: facade_client(&state, default_namespace),
+            nodes: node_facade(&state, nodes),
             state: Some(state),
         })
     }
@@ -787,6 +799,31 @@ fn facade_client(state: &Arc<State>, default_namespace: String) -> Client {
         async move { execute_with_watch_pacing(state, request).await }
     });
     Client::new(service, default_namespace)
+}
+
+/// A kube client sends everything to the API server: this one goes where the request says.
+fn node_client(config: &Config) -> Result<Client, kube::Error> {
+    let mut config = config.clone();
+    // That is the name of the API server, and no node has it.
+    config.tls_server_name = None;
+    let nodes = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        // Closes the connections to the nodes that are no longer asked.
+        .pool_timer(TokioTimer::new())
+        .build::<_, Body>(config.rustls_https_connector()?);
+    Ok(Client::new(nodes, config.default_namespace))
+}
+
+fn node_facade(state: &Arc<State>, nodes: Client) -> Client {
+    let state = Arc::clone(state);
+    let namespace = nodes.default_namespace().to_owned();
+    let service = service_fn(move |request: hyper::Request<Body>| {
+        let (state, nodes) = (Arc::clone(&state), nodes.clone());
+        async move {
+            let answer = state.execute_once(request, None, Some(&nodes)).await;
+            answer.map_err(ManagementAttemptError::into_box_error)
+        }
+    });
+    Client::new(service, namespace)
 }
 
 fn clear_source_native_auth(auth: &mut kube::config::AuthInfo) {
@@ -850,7 +887,7 @@ impl State {
         if self.management {
             self.execute_management(request).await
         } else {
-            self.execute_once(request, None)
+            self.execute_once(request, None, None)
                 .await
                 .map_err(ManagementAttemptError::into_box_error)
         }
@@ -861,11 +898,13 @@ impl State {
     /// covered. This is the only 401 refresh/replay ownership implementation
     /// for both native and management paths. The initial response is retained
     /// until the refresh outcome is known; an empty replacement returns that
-    /// original 401 unchanged.
+    /// original 401 unchanged. `nodes` takes the place of the API server's
+    /// client.
     async fn execute_once(
         &self,
         request: hyper::Request<Body>,
         header_timeout: Option<Duration>,
+        nodes: Option<&Client>,
     ) -> Result<hyper::Response<Body>, ManagementAttemptError> {
         let (parts, body) = request.into_parts();
         let mut current = self.snapshot();
@@ -879,7 +918,7 @@ impl State {
         apply_authorization(&mut parts, current.authorization.as_ref());
 
         let response = send_with_header_timeout(
-            &current.native_client,
+            nodes.unwrap_or(&current.native_client),
             hyper::Request::from_parts(parts.clone(), body),
             header_timeout,
         )
@@ -901,7 +940,7 @@ impl State {
                 drop(response);
                 apply_authorization(&mut parts, refreshed.authorization.as_ref());
                 send_with_header_timeout(
-                    &refreshed.native_client,
+                    nodes.unwrap_or(&refreshed.native_client),
                     hyper::Request::from_parts(parts, replay_body),
                     header_timeout,
                 )
@@ -945,11 +984,15 @@ impl State {
             let attempt_request = hyper::Request::from_parts(parts.clone(), attempt_body);
 
             let attempt = if watch {
-                self.execute_once(attempt_request, None).await
+                self.execute_once(attempt_request, None, None).await
             } else {
                 match tokio::time::timeout(
                     self.management_timeouts.fail_safe,
-                    self.execute_once(attempt_request, Some(self.management_timeouts.request)),
+                    self.execute_once(
+                        attempt_request,
+                        Some(self.management_timeouts.request),
+                        None,
+                    ),
                 )
                 .await
                 {

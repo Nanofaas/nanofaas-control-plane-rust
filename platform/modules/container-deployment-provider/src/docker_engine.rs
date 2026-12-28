@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use nanofaas_execution_runtime::usage::ReplicaUsage;
 use nanofaas_protocol::ResourceSpec;
@@ -642,6 +642,7 @@ impl DockerEngineClient {
         };
         Ok(ReplicaUsage {
             replica_id: engine_id.to_owned(),
+            at: SystemTime::now(),
             cpu_seconds: cpu as f64 / 1e9,
             memory_bytes: used.saturating_sub(cache),
         })

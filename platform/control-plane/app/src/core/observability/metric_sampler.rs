@@ -1,10 +1,10 @@
 //! Reads the metrics to keep every five seconds.
 
 use crate::config::{LogLevel, LoggingConfig};
-use crate::function_usage::{self, FunctionUsageMetrics, Reading};
+use crate::function_usage::{self, FunctionUsageMetrics};
 use crate::log_event::LogEvent;
 use crate::metric_history::{Configuration, LATE, MetricHistory, TICK_SECONDS, USAGE_TICK_SECONDS};
-use crate::prometheus::{MetricSource, read};
+use crate::prometheus::{MetricSource, Series, read};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -53,20 +53,24 @@ async fn sample(
     let ordinary = ordinary(history);
     // Kubernetes measures it no more often, and other backends would not be comparable.
     let usage = usage.filter(|_| tick.is_multiple_of(USAGE_TICK_SECONDS / TICK_SECONDS));
-    let used = async {
-        match usage {
-            Some(usage) => usage.read(&functions).await,
-            None => Reading::default(),
-        }
-    };
+    let used = async { Some(usage?.read(tick, &functions).await) };
     let (mut samples, used) = tokio::join!(read(sources, &ordinary, LATE), used);
-    let kept = used.samples.into_iter();
-    samples.extend(kept.filter(|(series, _)| history.keep().contains(&series.name)));
-    let warning = history.record(tick, samples, functions);
-    let warning = warning.map(|it| (LogLevel::Warn, LOGGER, it));
-    let used = used.log.into_iter();
-    used.map(|(level, message)| (level, function_usage::LOGGER, message))
-        .chain(warning)
+    let (mut log, mut warnings) = (Vec::new(), Vec::new());
+    // Not at the ticks in between: they do not say what is still awaited.
+    if let Some(mut used) = used {
+        let keep = |series: &Series| history.keep().contains(&series.name);
+        used.awaited.retain(|series, _| keep(series));
+        for samples in used.known.values_mut() {
+            samples.retain(|series, _| keep(series));
+        }
+        samples.extend(used.known.remove(&tick).unwrap_or_default());
+        warnings.extend(history.complete(used.known, used.awaited));
+        log = used.log;
+    }
+    warnings.extend(history.record(tick, samples, functions));
+    log.into_iter()
+        .map(|(level, message)| (level, function_usage::LOGGER, message))
+        .chain(warnings.into_iter().map(|it| (LogLevel::Warn, LOGGER, it)))
         .collect()
 }
 
@@ -110,6 +114,7 @@ fn into_tick(now: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metric_history::at;
     use crate::prometheus::{Collecting, Exposition};
     use nanofaas_core_api::metrics::Family;
     use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
@@ -139,12 +144,20 @@ mod tests {
         MetricHistory::new(keep.iter().map(|it| (*it).to_owned()).collect())
     }
 
-    /// Every function has used one second more each time it is asked.
+    /// Every function has used one second more each time it is asked, from tick 120,000 on.
     fn usage(asked: Arc<AtomicU32>) -> Arc<FunctionUsageMetrics> {
+        measured(asked, 0)
+    }
+
+    /// Each time the measurement is some seconds older than the tick.
+    fn measured(asked: Arc<AtomicU32>, before: u64) -> Arc<FunctionUsageMetrics> {
         Arc::new(FunctionUsageMetrics::new(Box::new(move |_, _| {
+            let reading = asked.fetch_add(1, Ordering::Relaxed);
+            let at = at(120_000 + 3 * u64::from(reading)) - Duration::from_secs(before);
             let replica = ReplicaUsage {
                 replica_id: "a".to_owned(),
-                cpu_seconds: f64::from(asked.fetch_add(1, Ordering::Relaxed)),
+                at,
+                cpu_seconds: f64::from(reading),
                 memory_bytes: 5,
             };
             let (replicas, missing) = (vec![replica], None);
@@ -195,6 +208,31 @@ mod tests {
             history.rows(&unasked, &f, 600, 15).is_err(),
             "it is not kept"
         );
+    }
+
+    #[tokio::test]
+    async fn what_is_known_later_completes_its_tick() {
+        let usage = measured(Arc::default(), 5);
+        let history = history(&[CPU]);
+        let configuration = Configuration {
+            generation: 1,
+            backend: Some("container-local".to_owned()),
+            cpu_limit: None,
+            memory_limit_mib: None,
+            settings: String::new(),
+        };
+        let functions = HashMap::from([("f".to_owned(), configuration)]);
+        // The ticks in between read only the other metrics.
+        for tick in 120_000..=120_009 {
+            sample(&history, &[], Some(&usage), functions.clone(), tick).await;
+        }
+        let f = [("function".to_owned(), "f".to_owned())].into();
+        let rows = history.rows(&[CPU.to_owned()], &f, 600, 15).unwrap();
+        assert_eq!(rows.iter().map(|row| row.to / 5).max(), Some(120_006));
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!((row.values[0].unwrap() - 1.0).abs() < 1e-9, "{row:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -193,6 +193,8 @@ pub mod state;
 pub(crate) mod text_charset;
 #[path = "core/observability/timer.rs"]
 pub(crate) mod timer;
+#[path = "core/observability/usage_timeline.rs"]
+mod usage_timeline;
 #[path = "shared/utc_time.rs"]
 mod utc_time;
 
@@ -809,6 +811,14 @@ mod kubernetes_image_inventory_tests;
 #[cfg(all(test, feature = "k8s-deployment-provider"))]
 #[path = "../../../modules/k8s-deployment-provider/tests/support/kubernetes_environment_update.rs"]
 mod kubernetes_environment_update_tests;
+
+#[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
+#[path = "../../../modules/k8s-deployment-provider/src/kubernetes_usage.rs"]
+mod kubernetes_usage;
+
+#[cfg(all(test, feature = "k8s-deployment-provider"))]
+#[path = "../../../modules/k8s-deployment-provider/tests/support/kubernetes_usage.rs"]
+mod kubernetes_usage_tests;
 
 #[cfg(all(feature = "k8s-deployment-provider", any(test, not(composed_modules))))]
 #[path = "../../../modules/k8s-deployment-provider/src/kubernetes_client.rs"]

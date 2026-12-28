@@ -3,19 +3,24 @@
 
 use super::*;
 use crate::cli_container_tests::{FakeCli, FakeResponse};
+use crate::container_module::cgroup_usage;
+use crate::container_module::cli_container::CliContainerRuntime;
 use crate::container_module::docker_runtime::DockerRuntime;
 use crate::prometheus::expose;
 use axum::{body::Body, http::Request};
 use nanofaas_core_api::metrics::Level;
 use nanofaas_execution_runtime::usage::{FunctionUsage, ReplicaUsage};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 use tower::ServiceExt;
 
 fn used(replica_id: &str, cpu_seconds: f64, memory_bytes: u64) -> ReplicaUsage {
     ReplicaUsage {
         replica_id: replica_id.to_owned(),
+        at: SystemTime::UNIX_EPOCH,
         cpu_seconds,
         memory_bytes,
     }
@@ -30,7 +35,13 @@ fn answer(cpu_seconds: u64) -> ResponseSpec {
 async fn read(statistics: ResponseSpec) -> Result<ReplicaUsage, String> {
     let fake = FakeDocker::start(vec![version_response(), statistics]).await;
     let engine = DockerEngineClient::connect(fake.socket()).await.unwrap();
-    let usage = DockerRuntime::from(engine).usage("id-1").await;
+    let started = SystemTime::now();
+    let mut usage = DockerRuntime::from(engine).usage("id-1").await;
+    if let Ok(usage) = &mut usage {
+        // Docker measures when it is asked.
+        assert!((started..=SystemTime::now()).contains(&usage.at));
+        usage.at = SystemTime::UNIX_EPOCH;
+    }
     let path = "/v1.44/containers/id-1/stats?stream=false&one-shot=true";
     assert_eq!(fake.requests()[1].path, path);
     usage
@@ -98,6 +109,9 @@ async fn two_replicas(statistics: [ResponseSpec; 2], wait: Duration) -> Function
     usage
         .replicas
         .sort_by(|left, right| left.replica_id.cmp(&right.replica_id));
+    for replica in &mut usage.replicas {
+        replica.at = SystemTime::UNIX_EPOCH;
+    }
     runtime.shutdown().await;
     usage
 }
@@ -199,7 +213,9 @@ async fn prometheus_gets_the_usage_of_a_deployed_function() {
     let usage = state
         .function_usage()
         .expect("the advanced profile shows it");
-    let reading = usage.read(&state.metric_configurations()).await;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let tick = now.unwrap().as_secs() / 5;
+    let reading = usage.read(tick, &state.metric_configurations()).await;
     assert!(reading.log.is_empty(), "{:?}", reading.log);
     let text = expose(state.metric_sources(), state.config().metric_selection()).await;
     for line in [
@@ -314,7 +330,7 @@ async fn after_no_answer_the_address_is_asked_again() {
 
 #[tokio::test]
 async fn an_address_it_cannot_read_is_reported() {
-    for address in ["tcp://127.0.0.1:2375", "ssh://me@far", "", "unix://"] {
+    for address in ["tcp://127.0.0.1:2375", "ssh://me@far", "unix://"] {
         let fake = FakeCli::new(vec![FakeResponse::ok(address)]);
         let reason = fake.runtime().usage("abc").await.unwrap_err();
         assert!(reason.contains("Unix socket"), "{reason}");
@@ -323,7 +339,166 @@ async fn an_address_it_cannot_read_is_reported() {
             "{reason}"
         );
     }
-    let podman = FakeCli::new(vec![FakeResponse::status(125, "", "unknown command")]);
-    let reason = podman.runtime().usage("abc").await.unwrap_err();
-    assert!(reason.contains("fake-docker context inspect"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_command_that_answers_nothing_useful_is_reported() {
+    let fake = FakeCli::new(vec![
+        FakeResponse::status(125, "", "unknown command"),
+        FakeResponse::status(125, "", "no such object"),
+    ]);
+    let reason = fake.runtime().usage("abc").await.unwrap_err();
+    for part in ["fake-docker context inspect", "container inspect"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+}
+
+/// Podman 4.9 on version 2 of cgroups: `context inspect` prints nothing, and exits with 0.
+struct Podman {
+    cgroups: PathBuf,
+}
+
+impl Podman {
+    fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("nanofaas-podman-{}-{number}", std::process::id());
+        Self {
+            cgroups: std::env::temp_dir().join(name),
+        }
+    }
+
+    fn runtime(&self, fake: &FakeCli) -> CliContainerRuntime {
+        let mut runtime = fake.runtime();
+        runtime.cgroups = self.cgroups.clone();
+        runtime
+    }
+
+    /// What `container inspect` answers for it.
+    fn running(&self, id: &str, micros: u64, memory: u64, inactive_file: u64) -> FakeResponse {
+        let cgroup = self.cgroup(id);
+        std::fs::create_dir_all(&cgroup).unwrap();
+        let cpu = format!("usage_usec {micros}\nuser_usec 201483\nnr_periods 0\n");
+        let stat = format!(
+            "anon 53436416\nworkingset_refault_file 0\ninactive_anon 53415936\n\
+             inactive_file {inactive_file}\nactive_file 192512\n"
+        );
+        let files = [
+            ("cpu.stat", cpu),
+            ("memory.stat", stat),
+            ("memory.current", format!("{memory}\n")),
+        ];
+        for (name, content) in files {
+            std::fs::write(cgroup.join(name), content).unwrap();
+        }
+        let path = cgroup.strip_prefix(&self.cgroups).unwrap();
+        FakeResponse::ok(format!("/{}\n", path.display()))
+    }
+
+    fn cgroup(&self, id: &str) -> PathBuf {
+        let parent = self.cgroups.join("user.slice/user@1000.service");
+        parent.join(format!("libpod-{id}.scope"))
+    }
+}
+
+impl Drop for Podman {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.cgroups);
+    }
+}
+
+#[test]
+fn the_kernel_says_cpu_and_memory_without_the_file_cache() {
+    let podman = Podman::new();
+    podman.running("8c1f", 270_801, 120_909_824, 64_839_680);
+    let before = SystemTime::now();
+    let mut usage = cgroup_usage::read(&podman.cgroup("8c1f"), "8c1f").unwrap();
+    assert!((before..=SystemTime::now()).contains(&usage.at));
+    usage.at = SystemTime::UNIX_EPOCH;
+    assert_eq!(usage, used("8c1f", 0.270801, 120_909_824 - 64_839_680));
+}
+
+#[test]
+fn what_the_kernel_does_not_say_is_an_error_and_never_zero() {
+    let podman = Podman::new();
+    for (file, content) in [
+        ("cpu.stat", Some("user_usec 5\n")),
+        ("memory.stat", Some("anon 5\n")),
+        ("memory.current", Some("max\n")),
+        ("cpu.stat", None),
+        ("memory.stat", None),
+        ("memory.current", None),
+    ] {
+        podman.running("1", 1, 1, 1);
+        let path = podman.cgroup("1").join(file);
+        match content {
+            Some(content) => std::fs::write(path, content).unwrap(),
+            None => std::fs::remove_file(path).unwrap(),
+        }
+        let reason = cgroup_usage::read(&podman.cgroup("1"), "1").unwrap_err();
+        assert!(reason.contains(file), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn podman_is_asked_once_for_each_container() {
+    let podman = Podman::new();
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(""),
+        podman.running("a", 1_000_000, 100, 0),
+        podman.running("b", 2_000_000, 100, 0),
+    ]);
+    let runtime = podman.runtime(&fake);
+    for _ in 0..3 {
+        assert_eq!(runtime.usage("a").await.unwrap().cpu_seconds, 1.0);
+        assert_eq!(runtime.usage("b").await.unwrap().cpu_seconds, 2.0);
+    }
+    let inspect = |id| {
+        let format = "{{.State.CgroupPath}}";
+        ["container", "inspect", "--format", format, id].map(str::to_owned)
+    };
+    let argv = fake.argv();
+    assert_eq!(argv.len(), 3, "{argv:?}");
+    assert_eq!(argv[1..], [inspect("a"), inspect("b")]);
+}
+
+#[tokio::test]
+async fn a_removed_container_is_forgotten() {
+    let podman = Podman::new();
+    let fake = FakeCli::new(vec![
+        FakeResponse::ok(""),
+        podman.running("a", 1_000_000, 100, 0),
+        FakeResponse::ok(""),
+        FakeResponse::status(125, "", "no such container"),
+    ]);
+    let runtime = podman.runtime(&fake);
+    runtime.usage("a").await.unwrap();
+    runtime.remove_container("a").await.unwrap();
+    assert!(runtime.usage("a").await.is_err());
+}
+
+#[tokio::test]
+async fn a_container_without_a_cgroup_of_its_own_is_an_error() {
+    let podman = Podman::new();
+    // Rootless Podman without systemd names the cgroup of the session, which holds everything.
+    podman.running("session", 1, 1, 1);
+    let shared = "/user.slice/user@1000.service/libpod-session.scope";
+    for path in ["", shared] {
+        let fake = FakeCli::new(vec![FakeResponse::ok(""), FakeResponse::ok(path)]);
+        let reason = podman.runtime(&fake).usage("a1b2").await.unwrap_err();
+        assert!(reason.contains("no cgroup of its own"), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn podman_on_another_machine_says_so() {
+    let podman = Podman::new();
+    let answers = vec![
+        FakeResponse::ok(""),
+        FakeResponse::ok("/user.slice/libpod-1.scope"),
+    ];
+    let fake = FakeCli::new(answers);
+    let reason = podman.runtime(&fake).usage("1").await.unwrap_err();
+    let cause = "another machine or uses version 1 of cgroups";
+    assert!(reason.contains(cause), "{reason}");
 }

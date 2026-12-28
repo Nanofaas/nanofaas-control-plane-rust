@@ -36,7 +36,7 @@ pub use oci_spec::{
 };
 pub use owner::Owner;
 pub use snapshot::{Snapshot, SnapshotError, unpacked_overlayfs_parent};
-pub use task::{MemoryUsage, Task, TaskError, TaskObservation};
+pub use task::{MemoryUsage, Task, TaskError, TaskObservation, TaskUsage};
 
 const SNAPSHOTTER: &str = "overlayfs";
 

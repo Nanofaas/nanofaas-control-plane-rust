@@ -747,7 +747,8 @@ fn is_docker_impl(path: &str) -> bool {
         || is_production_module(path)
             && matches!(
                 file_stem(path),
-                "cli_command"
+                "cgroup_usage"
+                    | "cli_command"
                     | "cli_container"
                     | "container_cleanup"
                     | "container_names"

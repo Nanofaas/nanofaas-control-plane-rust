@@ -8,6 +8,8 @@ pub mod api;
 #[path = "container_names.rs"]
 pub mod container_names;
 
+#[path = "cgroup_usage.rs"]
+pub mod cgroup_usage;
 #[path = "cli_container.rs"]
 pub mod cli_container;
 #[path = "container_cleanup.rs"]
