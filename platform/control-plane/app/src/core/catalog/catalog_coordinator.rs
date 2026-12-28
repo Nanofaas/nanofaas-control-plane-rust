@@ -521,6 +521,24 @@ impl CatalogCoordinator {
         }
     }
 
+    /// What the replicas of a function use, answered by `deadline`. `None` when its
+    /// backend does not measure them.
+    pub(crate) async fn usage(
+        &self,
+        name: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<nanofaas_execution_runtime::usage::FunctionUsage> {
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        if let Some(provider) = self.managed_backend() {
+            return provider.usage(name, deadline).await;
+        }
+        let _ = (name, deadline);
+        None
+    }
+
     /// The limits of a function and how many of its replicas run with them.
     #[cfg(any(
         feature = "k8s-deployment-provider",

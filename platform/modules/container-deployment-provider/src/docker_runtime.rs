@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use nanofaas_execution_runtime::usage::ReplicaUsage;
 use nanofaas_protocol::ResourceSpec;
 
 use super::cli_container::{CliContainerRuntime, CliError, CliRunSpec};
@@ -190,6 +191,14 @@ impl DockerRuntime {
         match self {
             Self::Engine(engine) => engine.memory_usage(id).await.map_err(RuntimeError::Engine),
             Self::Cli(cli) => cli.memory_usage(id).await.map_err(RuntimeError::Cli),
+        }
+    }
+
+    /// What a running container has used so far.
+    pub async fn usage(&self, id: &str) -> Result<ReplicaUsage, String> {
+        match self {
+            Self::Engine(engine) => engine.usage(id).await,
+            Self::Cli(cli) => cli.usage(id).await,
         }
     }
 

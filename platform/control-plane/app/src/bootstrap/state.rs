@@ -4,8 +4,8 @@ use crate::catalog::CatalogEntry;
 use crate::catalog::{Catalog, CatalogLimits};
 use crate::catalog_coordinator::{CatalogCoordinator, MutationError};
 #[cfg(feature = "concurrency-control")]
-use crate::concurrency_governor::ConcurrencyGovernor;
-use crate::config::{Config, ConfigError};
+use crate::concurrency_governor::{ConcurrencyGovernor, ControllerMetrics};
+use crate::config::{Config, ConfigError, LogLevel};
 #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
 use crate::containerd_lifecycle::{
     ContainerdAdmission, ContainerdConfig, ContainerdDriver, ContainerdSettings,
@@ -32,14 +32,31 @@ use crate::forecast_observations::{ForecastModel, ForecastObservations, Forecast
 use crate::forecast_oracle::OracleForecastStore;
 #[cfg(feature = "forecasting")]
 use crate::forecasting::Forecasting;
+use crate::function_usage::{self, FunctionUsageMetrics};
+use crate::hidden_hpa_metric;
 use crate::http_pool::MaintenancePolicy;
 use crate::http_server::HttpServerMetrics;
 use crate::invocation::{InvocationShared, InvocationSnapshot};
+#[cfg(any(
+    test,
+    feature = "k8s-deployment-provider",
+    feature = "container-deployment-provider"
+))]
+use crate::invocation_metrics::WakeUpMetrics;
+use crate::invocation_metrics::{ExecutionMetrics, FunctionMetrics, function_timers};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
+use crate::log_event::LogEvent;
+use crate::metric_history::{Configuration, MetricHistory};
 use crate::persistence::ModuleRecordStore;
+use crate::process::ProcessMetrics;
+use crate::prometheus::MetricSource;
 #[cfg(queue_runtime)]
 use crate::queue::{QueueRuntime, QueueSnapshot};
+#[cfg(queue_runtime)]
+use crate::queue_metrics::QueueMetrics;
+#[cfg(feature = "sync-queue")]
+use crate::queue_metrics::SyncQueueMetrics;
 use crate::rate::RateLimiter;
 use crate::registry::{
     DispatchLookup, FunctionUpdateRequest, Registry, RegistryStats, UpdateResult,
@@ -50,11 +67,16 @@ use crate::registry::{
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-use crate::replica_reads::{ReadPath, ReplicaReads};
+use crate::replica_reads::{ReadPath, ReplicaMetrics, ReplicaReads};
 use crate::resolve::ResolvedFunctionSpec;
+#[cfg(feature = "runtime-config")]
+use crate::runtime_config::RuntimeConfigMetrics;
+#[cfg(feature = "autoscaler")]
+use crate::scaling_metrics::ScalingMetrics;
 use axum::body::Bytes;
 use nanofaas_core_services::module_records::FileModuleRecordStore;
-use nanofaas_protocol::FunctionResponse;
+use nanofaas_protocol::{FunctionResponse, ScalingConfig};
+use std::collections::HashMap;
 use std::fmt;
 #[cfg(any(test, feature = "forecasting"))]
 use std::sync::Weak;
@@ -154,6 +176,27 @@ impl From<ConfigError> for AppStateError {
     }
 }
 
+/// Whether a provider managed by this process runs the functions.
+fn managed_provider(invocation: &InvocationShared) -> bool {
+    let _ = invocation;
+    #[cfg(feature = "k8s-deployment-provider")]
+    let kubernetes = invocation.managed_provider.is_some();
+    #[cfg(not(feature = "k8s-deployment-provider"))]
+    let kubernetes = false;
+
+    #[cfg(all(unix, feature = "container-deployment-provider"))]
+    let docker = invocation.managed_container.is_some();
+    #[cfg(not(all(unix, feature = "container-deployment-provider")))]
+    let docker = false;
+
+    #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+    let containerd = invocation.containerd_admission.is_some();
+    #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
+    let containerd = false;
+
+    kubernetes || docker || containerd
+}
+
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
@@ -186,13 +229,18 @@ struct AppStateInner {
     /// and never consume its quota.
     rate_limiter: RateLimiter,
     http_metrics: Arc<HttpServerMetrics>,
+    /// What the process measures. Components that start with the server add theirs there.
+    metric_sources: Vec<Arc<dyn MetricSource>>,
+    metric_history: Arc<MetricHistory>,
+    function_usage: Option<Arc<FunctionUsageMetrics>>,
     #[cfg(any(
         test,
         feature = "k8s-deployment-provider",
         feature = "container-deployment-provider",
         feature = "containerd-backend"
     ))]
-    replica_reads: ReplicaReads,
+    #[allow(dead_code)] // only a provider's functions have replicas to read
+    replica_reads: Arc<ReplicaReads>,
     #[cfg(feature = "runtime-config")]
     runtime_config: Option<Arc<crate::runtime_config::RuntimeConfig>>,
     #[cfg(feature = "forecasting")]
@@ -500,8 +548,13 @@ impl AppState {
         // Only AVAILABLE restored specs own capacity and address references.
         // Hidden unavailable recovery records stay hidden and get no dispatch
         // capacity. Install happens before any listener is bound.
-        let capacity = Arc::new(CapacityRegistry::with_profile(config.metrics_profile));
-        let http_metrics = Arc::new(HttpServerMetrics::new(&config.metrics_export));
+        let capacity = Arc::new(CapacityRegistry::with_timers(function_timers(
+            config.metric_selection(),
+        )));
+        let http_metrics = Arc::new(HttpServerMetrics::new(
+            config.metrics_export.exposes_prometheus(),
+            config.metric_selection(),
+        ));
         let restored_available = registry.list();
         for function in &restored_available {
             let id = registry
@@ -615,7 +668,75 @@ impl AppState {
                 forecast.clone(),
             )
         });
-        Ok(Self {
+        #[allow(unused_mut)] // only a build with a provider adds more
+        let mut metric_sources: Vec<Arc<dyn MetricSource>> = vec![
+            Arc::new(ProcessMetrics::new(config.metrics_profile)),
+            Arc::clone(&http_metrics) as _,
+            Arc::new(ExecutionMetrics(Arc::clone(&invocation))),
+            Arc::new(FunctionMetrics(Arc::clone(&capacity))),
+            #[cfg(queue_runtime)]
+            Arc::new(QueueMetrics {
+                queue: Arc::clone(&queue),
+                workload: Arc::clone(&capacity),
+            }),
+            #[cfg(feature = "sync-queue")]
+            Arc::new(SyncQueueMetrics {
+                queue: Arc::clone(&queue),
+                max_depth: config.sync_queue.max_depth,
+            }),
+            #[cfg(feature = "autoscaler")]
+            Arc::new(ScalingMetrics {
+                capacity: Arc::clone(&capacity),
+                registry: Arc::clone(&registry),
+            }),
+            #[cfg(feature = "concurrency-control")]
+            Arc::new(ControllerMetrics(Arc::clone(&capacity))),
+            #[cfg(feature = "runtime-config")]
+            Arc::new(RuntimeConfigMetrics(runtime_config.clone())),
+        ];
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        ))]
+        let replica_reads = Arc::new(ReplicaReads::default());
+        #[cfg(any(
+            test,
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider",
+            feature = "containerd-backend"
+        ))]
+        if managed_provider(&invocation) {
+            metric_sources.push(Arc::new(ReplicaMetrics {
+                reads: Arc::clone(&replica_reads),
+                registry: Arc::clone(&registry),
+            }));
+            #[cfg(any(
+                test,
+                feature = "k8s-deployment-provider",
+                feature = "container-deployment-provider"
+            ))]
+            metric_sources.push(Arc::new(WakeUpMetrics(Arc::clone(&capacity))));
+        }
+        let mut function_usage = None;
+        if managed_provider(&invocation) {
+            let catalog = catalog.clone();
+            let usage = Arc::new(FunctionUsageMetrics::new(Box::new(
+                move |name, deadline| {
+                    let catalog = catalog.clone();
+                    Box::pin(async move { catalog?.usage(&name, deadline).await })
+                },
+            )));
+            metric_sources.push(Arc::clone(&usage) as _);
+            // Each reading costs a call to the backend for every function.
+            let selection = config.metric_selection();
+            let exposed = config.metrics_export.exposes_prometheus();
+            let read = |family| exposed && selection.shows(family) || selection.keeps(family);
+            function_usage = function_usage::FAMILIES.iter().any(read).then_some(usage);
+        }
+        let metric_history = Arc::new(MetricHistory::new(config.metrics_keep.clone()));
+        let state = Self {
             inner: Arc::new(AppStateInner {
                 module_records: (!config.experimental_in_memory).then(|| {
                     Arc::new(FileModuleRecordStore::new(&config.catalog_path))
@@ -637,13 +758,16 @@ impl AppState {
                 delivery_bodies: Mutex::new(DeliveryBodyCache::default()),
                 rate_limiter: RateLimiter::now(),
                 http_metrics,
+                metric_sources,
+                metric_history,
+                function_usage,
                 #[cfg(any(
                     test,
                     feature = "k8s-deployment-provider",
                     feature = "container-deployment-provider",
                     feature = "containerd-backend"
                 ))]
-                replica_reads: ReplicaReads::default(),
+                replica_reads,
                 #[cfg(feature = "runtime-config")]
                 runtime_config,
                 #[cfg(feature = "forecasting")]
@@ -657,7 +781,32 @@ impl AppState {
                 #[cfg(offload_one_shot)]
                 offload_invocation: std::sync::OnceLock::new(),
             }),
-        })
+        };
+        // Unavailable ones too: a cluster out of reach at startup hides what scales on it.
+        for entry in state.with_registry(|registry| registry.catalog_entries()) {
+            let name = entry.spec.name.as_deref().unwrap_or_default();
+            state.warn_of_hidden_hpa_metrics(name, entry.spec.scaling_config.as_ref());
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn warn_of_hidden_hpa_metrics(
+        &self,
+        function: &str,
+        scaling: Option<&ScalingConfig>,
+    ) {
+        let families = self.metric_sources().iter().map(|it| it.families());
+        let families: Vec<_> = families.flatten().collect();
+        let warnings = hidden_hpa_metric::warnings(
+            function,
+            scaling,
+            &families,
+            self.config().metric_selection(),
+        );
+        for warning in &warnings {
+            LogEvent::new(LogLevel::Warn, hidden_hpa_metric::LOGGER, warning)
+                .emit(&self.config().logging);
+        }
     }
 
     #[cfg(offload_one_shot)]
@@ -844,22 +993,7 @@ impl AppState {
     }
 
     pub(crate) fn has_managed_provider(&self) -> bool {
-        #[cfg(feature = "k8s-deployment-provider")]
-        let kubernetes = self.inner.invocation.managed_provider.is_some();
-        #[cfg(not(feature = "k8s-deployment-provider"))]
-        let kubernetes = false;
-
-        #[cfg(all(unix, feature = "container-deployment-provider"))]
-        let docker = self.inner.invocation.managed_container.is_some();
-        #[cfg(not(all(unix, feature = "container-deployment-provider")))]
-        let docker = false;
-
-        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-        let containerd = self.inner.invocation.containerd_admission.is_some();
-        #[cfg(not(all(feature = "containerd-backend", target_os = "linux")))]
-        let containerd = false;
-
-        kubernetes || docker || containerd
+        managed_provider(&self.inner.invocation)
     }
 
     /// One shared blocking store per persistent control plane. Absent in memory-only mode.
@@ -1061,22 +1195,43 @@ impl AppState {
         &self.inner.http_metrics
     }
 
-    #[cfg(any(
-        test,
-        feature = "k8s-deployment-provider",
-        feature = "container-deployment-provider",
-        feature = "containerd-backend"
-    ))]
-    pub(crate) fn render_replica_reads(&self, output: &mut String) {
-        self.inner.replica_reads.render(output, |name, generation| {
-            self.with_registry(|registry| registry.generation(name)) == Some(generation)
-        });
+    pub(crate) fn metric_sources(&self) -> &[Arc<dyn MetricSource>] {
+        &self.inner.metric_sources
     }
 
-    /// Configured target of every scaling metric, by function.
-    #[cfg(feature = "autoscaler")]
-    pub(crate) fn scaling_targets(&self) -> Vec<(String, Vec<nanofaas_protocol::ScalingMetric>)> {
-        self.with_registry(|registry| registry.scaling_targets())
+    pub(crate) fn metric_history(&self) -> &Arc<MetricHistory> {
+        &self.inner.metric_history
+    }
+
+    /// What the functions use, when someone sees it.
+    pub(crate) fn function_usage(&self) -> Option<&Arc<FunctionUsageMetrics>> {
+        self.inner.function_usage.as_ref()
+    }
+
+    /// The registered functions, with what makes their readings comparable.
+    pub(crate) fn metric_configurations(&self) -> HashMap<String, Configuration> {
+        let entries = self.with_registry(|registry| registry.catalog_entries());
+        let configurations = entries.into_iter().filter_map(|entry| {
+            let spec = entry.spec;
+            let name = spec.name?;
+            let generation = self.inner.invocation.capacity().active_generation(&name)?;
+            let (declared, set) = (
+                spec.resources.and_then(|it| it.limits),
+                entry.deployment_metadata.desired_limits(),
+            );
+            let limits = || set.iter().chain(&declared);
+            let control = spec.scaling_config.and_then(|it| it.concurrency_control);
+            let settings = (spec.image, spec.env, spec.concurrency, control);
+            let configuration = Configuration {
+                generation: generation.id,
+                backend: entry.deployment_metadata.deployment_backend,
+                cpu_limit: limits().find_map(|it| it.cpu.as_ref()?.as_f64()),
+                memory_limit_mib: limits().find_map(|it| it.memory_mib),
+                settings: format!("{settings:?}"),
+            };
+            Some((name, configuration))
+        });
+        configurations.collect()
     }
 
     pub(crate) async fn remove_function(
@@ -1461,6 +1616,7 @@ impl AppState {
         None
     }
 
+    #[cfg(feature = "p2p-membership-preview")]
     pub(crate) fn workload_metrics(&self) -> &impl crate::core_api::WorkloadMetricsSource {
         self.inner.invocation.capacity().as_ref()
     }
@@ -2070,6 +2226,48 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {label}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn the_history_sees_what_makes_two_readings_of_a_function_comparable() {
+        let state = AppState::new(Config {
+            experimental_in_memory: true,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let call = async |method: &str, path: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()));
+            let router = crate::api::router(state.clone());
+            let answer = router.oneshot(request.unwrap()).await.unwrap();
+            assert!(answer.status().is_success(), "{method} {path}");
+        };
+        let function = json!({"name": "f", "image": "one", "executionMode": "EXTERNAL",
+                              "endpointUrl": "http://f",
+                              "resources": {"limits": {"cpu": 0.5, "memoryMiB": 64}}});
+        let now = || state.metric_configurations().remove("f").unwrap();
+
+        call("POST", "/v1/functions", function.clone()).await;
+        let first = now();
+        assert_eq!(
+            (first.cpu_limit, first.memory_limit_mib),
+            (Some(0.5), Some(64))
+        );
+        assert_eq!(now(), first);
+
+        call("PATCH", "/v1/functions/f", json!({"concurrency": 9})).await;
+        let patched = now();
+        assert_ne!(patched.settings, first.settings);
+        assert_eq!(patched.generation, first.generation);
+
+        state.remove_function("f").await.unwrap();
+        assert!(state.metric_configurations().is_empty());
+        call("POST", "/v1/functions", function).await;
+        assert_ne!(now().generation, first.generation);
     }
 
     #[tokio::test]

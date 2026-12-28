@@ -1,8 +1,9 @@
 use crate::api::router;
 use crate::config::Config;
 use crate::http_server::{Listener, tag_route};
-#[cfg(not(feature = "p2p-membership-preview"))]
-use crate::management::management_router;
+use crate::management::management_router_with;
+use crate::metric_sampler;
+use crate::prometheus::MetricSource;
 use crate::state::AppState;
 use axum::Router;
 use hyper::Request;
@@ -123,33 +124,37 @@ pub async fn serve_with_shutdown(
         api_metrics,
         shutdown_rx.clone(),
     );
-    #[cfg(not(feature = "p2p-membership-preview"))]
-    let management_app = management_router(state.clone());
+    #[allow(unused_mut)]
+    let mut started: Vec<Arc<dyn MetricSource>> = Vec::new();
     #[cfg(feature = "p2p-membership-preview")]
-    let management_app = {
-        let peer_metrics = p2p.as_ref().map(|runtime| runtime.metrics_reader());
-        #[cfg(offload_one_shot)]
-        let one_shot_metrics = offload.as_ref().map(|runtime| runtime.metrics_reader());
-        crate::management::management_router_with_metrics(state.clone(), move || {
-            let peers = peer_metrics.clone();
-            #[cfg(offload_one_shot)]
-            let one_shot = one_shot_metrics.clone();
-            async move {
-                let mut output = String::new();
-                if let Some(peers) = peers {
-                    crate::p2p_membership_runtime::render_peer_metrics(&mut output, &peers).await;
-                }
-                #[cfg(offload_one_shot)]
-                if let Some(one_shot) = one_shot {
-                    crate::offload_runtime::render_one_shot_metrics(
-                        &mut output,
-                        one_shot.snapshot(),
-                    );
-                }
-                output
-            }
-        })
-    };
+    if let Some(runtime) = &p2p {
+        started.push(Arc::new(crate::p2p_membership_runtime::PeerMetrics(
+            runtime.metrics_reader(),
+        )));
+    }
+    #[cfg(offload_one_shot)]
+    if let Some(runtime) = &offload {
+        started.push(Arc::new(crate::offload_runtime::OneShotSource(
+            runtime.metrics_reader(),
+        )));
+    }
+    let sources: Arc<[_]> = state
+        .metric_sources()
+        .iter()
+        .cloned()
+        .chain(started)
+        .collect();
+    let sampler = metric_sampler::start(
+        Arc::clone(state.metric_history()),
+        Arc::clone(&sources),
+        state.function_usage().cloned(),
+        {
+            let state = state.clone();
+            move || state.metric_configurations()
+        },
+        state.config().logging.clone(),
+    );
+    let management_app = management_router_with(state.clone(), sources);
     let management = run_server(
         management_listener,
         tagged(management_app),
@@ -169,6 +174,7 @@ pub async fn serve_with_shutdown(
     };
     state.begin_shutdown_with_catalog(!preserve_catalog);
     let _ = shutdown_tx.send(true);
+    drop(sampler);
     let listener_result = match completed {
         Some((result, remaining)) => {
             // Stop the other listener before awaiting physical ownership.

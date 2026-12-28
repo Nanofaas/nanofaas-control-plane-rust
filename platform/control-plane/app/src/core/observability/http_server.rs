@@ -3,8 +3,7 @@
 //! One exchange starts when Hyper delivers the request head and ends when the
 //! response body is dropped, so a disconnected caller is recorded too.
 
-use crate::config::MetricsExport;
-use crate::prometheus::{labeled_header, labeled_sample, render_timer_series};
+use crate::prometheus::{Collecting, Exposition, MetricSource, Selection, collected};
 use crate::timer::{TimerState, wall_clock_millis};
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -13,6 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
+use nanofaas_core_api::metrics::Family;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -84,16 +84,49 @@ struct Recorded {
     sent_bytes: TimerState,
 }
 
-/// Without a reader for any of these, exchanges are served unmeasured.
-const FAMILIES: [&str; 8] = [
-    "http_server_requests_seconds",
-    "reactor_netty_http_server_connections",
-    "reactor_netty_http_server_connections_active",
-    "reactor_netty_http_server_data_received_bytes",
-    "reactor_netty_http_server_data_received_time_seconds",
-    "reactor_netty_http_server_data_sent_bytes",
-    "reactor_netty_http_server_data_sent_time_seconds",
-    "reactor_netty_http_server_response_time_seconds",
+/// When none of these is shown, exchanges are served unmeasured.
+const FAMILIES: &[Family] = &[
+    Family::summary(
+        "http_server_requests_seconds",
+        "Inbound requests, from the head to the response end.",
+    )
+    .meter("http.server.requests"),
+    // The one meter whose name loses a segment on export.
+    Family::gauge(
+        "reactor_netty_http_server_connections",
+        "Open inbound API connections.",
+    )
+    .meter("reactor.netty.http.server.connections.total"),
+    Family::gauge(
+        "reactor_netty_http_server_connections_active",
+        "Inbound API connections processing a request.",
+    )
+    .meter("reactor.netty.http.server.connections.active"),
+    Family::summary(
+        "reactor_netty_http_server_data_received_bytes",
+        "Request body bytes read per API request.",
+    )
+    .meter("reactor.netty.http.server.data.received"),
+    Family::summary(
+        "reactor_netty_http_server_data_received_time_seconds",
+        "Time to read the API request body.",
+    )
+    .meter("reactor.netty.http.server.data.received.time"),
+    Family::summary(
+        "reactor_netty_http_server_data_sent_bytes",
+        "Response body bytes produced per API request.",
+    )
+    .meter("reactor.netty.http.server.data.sent"),
+    Family::summary(
+        "reactor_netty_http_server_data_sent_time_seconds",
+        "Time from the API response head to its last body frame.",
+    )
+    .meter("reactor.netty.http.server.data.sent.time"),
+    Family::summary(
+        "reactor_netty_http_server_response_time_seconds",
+        "Time from the API request head to the response end.",
+    )
+    .meter("reactor.netty.http.server.response.time"),
 ];
 
 pub(crate) struct HttpServerMetrics {
@@ -106,11 +139,12 @@ pub(crate) struct HttpServerMetrics {
 }
 
 impl HttpServerMetrics {
-    pub(crate) fn new(export: &MetricsExport) -> Self {
+    pub(crate) fn new(exposed: bool, selection: Selection<'_>) -> Self {
         let now = wall_clock_millis();
         Self {
-            recording: export.exposes_prometheus()
-                && FAMILIES.iter().any(|family| export.allows(family)),
+            recording: FAMILIES
+                .iter()
+                .any(|family| exposed && selection.shows(family) || selection.keeps(family)),
             recorded: Mutex::new(Recorded {
                 requests: Series(Vec::new()),
                 responses: Series(Vec::new()),
@@ -366,31 +400,23 @@ fn outcome(status: Option<StatusCode>) -> &'static str {
     }
 }
 
-fn header(output: &mut String, name: &str, help: &str) {
-    labeled_header(output, name, help, "summary");
-    output.push_str(&format!("# TYPE {name}_max gauge\n"));
-}
+impl MetricSource for HttpServerMetrics {
+    fn families(&self) -> &'static [Family] {
+        FAMILIES
+    }
 
-impl HttpServerMetrics {
-    pub(crate) fn render(&self, output: &mut String) {
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
         if let Some(address) = self.api_address.get() {
             let address = address.to_string();
             let labels = [("local_address", address.as_str()), ("uri", "http")];
-            for (name, help, value) in [
-                (
-                    "reactor_netty_http_server_connections",
-                    "Open inbound API connections.",
-                    &self.open,
-                ),
-                (
-                    "reactor_netty_http_server_connections_active",
-                    "Inbound API connections processing a request.",
-                    &self.active,
-                ),
-            ] {
-                labeled_header(output, name, help, "gauge");
-                labeled_sample(output, name, &labels, value.load(Ordering::Relaxed));
-            }
+            let open = self.open.load(Ordering::Relaxed);
+            let active = self.active.load(Ordering::Relaxed);
+            out.sample("reactor_netty_http_server_connections", &labels, open);
+            out.sample(
+                "reactor_netty_http_server_connections_active",
+                &labels,
+                active,
+            );
         }
         let now = wall_clock_millis();
         let mut recorded = self
@@ -398,70 +424,59 @@ impl HttpServerMetrics {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let recorded = &mut *recorded;
-        if !recorded.requests.0.is_empty() {
-            let name = "http_server_requests_seconds";
-            header(
-                output,
-                name,
-                "Inbound requests, from the head to the response end.",
+        for (((method, status), uri), timer) in &mut recorded.requests.0 {
+            let status_text = status_label(*status);
+            let labels = [
+                ("error", "none"),
+                ("exception", "none"),
+                ("method", *method),
+                ("outcome", outcome(*status)),
+                ("status", status_text.as_str()),
+                ("uri", uri.as_str()),
+            ];
+            out.timer(
+                "http_server_requests_seconds",
+                &labels,
+                &timer.snapshot(now),
             );
-            for (((method, status), uri), timer) in &mut recorded.requests.0 {
-                let status_text = status_label(*status);
-                let labels = [
-                    ("error", "none"),
-                    ("exception", "none"),
-                    ("method", *method),
-                    ("outcome", outcome(*status)),
-                    ("status", status_text.as_str()),
-                    ("uri", uri.as_str()),
-                ];
-                render_timer_series(output, name, &labels, &timer.snapshot(now), false);
-            }
         }
         if recorded.received.0.is_empty() {
-            return;
+            return collected();
         }
-        for (name, help, timer) in [
+        for (name, bytes) in [
             (
                 "reactor_netty_http_server_data_received_bytes",
-                "Request body bytes read per API request.",
-                &mut recorded.received_bytes,
+                recorded.received_bytes.snapshot(now),
             ),
             (
                 "reactor_netty_http_server_data_sent_bytes",
-                "Response body bytes produced per API request.",
-                &mut recorded.sent_bytes,
+                recorded.sent_bytes.snapshot(now),
             ),
         ] {
-            header(output, name, help);
-            let labels = [("uri", "nanofaas")];
-            let bytes = timer.snapshot(now);
-            labeled_sample(output, &format!("{name}_count"), &labels, bytes.count);
-            labeled_sample(output, &format!("{name}_sum"), &labels, bytes.sum_nanos);
-            labeled_sample(output, &format!("{name}_max"), &labels, bytes.max_nanos);
+            let max = Some(u128::from(bytes.max_nanos));
+            out.summary(
+                name,
+                &[("uri", "nanofaas")],
+                bytes.count,
+                bytes.sum_nanos,
+                max,
+            );
         }
-        let name = "reactor_netty_http_server_data_received_time_seconds";
-        header(output, name, "Time to read the API request body.");
         for (method, timer) in &mut recorded.received.0 {
+            let name = "reactor_netty_http_server_data_received_time_seconds";
             let labels = [("method", *method), ("uri", "nanofaas")];
-            render_timer_series(output, name, &labels, &timer.snapshot(now), false);
+            out.timer(name, &labels, &timer.snapshot(now));
         }
-        for (name, help, series) in [
+        for (name, series) in [
             (
                 "reactor_netty_http_server_data_sent_time_seconds",
-                "Time from the API response head to its last body frame.",
                 &mut recorded.sent,
             ),
             (
                 "reactor_netty_http_server_response_time_seconds",
-                "Time from the API request head to the response end.",
                 &mut recorded.responses,
             ),
         ] {
-            if series.0.is_empty() {
-                continue;
-            }
-            header(output, name, help);
             for ((method, status), timer) in &mut series.0 {
                 let status_text = status_label(*status);
                 let labels = [
@@ -469,8 +484,9 @@ impl HttpServerMetrics {
                     ("status", status_text.as_str()),
                     ("uri", "nanofaas"),
                 ];
-                render_timer_series(output, name, &labels, &timer.snapshot(now), false);
+                out.timer(name, &labels, &timer.snapshot(now));
             }
         }
+        collected()
     }
 }

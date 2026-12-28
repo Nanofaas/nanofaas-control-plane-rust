@@ -19,6 +19,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
+use nanofaas_execution_runtime::usage::ReplicaUsage;
 use nanofaas_protocol::ResourceSpec;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -619,13 +620,51 @@ impl DockerEngineClient {
         self.memory_statistic(engine_id, "usage").await
     }
 
-    /// `one-shot` spares the second the daemon spends comparing two samples of
-    /// the CPU.
+    /// What a running container has used so far. Its memory leaves out the file
+    /// cache the kernel can drop at once, unlike [`Self::memory_usage`], which
+    /// decides whether a limit is safe.
+    pub async fn usage(&self, engine_id: &str) -> Result<ReplicaUsage, String> {
+        let stats = self.statistics(engine_id).await;
+        let stats = stats.map_err(|error| error.to_string())?;
+        let memory = &stats["memory_stats"];
+        let detail = &memory["stats"];
+        // Version 1 of cgroups also has an inactive_file, without the children
+        // of the container.
+        let cache = detail
+            .get("total_inactive_file")
+            .unwrap_or(&detail["inactive_file"]);
+        let (Some(cpu), Some(used), Some(cache)) = (
+            stats["cpu_stats"]["cpu_usage"]["total_usage"].as_u64(),
+            memory["usage"].as_u64(),
+            cache.as_u64(),
+        ) else {
+            return Err("it is not running, or its API gives no memory statistics".to_owned());
+        };
+        Ok(ReplicaUsage {
+            replica_id: engine_id.to_owned(),
+            cpu_seconds: cpu as f64 / 1e9,
+            memory_bytes: used.saturating_sub(cache),
+        })
+    }
+
     async fn memory_statistic(
         &self,
         engine_id: &str,
         name: &str,
     ) -> Result<i64, DockerEngineError> {
+        self.statistics(engine_id).await?["memory_stats"][name]
+            .as_i64()
+            .ok_or_else(|| {
+                DockerEngineError::InvalidSpec(
+                    "Docker does not report the memory of the container: it is not running"
+                        .to_owned(),
+                )
+            })
+    }
+
+    /// `one-shot` spares the second the daemon spends comparing two samples of
+    /// the CPU.
+    async fn statistics(&self, engine_id: &str) -> Result<serde_json::Value, DockerEngineError> {
         let path = self.operation_path(&format!(
             "/containers/{}/stats?stream=false&one-shot=true",
             utf8_percent_encode(engine_id, PATH_SEGMENT)
@@ -636,13 +675,7 @@ impl DockerEngineClient {
         if status != 200 {
             return Err(status_error(status, body));
         }
-        let stats: serde_json::Value =
-            serde_json::from_slice(&body).map_err(DockerEngineError::Json)?;
-        stats["memory_stats"][name].as_i64().ok_or_else(|| {
-            DockerEngineError::InvalidSpec(
-                "Docker does not report the memory of the container: it is not running".to_owned(),
-            )
-        })
+        serde_json::from_slice(&body).map_err(DockerEngineError::Json)
     }
 
     /// Moves a running container to the limits of `resources` without restarting it.

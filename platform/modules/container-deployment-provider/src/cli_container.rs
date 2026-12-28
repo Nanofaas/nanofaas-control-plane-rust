@@ -46,24 +46,43 @@ use super::container_names::InspectedConfig;
 use super::container_names::{
     ContainerHandle, FUNCTION_LABEL, MANAGED_LABEL, OwnedReplica, replica_index,
 };
+use super::docker_engine::DockerEngineClient;
 use nanofaas_execution_runtime::cli_command::{CommandError, CommandSpec, run};
 use nanofaas_execution_runtime::container_ports::{FUNCTION_PORT, host_url, parse_bind_ip};
 use nanofaas_execution_runtime::cpu_quantity::{cpu_limit, millicores as shared_millicores};
+use nanofaas_execution_runtime::usage::ReplicaUsage;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 const PORT_PROBE_ATTEMPTS: usize = 3;
+/// Shorter than a whole reading, which would end without noticing that Docker hangs.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct CliContainerRuntime {
     executable: OsString,
+    engine: Mutex<Option<Engine>>,
     pub stream_limit: usize,
     pub timeout: Duration,
+    /// Shorter than the time between two readings of the usage: the containers of one
+    /// reading share the question.
+    pub ask_again_after: Duration,
+}
+
+/// The API of the Docker the command acts on, or why there is none.
+struct Engine {
+    found: Result<DockerEngineClient, String>,
+    asked: Instant,
+    failed: bool,
 }
 
 impl CliContainerRuntime {
     pub fn new(executable: impl Into<OsString>) -> Self {
         Self {
             executable: executable.into(),
+            engine: Mutex::default(),
             stream_limit: nanofaas_execution_runtime::cli_command::DEFAULT_STREAM_LIMIT,
             timeout: nanofaas_execution_runtime::cli_command::DEFAULT_TIMEOUT,
+            ask_again_after: Duration::from_secs(10),
         }
     }
 
@@ -445,6 +464,61 @@ impl CliContainerRuntime {
                     text.trim()
                 ))
             })
+    }
+
+    /// What a running container has used so far. `docker stats` rounds and has
+    /// no total of the CPU time: the API of the same Docker does.
+    pub async fn usage(&self, id: &str) -> Result<ReplicaUsage, String> {
+        let engine = self.engine().await?;
+        let limit = self.timeout.min(USAGE_TIMEOUT);
+        let usage = tokio::time::timeout(limit, engine.usage(id)).await;
+        let usage = usage.unwrap_or_else(|_| Err(format!("no answer in {} ms", limit.as_millis())));
+        if usage.is_err()
+            && let Some(engine) = &mut *self.engine.lock().await
+        {
+            engine.failed = true;
+        }
+        usage
+    }
+
+    /// Asks again after a failure: the context of the command may have changed.
+    async fn engine(&self) -> Result<DockerEngineClient, String> {
+        let mut known = self.engine.lock().await;
+        if let Some(engine) = &*known
+            && !(engine.failed && engine.asked.elapsed() >= self.ask_again_after)
+        {
+            return engine.found.clone();
+        }
+        let asked = Instant::now();
+        let found = self.find_engine().await;
+        let failed = found.is_err();
+        let engine = known.insert(Engine {
+            found,
+            asked,
+            failed,
+        });
+        engine.found.clone()
+    }
+
+    async fn find_engine(&self) -> Result<DockerEngineClient, String> {
+        let format = "{{.Endpoints.docker.Host}}";
+        let args = ["context", "inspect", "--format", format].map(OsString::from);
+        let answer = match self.run_success("context inspect", args.into()).await {
+            Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            Err(error) => error.to_string(),
+        };
+        // Warnings come before the address.
+        let address = answer.lines().last().unwrap_or_default().trim();
+        let socket = address.strip_prefix("unix://");
+        let socket = socket.filter(|path| !path.is_empty()).ok_or_else(|| {
+            format!(
+                "the usage of containers needs a Unix socket of Docker, and '{} context inspect' answered: {answer}",
+                self.executable.to_string_lossy()
+            )
+        })?;
+        DockerEngineClient::connect(socket)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Moves a running container to the limits of `resources` without restarting it.

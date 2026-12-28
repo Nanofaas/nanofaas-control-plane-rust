@@ -122,8 +122,12 @@ mod core_api;
 mod deployment_result;
 #[path = "adapters/scheduler/api.rs"]
 mod execution_runtime_api;
+#[path = "core/observability/function_usage.rs"]
+mod function_usage;
 #[path = "shared/generation.rs"]
 mod generation;
+#[path = "core/observability/hidden_hpa_metric.rs"]
+mod hidden_hpa_metric;
 #[path = "core/observability/http_server.rs"]
 mod http_server;
 #[path = "core/invocation/idempotency.rs"]
@@ -132,6 +136,8 @@ pub(crate) mod idempotency;
 pub mod invocation;
 #[path = "core/invocation/invocation_input.rs"]
 mod invocation_input;
+#[path = "core/observability/invocation_metrics.rs"]
+mod invocation_metrics;
 #[path = "shared/java_text.rs"]
 mod java_text;
 #[path = "core/observability/log_event.rs"]
@@ -144,6 +150,12 @@ mod log_event;
 mod managed_deployment;
 #[path = "core/http/management.rs"]
 pub mod management;
+#[path = "core/observability/metric_history.rs"]
+mod metric_history;
+#[path = "core/http/metric_rows.rs"]
+mod metric_rows;
+#[path = "core/observability/metric_sampler.rs"]
+mod metric_sampler;
 #[path = "core/http/openapi.rs"]
 pub mod openapi;
 #[path = "core/observability/process.rs"]
@@ -166,6 +178,9 @@ mod replica_reads;
 pub mod resolve;
 #[path = "core/invocation/retry.rs"]
 pub mod retry;
+#[cfg(feature = "autoscaler")]
+#[path = "adapters/autoscaler/scaling_metrics.rs"]
+mod scaling_metrics;
 #[path = "bootstrap/server.rs"]
 pub mod server;
 #[path = "shared/spring_number.rs"]
@@ -905,6 +920,9 @@ mod scheduler_worker_tests;
 #[cfg(queue_runtime)]
 #[path = "adapters/scheduler/queue.rs"]
 pub(crate) mod queue;
+#[cfg(queue_runtime)]
+#[path = "adapters/scheduler/queue_metrics.rs"]
+mod queue_metrics;
 
 #[cfg(all(not(composed_modules), feature = "sync-queue"))]
 #[path = "../../../modules/sync-queue/api/mod.rs"]

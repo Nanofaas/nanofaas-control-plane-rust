@@ -42,7 +42,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::autoscaler_api::ScalingDecision;
 #[cfg(feature = "concurrency-control")]
 use crate::concurrency_control::api::{ControllerDecision, ControllerState, Demand};
-use crate::config::MetricsProfile;
 use crate::core_api::{QueueCounters, QueueFunctionSnapshot, WorkloadMetricsSource};
 use crate::execution_runtime_api::FunctionGeneration;
 use crate::timer::{
@@ -269,8 +268,8 @@ struct CapacityState {
     sync_counters: SyncQueueCounters,
     /// Fixed per-generation timer ownership. One Arc/Mutex per generation keeps
     /// detached snapshots coherent without holding the global capacity lock
-    /// while copying buckets. BASIC keeps only latency/e2e summaries; detailed
-    /// profiles allocate one additional box for the remaining series.
+    /// while copying buckets. `TimerDetail` says what is kept beside the two
+    /// latencies.
     timers: Option<Arc<Mutex<FunctionTimers>>>,
     /// Optional per-generation controller state. It is allocated lazily by the
     /// first governed mode and retained across inactive strategy switches until
@@ -309,7 +308,7 @@ impl CapacityState {
         generation: FunctionGeneration,
         configured: i32,
         queue_size: i32,
-        profile: MetricsProfile,
+        timers: TimerDetail,
     ) -> Self {
         #[cfg(not(feature = "sync-queue"))]
         let _ = queue_size;
@@ -332,7 +331,8 @@ impl CapacityState {
             sync_counters: SyncQueueCounters::default(),
             timers: Some(Arc::new(Mutex::new(FunctionTimers::new(
                 wall_clock_millis(),
-                profile.is_detailed(),
+                timers.detailed,
+                timers.histogram,
             )))),
             #[cfg(feature = "concurrency-control")]
             controller: None,
@@ -540,9 +540,24 @@ type Listener = Arc<dyn Fn(&str) + Send + Sync>;
 struct Inner {
     entries: Mutex<HashMap<String, Entry>>,
     listeners: Mutex<Vec<Listener>>,
-    /// Immutable process profile deciding whether detailed timer storage is
-    /// allocated for lifecycle-owned generations.
-    profile: MetricsProfile,
+    /// Fixed for the process lifetime.
+    timers: TimerDetail,
+}
+
+/// What the timers of a function keep beside its two latencies.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TimerDetail {
+    /// Queue wait, initialization and completion by path and outcome.
+    pub(crate) detailed: bool,
+    pub(crate) histogram: bool,
+}
+
+#[cfg(test)]
+impl TimerDetail {
+    pub(crate) const ALL: Self = Self {
+        detailed: true,
+        histogram: true,
+    };
 }
 
 impl Inner {
@@ -644,16 +659,16 @@ impl WorkloadMetricsSource for CapacityRegistry {
 
 impl CapacityRegistry {
     pub(crate) fn new() -> Self {
-        Self::with_profile(MetricsProfile::Basic)
+        Self::with_timers(TimerDetail::default())
     }
 
-    /// Production constructor. The profile is fixed for the process lifetime.
-    pub(crate) fn with_profile(profile: MetricsProfile) -> Self {
+    /// Production constructor.
+    pub(crate) fn with_timers(timers: TimerDetail) -> Self {
         Self {
             inner: Arc::new(Inner {
                 entries: Mutex::new(HashMap::new()),
                 listeners: Mutex::new(Vec::new()),
-                profile,
+                timers,
             }),
         }
     }
@@ -728,7 +743,7 @@ impl CapacityRegistry {
                         new_generation.clone(),
                         configured,
                         i32::MAX,
-                        self.inner.profile,
+                        self.inner.timers,
                     ));
                     opened = false;
                     generation = new_generation;
@@ -744,7 +759,7 @@ impl CapacityRegistry {
                     new_generation.clone(),
                     configured,
                     i32::MAX,
-                    self.inner.profile,
+                    self.inner.timers,
                 ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
@@ -806,7 +821,7 @@ impl CapacityRegistry {
                         candidate.clone(),
                         configured,
                         queue_size,
-                        self.inner.profile,
+                        self.inner.timers,
                     ));
                     opened = false;
                     chosen = candidate;
@@ -821,7 +836,7 @@ impl CapacityRegistry {
                     candidate.clone(),
                     configured,
                     queue_size,
-                    self.inner.profile,
+                    self.inner.timers,
                 ));
                 entries.insert(function.to_string(), entry);
                 opened = false;
@@ -1316,7 +1331,6 @@ impl CapacityRegistry {
 
     /// Active generation by name. Production queue admission resolves this at
     /// initial ticket publication; it never creates a standalone entry.
-    #[cfg(any(test, queue_runtime))]
     pub(crate) fn active_generation(&self, function: &str) -> Option<FunctionGeneration> {
         let entries = self.inner.entries();
         let current = entries.get(function)?.current.as_ref()?;
@@ -1450,7 +1464,7 @@ impl CapacityRegistry {
                         new_generation,
                         configured,
                         i32::MAX,
-                        self.inner.profile,
+                        self.inner.timers,
                     )),
                     ..Entry::default()
                 };
@@ -2488,7 +2502,7 @@ mod application_metric_tests {
 
     #[test]
     fn terminal_timers_record_active_and_passive_paths_and_fence_generations() {
-        let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        let registry = CapacityRegistry::with_timers(TimerDetail::ALL);
         assert!(registry.metric_snapshot("fn", 1).is_none());
         assert!(registry.timer_function_names().is_empty());
         assert!(registry.application_metric_snapshot().is_empty());
@@ -2576,7 +2590,7 @@ mod application_metric_tests {
 
     #[test]
     fn basic_profile_allocates_no_detailed_timers_or_histograms() {
-        let registry = CapacityRegistry::with_profile(MetricsProfile::Basic);
+        let registry = CapacityRegistry::with_timers(TimerDetail::default());
         let first = generation("fn", 1);
         registry.install_generation("fn", first.clone(), 1, 8);
         let base = Instant::now();
@@ -2603,7 +2617,7 @@ mod application_metric_tests {
 
     #[test]
     fn detached_function_snapshot_is_not_mutated_by_a_later_terminal() {
-        let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+        let registry = CapacityRegistry::with_timers(TimerDetail::ALL);
         let first = generation("fn", 1);
         registry.install_generation("fn", first.clone(), 1, 8);
         let base = Instant::now();

@@ -50,7 +50,16 @@ These Java families have no Rust counterpart:
 | `reactor_netty_eventloop_pending_tasks` | Tokio reports the local queue depth only in builds with `tokio_unstable`. The stable `global_queue_depth` leaves out tasks woken on the runtime thread, so it would read near zero under load |
 | `system_cpu_usage` outside Linux | Read from `/proc/stat` or the cgroup. Other systems only run development builds |
 
-## Switching metrics off
+## Declaring a metric
+
+A component that writes metrics implements `MetricSource`: it declares its
+families (`nanofaas_core_api::metrics::Family`: Micrometer name, exported name,
+type, level) next to the code that reads their values, and writes the samples by
+name. `AppState` composes the list of sources; the endpoint walks it. A sample
+without a declared family, or a family written by two sources, fails the debug
+build at the first scrape.
+
+## Choosing metrics
 
 The Spring settings used with Java have the same effect, from the command line
 or the environment:
@@ -60,7 +69,8 @@ or the environment:
 | `management.endpoint.prometheus.enabled=false` | `/actuator/prometheus` answers 404 |
 | `management.prometheus.metrics.export.enabled=false` | Same |
 | `management.endpoints.web.exposure.include`, `.exclude` | Select `health`, `prometheus` or `*`. An empty include leaves only health |
-| `management.metrics.enable.<meter>=false` | Drops a meter. The most specific setting wins, then `all` |
+| `management.metrics.enable.<meter>=true` or `=false` | Shows or hides a meter whatever the profile. The most specific setting wins |
+| `management.metrics.enable.all=false` | Hides every meter that no other setting names. `all=true` changes nothing |
 
 `<meter>` is the Micrometer name. Dotted meters such as `http.server.requests` or
 `process.cpu.usage` can be switched by prefix (`http`, `process.cpu`). Meters named
@@ -68,12 +78,20 @@ with underscores match only by their whole name, for example
 `--management.metrics.enable[execution_store_size]=false`; an environment name
 cannot express them, because Spring reads each underscore as a dot.
 
+Buckets follow the profile, not these settings: a timer shown in `basic` has its
+count, sum and maximum. The three detailed function timers (queue wait,
+initialization, completion) are kept only when at least one is shown.
+
 `management.endpoint.prometheus.access` is refused at startup, as in Java, and so
 is a request to expose an endpoint this server does not have. When nothing can
 read the inbound HTTP families, exchanges are not measured. The autoscaler and
-the concurrency governor keep their own measurements whatever is switched off. In
-Java the governor reads the meter registry, so switching off
-`function_latency_ms` or `function_e2e_latency_ms` leaves it without a signal.
+the concurrency governor keep their own measurements whatever is switched off, as
+in Java.
+
+The Kubernetes HPA reads `function_queue_depth`, `function_inFlight` and
+`function_dispatch_total` from Prometheus. When a function scales on one that is
+hidden, or that the build does not record, the control plane logs a warning at
+its registration, at every change and at startup.
 
 On the release build, the added recording costs 0.8 µs of CPU per synchronous
 invocation (34.2 to 35.0 µs) and 1.2 µs on the cheapest `GET` (6.7 to 7.9 µs).
@@ -94,3 +112,66 @@ cargo run -p nanofaas-control-plane --locked -- \
 
 Java metric definitions are pinned in the contract source manifest through
 `SoakMetricsConfiguration.java` and `ExecutionStore.java`.
+
+## The last ten minutes over HTTP
+
+`nanofaas.metrics.keep` lists the metrics to keep, under the names Prometheus gets.
+Every five seconds `metric_sampler` reads them from the sources that write them, shown
+to Prometheus or not, and `metric_history` holds the last ten minutes. With an empty
+list, the default, nothing is kept; the same task then runs only for the
+[usage of functions](#cpu-and-memory-of-functions), when Prometheus is shown it. At most
+5000 series are kept, and the log says when there are more.
+
+`GET /v1/metrics?name=function_success_total&function=echo&period=5m&step=15s` answers
+as Java does: rows of one step each, from the oldest. A counter gives its increase in
+the row and any other metric its last reading; `null` is unknown. `generation` is the
+version of the function and `configurationChanged` tells that the version, the limits,
+the image, the environment or the concurrency settings changed inside the row. The CLI
+command is `nanofaas control-plane metrics --name <metric> --label function=echo`.
+
+Every parameter that is not `name`, `period` or `step` is a label. The series with exactly
+these labels answers; otherwise the only one that has them among its own. When several do,
+the answer is 400 and names the labels to add; `function` must be given even when there is
+only one function. A name without such a series gives `null`, and the answer is 404 when no
+name has one.
+
+A reading that comes more than 750 ms after its time is left out, and so is an increase
+between two versions of a function.
+
+## CPU and memory of functions
+
+`function_usage` publishes what the replicas of a managed function use, with the names,
+labels and rules of Java. All six metrics are `advanced`:
+
+| Metric | Meaning |
+|---|---|
+| `function_cpu_seconds_total{function}` | CPU time used by all replicas, also by those already gone |
+| `function_memory_working_set_bytes{function}` | Memory in use, without the file cache the kernel can drop |
+| `function_memory_working_set_max_bytes{function}` | The same, for the replica that uses most |
+| `function_replicas_measured{function}` | Replicas that were read |
+| `function_cpu_limit_cores{function}` | CPU limit of one replica, absent when there is none |
+| `function_memory_limit_bytes{function}` | Memory limit of one replica, absent when there is none |
+
+`metric_sampler` asks the provider every 15 seconds, four functions at a time, and only
+when at least one of the six is shown to Prometheus or listed in `nanofaas.metrics.keep`.
+A `step` of `GET /v1/metrics` with one of these names is therefore a multiple of 15
+seconds. When a replica cannot be read, memory becomes `NaN` and the CPU counter stays
+where it was; the next complete reading includes what was missed. The log names the reason
+once.
+
+CPU counts from the first reading of a function after the control plane started. What its
+replicas had used before is left out, so a restart does not look like a peak. A replica
+that appears later counts in full.
+
+`container-deployment-provider` reads them from the API of Docker. With the command-line
+adapter it asks `docker context inspect` which Docker that is; only a Unix socket is
+supported. Kubernetes and containerd do not report them yet: the control plane logs it
+once and `function_replicas_measured` stays at 0.
+
+`scripts/function_usage_check.py` of the Java repository compares them with the cgroup of a
+real container, for either server:
+
+```bash
+python3 ../nanofaas/scripts/function_usage_check.py -- \
+  target/debug/nanofaas-control-plane --nanofaas.container-local.runtime-adapter=docker
+```

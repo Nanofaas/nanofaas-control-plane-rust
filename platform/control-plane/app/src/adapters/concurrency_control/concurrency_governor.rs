@@ -7,11 +7,14 @@ use crate::concurrency_control::{
     api::{ControlSnapshot, Demand},
     governor::{Capacity, Catalog, Reservations},
 };
+use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
 use crate::queue::QueueRuntime;
 use crate::registry::Registry;
-use std::sync::Mutex;
+use nanofaas_core_api::metrics::{Family, Level};
+use nanofaas_protocol::ConcurrencyControlMode;
+use std::sync::{Arc, Mutex};
 
-pub(crate) struct HostCatalog(pub std::sync::Arc<Mutex<Registry>>);
+pub(crate) struct HostCatalog(pub Arc<Mutex<Registry>>);
 
 impl Catalog for HostCatalog {
     fn snapshots(&self) -> Vec<ControlSnapshot> {
@@ -92,5 +95,50 @@ impl Capacity for CapacityRegistry {
     }
     fn notify_capacity_available(&self, name: &str) {
         CapacityRegistry::notify_capacity_available(self, name)
+    }
+}
+
+/// The governor's decisions. A function has none before its first one.
+pub(crate) struct ControllerMetrics(pub(crate) Arc<CapacityRegistry>);
+
+impl MetricSource for ControllerMetrics {
+    fn families(&self) -> &'static [Family] {
+        const {
+            &[
+                Family::gauge(
+                    "function_target_inflight_per_pod",
+                    "Per-replica target chosen by the concurrency controller.",
+                )
+                .level(Level::Advanced),
+                Family::gauge(
+                    "function_concurrency_controller_mode",
+                    "Concurrency controller mode; one-hot across all five modes.",
+                )
+                .level(Level::Advanced),
+            ]
+        }
+    }
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        for (function, decision) in &self.0.controller_decision_snapshot() {
+            let labels = [("function", function.as_str())];
+            out.sample(
+                "function_target_inflight_per_pod",
+                &labels,
+                decision.gauge_value(),
+            );
+            for (mode, label) in [
+                (ConcurrencyControlMode::Fixed, "FIXED"),
+                (ConcurrencyControlMode::StaticPerPod, "STATIC_PER_POD"),
+                (ConcurrencyControlMode::AdaptivePerPod, "ADAPTIVE_PER_POD"),
+                (ConcurrencyControlMode::Budgeted, "BUDGETED"),
+                (ConcurrencyControlMode::Sojourn, "SOJOURN"),
+            ] {
+                let labels = [("function", function.as_str()), ("mode", label)];
+                let active = u8::from(mode == decision.mode);
+                out.sample("function_concurrency_controller_mode", &labels, active);
+            }
+        }
+        collected()
     }
 }

@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn stale_controller_grants_cannot_repopulate_a_retired_or_replaced_generation() {
-    let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+    let registry = CapacityRegistry::with_timers(TimerDetail::ALL);
     let old = registry.register("fn", 4).unwrap();
     let held = registry.try_acquire(&old, || {}).unwrap();
     assert!(
@@ -45,7 +45,7 @@ fn stale_controller_grants_cannot_repopulate_a_retired_or_replaced_generation() 
 
 #[test]
 fn a_budget_grant_calculated_before_patch_cannot_exceed_current_capacity_ceiling() {
-    let registry = CapacityRegistry::with_profile(MetricsProfile::Advanced);
+    let registry = CapacityRegistry::with_timers(TimerDetail::ALL);
     let generation = registry.register("fn", 8).unwrap();
     let same = registry.register("fn", 2).unwrap();
     assert_eq!(same, generation);

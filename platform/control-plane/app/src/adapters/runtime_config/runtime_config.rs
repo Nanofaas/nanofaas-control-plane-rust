@@ -2,9 +2,10 @@
 #[cfg(feature = "forecasting")]
 use crate::forecasting::{Forecasting, api::ForecastSelection};
 use crate::invocation::{InvocationLimits, InvocationShared};
-use crate::runtime_config_api::CONTROL_PLANE;
+use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
 #[cfg(feature = "sync-queue")]
 use crate::runtime_config_api::SYNC_QUEUE;
+use crate::runtime_config_api::{CONTROL_PLANE, METRIC_NAMESPACES, MetricsSnapshot};
 use crate::runtime_config_module::{
     runtime_config::{self as service, Backend, Validation},
     server as runtime_config_server,
@@ -13,6 +14,7 @@ use crate::runtime_config_module::{
 use crate::spring_number::positive_json_integer;
 #[cfg(feature = "sync-queue")]
 use crate::sync_queue_api::{SyncQueueConfiguration, SyncQueueRuntimeSettings};
+use nanofaas_core_api::metrics::{Family, Level};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -44,6 +46,56 @@ pub(crate) fn start(
         #[cfg(feature = "forecasting")]
         forecasting,
     })
+}
+
+/// Without the admin service the revision and the outcomes read as zero.
+pub(crate) struct RuntimeConfigMetrics(pub(crate) Option<Arc<RuntimeConfig>>);
+
+impl MetricSource for RuntimeConfigMetrics {
+    fn families(&self) -> &'static [Family] {
+        const {
+            &[
+                Family::gauge(
+                    "controlplane_runtime_config_revision",
+                    "Committed runtime configuration revision.",
+                )
+                .level(Level::Advanced),
+                Family::counter(
+                    "controlplane_runtime_config_updates_total",
+                    "Runtime configuration apply outcomes.",
+                )
+                .level(Level::Advanced),
+                Family::summary(
+                    "controlplane_runtime_config_apply_duration_seconds",
+                    "Runtime configuration apply duration in seconds.",
+                )
+                .level(Level::Advanced),
+            ]
+        }
+    }
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        let snapshot = self
+            .0
+            .as_ref()
+            .map_or(MetricsSnapshot::EMPTY, |admin| admin.metrics());
+        out.sample(
+            "controlplane_runtime_config_revision",
+            &[],
+            snapshot.revision,
+        );
+        for (&namespace, counts) in METRIC_NAMESPACES.iter().zip(snapshot.updates) {
+            for (status, count) in ["success", "failure"].into_iter().zip(counts) {
+                if count > 0 {
+                    let labels = [("namespace", namespace), ("status", status)];
+                    out.sample("controlplane_runtime_config_updates_total", &labels, count);
+                }
+            }
+        }
+        let name = "controlplane_runtime_config_apply_duration_seconds";
+        out.timer(name, &[], &snapshot.timer);
+        collected()
+    }
 }
 
 pub(crate) enum Update {

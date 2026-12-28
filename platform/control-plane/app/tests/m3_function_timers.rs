@@ -178,9 +178,7 @@ fn count_of_bucket_lines(text: &str, family: &str) -> usize {
         .count()
 }
 
-/// Every timer header precedes the samples, which are grouped by function. A
-/// filter that follows the line above a sample would keep the disabled timer and
-/// lose the enabled ones.
+/// Hiding one timer leaves neither its header nor its samples and keeps the others.
 #[tokio::test]
 async fn a_disabled_timer_leaves_the_export_without_taking_the_others() {
     let timers = [
@@ -224,6 +222,34 @@ async fn a_disabled_timer_leaves_the_export_without_taking_the_others() {
         }
         assert!(text.contains("\nexecution_store_size "));
     }
+}
+
+#[tokio::test]
+async fn a_timer_switched_on_in_basic_shows_count_and_sum_without_buckets() {
+    let mut config = Config {
+        experimental_in_memory: true,
+        ..direct_default()
+    };
+    let shown = ("function_queue_wait_ms".to_owned(), true);
+    config.metrics_export.enable.extend([shown]);
+    let server = TestServer::start(config).await;
+    let registered = register_local(&server, "one-timer", 2, 8, 0).await;
+    assert_eq!(registered.status, 201);
+    let response = invoke(&server, "one-timer", None).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    wait_drained(&server).await;
+
+    let text = metrics_text(&server).await;
+    let metrics = samples(&text);
+    let labels = [("function", "one-timer")];
+    let count = "function_queue_wait_ms_seconds_count";
+    assert_eq!(value(&metrics, count, &labels), 1.0);
+    assert!(value(&metrics, "function_queue_wait_ms_seconds_sum", &labels) >= 0.0);
+    assert!(text.contains("# TYPE function_queue_wait_ms_seconds summary\n"));
+    let buckets = count_of_bucket_lines(&text, "function_queue_wait_ms_seconds");
+    assert_eq!(buckets, 0);
+    assert!(!text.contains("function_init_duration_ms_seconds"));
+    server.shutdown().await;
 }
 
 #[tokio::test]

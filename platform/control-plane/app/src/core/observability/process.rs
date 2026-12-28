@@ -1,7 +1,8 @@
 //! Process and host readings under Micrometer's names and units.
 
-use crate::prometheus::{labeled_header, labeled_sample};
-use std::sync::{Mutex, OnceLock};
+use crate::prometheus::{Collecting, Exposition, MetricSource, collected};
+use nanofaas_core_api::metrics::{Family, Level};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static STARTED: OnceLock<(Instant, SystemTime)> = OnceLock::new();
@@ -47,7 +48,6 @@ struct CpuLoad {
     system: Option<f64>,
 }
 
-static CPU: Mutex<Option<CpuLoad>> = Mutex::new(None);
 /// Two scrapers close together share one reading instead of a noisy delta.
 const MINIMUM_CPU_WINDOW: Duration = Duration::from_millis(100);
 
@@ -59,9 +59,9 @@ fn fraction(part: f64, whole: f64) -> f64 {
     }
 }
 
-/// Load since the previous scrape. The first one covers the process lifetime.
-fn cpu_load(now: CpuSample, cpus: f64) -> (f64, Option<f64>) {
-    let mut state = CPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+/// Load since `state`, the previous reading. The first one covers the process lifetime.
+fn cpu_load(state: &Mutex<Option<CpuLoad>>, now: CpuSample, cpus: f64) -> (f64, Option<f64>) {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(load) = &*state
         && now.at.duration_since(load.last.at) < MINIMUM_CPU_WINDOW
     {
@@ -258,138 +258,172 @@ mod os {
     }
 }
 
-fn single(
-    output: &mut String,
-    name: &str,
-    help: &str,
-    kind: &str,
-    value: Option<impl std::fmt::Display>,
-) {
-    // A reading the system refuses stays absent; zero would be a false value.
-    if let Some(value) = value {
-        labeled_header(output, name, help, kind);
-        labeled_sample(output, name, &[], value);
+/// Readings of the process and its host, and the profile it runs with.
+pub(crate) struct ProcessMetrics {
+    profile: Level,
+    /// The CPU at the last scrape and at the last reading for the history. The two have
+    /// their own times, so each measures from its own.
+    scraped: Mutex<Option<CpuLoad>>,
+    kept: Mutex<Option<CpuLoad>>,
+}
+
+impl ProcessMetrics {
+    pub(crate) fn new(profile: Level) -> Self {
+        Self {
+            profile,
+            scraped: Mutex::default(),
+            kept: Mutex::default(),
+        }
     }
 }
 
-pub(crate) fn render(output: &mut String) {
-    let (start, start_time) = started();
-    let since_epoch = start_time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let cpus = os::cpus();
-    let process = os::process_cpu_nanos();
-    let load = process.map(|process| {
-        let sample = CpuSample {
-            at: Instant::now(),
-            process,
-            system: os::system_cpu(cpus),
-        };
-        cpu_load(sample, cpus)
-    });
-    for (name, help, value) in [
-        (
-            "process_uptime_seconds",
-            "Time since the process started.",
-            Some(start.elapsed().as_secs_f64()),
-        ),
-        (
-            "process_start_time_seconds",
-            "Process start time since the Unix epoch.",
-            Some(since_epoch.as_secs_f64()),
-        ),
-        (
-            "process_cpu_usage",
-            "Process CPU use since the last scrape, as a fraction of the CPUs available.",
-            load.map(|(process, _)| process),
-        ),
-        (
-            "system_cpu_usage",
-            "CPU use of the container under a quota, otherwise of the host.",
-            load.and_then(|(_, system)| system),
-        ),
-        (
-            "system_cpu_count",
-            "CPUs available to the process, rounded up.",
-            Some(cpus.ceil()),
-        ),
-        (
-            "system_load_average_1m",
-            "Runnable tasks averaged over one minute.",
-            os::load_average(),
-        ),
-    ] {
-        single(output, name, help, "gauge", value);
+const FAMILIES: &[Family] = &[
+    Family::gauge("nanofaas_metrics_profile", "Configured metrics profile.")
+        .meter("nanofaas_metrics_profile_info"),
+    Family::gauge("process_uptime_seconds", "Time since the process started.")
+        .meter("process.uptime"),
+    Family::gauge(
+        "process_start_time_seconds",
+        "Process start time since the Unix epoch.",
+    )
+    .meter("process.start.time"),
+    Family::gauge(
+        "process_cpu_usage",
+        "Process CPU use since the last scrape, as a fraction of the CPUs available.",
+    )
+    .meter("process.cpu.usage"),
+    Family::gauge(
+        "system_cpu_usage",
+        "CPU use of the container under a quota, otherwise of the host.",
+    )
+    .meter("system.cpu.usage"),
+    Family::gauge(
+        "system_cpu_count",
+        "CPUs available to the process, rounded up.",
+    )
+    .meter("system.cpu.count"),
+    Family::gauge(
+        "system_load_average_1m",
+        "Runnable tasks averaged over one minute.",
+    )
+    .meter("system.load.average.1m"),
+    Family::counter("process_cpu_time_ns_total", "CPU time used by the process.")
+        .meter("process.cpu.time"),
+    Family::gauge("process_files_open_files", "Open file descriptors.").meter("process.files.open"),
+    Family::gauge("process_files_max_files", "File descriptor limit.").meter("process.files.max"),
+    Family::gauge("disk_total_bytes", "Size of the working file system.").meter("disk.total"),
+    Family::gauge(
+        "disk_free_bytes",
+        "Usable space of the working file system.",
+    )
+    .meter("disk.free"),
+    Family::gauge(
+        "application_started_time_seconds",
+        "Time from process start to initialized state and listeners.",
+    )
+    .meter("application.started.time"),
+    Family::gauge(
+        "application_ready_time_seconds",
+        "Time from process start to accepting requests.",
+    )
+    .meter("application.ready.time"),
+    Family::gauge(
+        "nanofaas_gc_metrics_source",
+        "Where collector readings come from.",
+    ),
+    Family::counter("logback_events_total", "Log events written, by level.")
+        .meter("logback.events"),
+];
+
+impl MetricSource for ProcessMetrics {
+    fn families(&self) -> &'static [Family] {
+        FAMILIES
     }
-    single(
-        output,
-        "process_cpu_time_ns_total",
-        "CPU time used by the process.",
-        "counter",
-        process,
-    );
-    single(
-        output,
-        "process_files_open_files",
-        "Open file descriptors.",
-        "gauge",
-        os::open_files(),
-    );
-    single(
-        output,
-        "process_files_max_files",
-        "File descriptor limit.",
-        "gauge",
-        os::max_files(),
-    );
-    if let (Some((total, free)), Ok(directory)) = (os::disk(), std::env::current_dir()) {
-        let path = format!("{}/.", directory.display());
-        for (name, help, value) in [
+
+    fn collect<'a>(&'a self, out: &'a mut Exposition) -> Collecting<'a> {
+        let profile = [("profile", self.profile.label())];
+        out.sample("nanofaas_metrics_profile", &profile, 1);
+        let (start, start_time) = started();
+        let since_epoch = start_time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let cpus = os::cpus();
+        let process = os::process_cpu_nanos();
+        let load = process.map(|process| {
+            let sample = CpuSample {
+                at: Instant::now(),
+                process,
+                system: os::system_cpu(cpus),
+            };
+            let last = if out.is_scrape() {
+                &self.scraped
+            } else {
+                &self.kept
+            };
+            cpu_load(last, sample, cpus)
+        });
+        // A reading the system refuses stays absent; zero would be a false value.
+        for (name, value) in [
             (
-                "disk_total_bytes",
-                "Size of the working file system.",
-                total,
+                "process_uptime_seconds",
+                Some(start.elapsed().as_secs_f64()),
             ),
             (
-                "disk_free_bytes",
-                "Usable space of the working file system.",
-                free,
+                "process_start_time_seconds",
+                Some(since_epoch.as_secs_f64()),
             ),
+            ("process_cpu_usage", load.map(|(process, _)| process)),
+            ("system_cpu_usage", load.and_then(|(_, system)| system)),
+            ("system_cpu_count", Some(cpus.ceil())),
+            ("system_load_average_1m", os::load_average()),
         ] {
-            labeled_header(output, name, help, "gauge");
-            labeled_sample(output, name, &[("path", path.as_str())], value);
+            if let Some(value) = value {
+                out.sample(name, &[], value);
+            }
         }
-    }
-    for (name, help, value) in [
-        (
-            "application_started_time_seconds",
-            "Time from process start to initialized state and listeners.",
-            &APPLICATION_STARTED,
-        ),
-        (
-            "application_ready_time_seconds",
-            "Time from process start to accepting requests.",
-            &APPLICATION_READY,
-        ),
-    ] {
-        if let Some(value) = value.get() {
-            labeled_header(output, name, help, "gauge");
-            let labels = [("main_application_class", "nanofaas_control_plane")];
-            labeled_sample(output, name, &labels, value.as_secs_f64());
+        for (name, value) in [
+            ("process_cpu_time_ns_total", process),
+            (
+                "process_files_open_files",
+                os::open_files().map(|open| open as u64),
+            ),
+            ("process_files_max_files", os::max_files()),
+        ] {
+            if let Some(value) = value {
+                out.sample(name, &[], value);
+            }
         }
-    }
-    // The family's documented value for a runtime without a usable collector.
-    let name = "nanofaas_gc_metrics_source";
-    labeled_header(output, name, "Where collector readings come from.", "gauge");
-    labeled_sample(output, name, &[("source", "unavailable")], 1);
-    let name = "logback_events_total";
-    labeled_header(output, name, "Log events written, by level.", "counter");
-    for (level, count) in nanofaas_core_api::log_events::counts() {
-        labeled_sample(output, name, &[("level", level)], count);
+        if let (Some((total, free)), Ok(directory)) = (os::disk(), std::env::current_dir()) {
+            let path = format!("{}/.", directory.display());
+            out.sample("disk_total_bytes", &[("path", &path)], total);
+            out.sample("disk_free_bytes", &[("path", &path)], free);
+        }
+        for (name, value) in [
+            ("application_started_time_seconds", &APPLICATION_STARTED),
+            ("application_ready_time_seconds", &APPLICATION_READY),
+        ] {
+            if let Some(value) = value.get() {
+                let labels = [("main_application_class", "nanofaas_control_plane")];
+                out.sample(name, &labels, value.as_secs_f64());
+            }
+        }
+        // The family's documented value for a runtime without a usable collector.
+        out.sample(
+            "nanofaas_gc_metrics_source",
+            &[("source", "unavailable")],
+            1,
+        );
+        for (level, count) in nanofaas_core_api::log_events::counts() {
+            out.sample("logback_events_total", &[("level", level)], count);
+        }
+        collected()
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::prometheus::{Selection, expose, read};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
 
     #[test]
     fn quota_and_host_ticks_follow_their_kernel_formats() {
@@ -399,6 +433,27 @@ mod tests {
         let host = os::parse_host_cpu("cpu  10 5 15 60 10 0 0 0 7 7\ncpu0 1 1\n").unwrap();
         assert_eq!((host.busy, host.total), (30, 100));
         assert!(os::parse_host_cpu("intr 5").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reading_for_the_history_leaves_the_window_of_a_scrape_alone() {
+        let metrics = Arc::new(ProcessMetrics::new(Level::Basic));
+        let sources = [Arc::clone(&metrics) as Arc<dyn MetricSource>];
+        let (enable, keep) = (BTreeMap::new(), BTreeSet::new());
+        let selection = Selection {
+            profile: Level::Basic,
+            enable: &enable,
+            keep: &keep,
+        };
+        let window_start = || metrics.scraped.lock().unwrap().as_ref().unwrap().last.at;
+        expose(&sources, selection).await;
+        let first = window_start();
+        tokio::time::sleep(MINIMUM_CPU_WINDOW).await;
+        let names = ["logback_events_total".to_owned()].into();
+        read(&sources, &names, MINIMUM_CPU_WINDOW).await;
+        assert_eq!(window_start(), first);
+        expose(&sources, selection).await;
+        assert_ne!(window_start(), first);
     }
 
     #[test]

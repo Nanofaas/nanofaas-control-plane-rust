@@ -96,7 +96,7 @@ An unregistered production source is fatal, including a new file beside
 | `core/config/` | Configuration |
 | `core/invocation/` | Admission, input, capacity, idempotency, rate limits and retries |
 | `core/transport/` | HTTP pool, response body cache and text decoding |
-| `core/observability/` | Timers, log events, process, inbound HTTP and replica-read metrics |
+| `core/observability/` | Timers, log events, and the metrics of the core: process, inbound HTTP, invocations and replica reads. Each module writes its own |
 | `shared/` | Low-level utilities with no resolved imports of application or module code |
 | `modules/<owner>/` | 12 registered owners including the mandatory execution runtime and the deployment provider family |
 

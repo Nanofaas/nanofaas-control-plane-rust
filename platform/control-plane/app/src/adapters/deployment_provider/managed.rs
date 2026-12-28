@@ -8,6 +8,7 @@ use crate::deployment_result::{
 use crate::docker_lifecycle::{DockerLifecycle, DockerLifecycleError};
 #[cfg(feature = "k8s-deployment-provider")]
 use crate::kubernetes_provider::KubernetesProvider;
+use nanofaas_execution_runtime::usage::FunctionUsage;
 #[cfg(all(unix, feature = "container-deployment-provider"))]
 use nanofaas_protocol::ExecutionMode;
 use nanofaas_protocol::{FunctionSpec, ResourceQuantity};
@@ -120,6 +121,18 @@ impl ManagedLifecycle for ManagedBackend<'_> {
             Self::Docker(provider) => provider
                 .resource_status(spec)
                 .map_err(|error| error.to_string()),
+        }
+    }
+
+    async fn usage(&self, function: &str, deadline: tokio::time::Instant) -> Option<FunctionUsage> {
+        match self {
+            #[cfg(feature = "k8s-deployment-provider")]
+            Self::Kubernetes(_) => {
+                let _ = (function, deadline);
+                None
+            }
+            #[cfg(all(unix, feature = "container-deployment-provider"))]
+            Self::Docker(provider) => Some(provider.usage(function, deadline).await),
         }
     }
 

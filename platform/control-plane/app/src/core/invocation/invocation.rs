@@ -6003,8 +6003,8 @@ mod tests {
         let success_weight = outcome_weight("success-id", &success_answer);
         let expiry_weight = outcome_weight("expired-id", &expiry_answer);
         let cap = success_weight + expiry_weight - 1;
-        let capacity = Arc::new(CapacityRegistry::with_profile(
-            crate::config::MetricsProfile::Advanced,
+        let capacity = Arc::new(CapacityRegistry::with_timers(
+            crate::capacity::TimerDetail::ALL,
         ));
         let shared = InvocationShared::with_capacity(
             Config {

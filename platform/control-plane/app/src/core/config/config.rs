@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use crate::prometheus::Selection;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -718,7 +719,11 @@ pub struct Config {
     /// Explicit volatile test mode. It never loads or writes the catalog file
     /// and is rejected when combined with an explicit catalog path.
     pub experimental_in_memory: bool,
+    #[serde(serialize_with = "profile_name")]
     pub metrics_profile: MetricsProfile,
+    /// `nanofaas.metrics.keep`: the metrics whose last ten minutes are kept, under the names
+    /// Prometheus gets. Nothing is read or kept while it is empty.
+    pub metrics_keep: BTreeSet<String>,
     pub metrics_export: MetricsExport,
     pub logging: LoggingConfig,
     /// GLOBAL per-epoch-second admission limit for the HTTP invocation routes.
@@ -863,20 +868,14 @@ pub struct Config {
     pub containerd: Option<ContainerdDeploymentConfig>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MetricsProfile {
-    #[default]
-    Basic,
-    Advanced,
-    Soak,
-}
+/// A profile is the level of the metrics it shows.
+pub use nanofaas_core_api::metrics::Level as MetricsProfile;
 
-impl MetricsProfile {
-    /// ADVANCED and SOAK share the original non-BASIC histogram filter.
-    pub(crate) fn is_detailed(self) -> bool {
-        self != Self::Basic
-    }
+fn profile_name<S: serde::Serializer>(
+    profile: &MetricsProfile,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(profile.label())
 }
 
 /// Spring's switches for the management endpoints and for groups of meters.
@@ -906,20 +905,6 @@ impl Default for MetricsExport {
     }
 }
 
-/// Families whose Micrometer meter has a dotted name in Java. Only these can be
-/// switched by prefix: the other meters contain underscores, not dots, and
-/// match by their whole name.
-const DOTTED_FAMILIES: &[&str] = &[
-    "application_",
-    "disk_",
-    "http_server_",
-    "logback_",
-    "nanofaas_offload_",
-    "process_",
-    "reactor_netty_",
-    "system_",
-];
-
 impl MetricsExport {
     fn exposes(&self, endpoint: &str) -> bool {
         let lists = |list: &[String]| list.iter().any(|id| id == "*" || id == endpoint);
@@ -937,44 +922,6 @@ impl MetricsExport {
 
     pub(crate) fn exposes_prometheus(&self) -> bool {
         self.prometheus_enabled && self.export_enabled && self.exposes("prometheus")
-    }
-
-    /// Micrometer's rule: the most specific setting wins, then `all`.
-    pub(crate) fn allows(&self, family: &str) -> bool {
-        if self.enable.is_empty() {
-            return true;
-        }
-        let configured = if family.starts_with("reactor_netty_http_server_connections")
-            && !family.ends_with("_active")
-        {
-            // The one meter whose name loses a segment on export.
-            self.nearest("reactor.netty.http.server.connections.total")
-        } else if DOTTED_FAMILIES
-            .iter()
-            .any(|group| family.starts_with(group))
-        {
-            self.nearest(&family.replace('_', "."))
-        } else {
-            ["", "_total", "_max", "_seconds", "_seconds_max"]
-                .iter()
-                .filter_map(|suffix| family.strip_suffix(suffix))
-                .find_map(|meter| self.enable.get(meter))
-                .or_else(|| self.enable.get(&format!("{family}_info")))
-        };
-        configured
-            .or_else(|| self.enable.get("all"))
-            .copied()
-            .unwrap_or(true)
-    }
-
-    fn nearest(&self, meter: &str) -> Option<&bool> {
-        let mut name = meter;
-        loop {
-            if let Some(enabled) = self.enable.get(name) {
-                return Some(enabled);
-            }
-            name = name.rsplit_once('.')?.0;
-        }
     }
 }
 
@@ -1042,6 +989,7 @@ impl Default for Config {
             catalog_max_bytes: DEFAULT_CATALOG_MAX_BYTES,
             experimental_in_memory: false,
             metrics_profile: MetricsProfile::Basic,
+            metrics_keep: BTreeSet::new(),
             metrics_export: MetricsExport::default(),
             logging: LoggingConfig::default(),
             rate_max_per_second: DEFAULT_RATE_MAX_PER_SECOND,
@@ -1220,6 +1168,15 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Which metrics Prometheus is shown.
+    pub(crate) fn metric_selection(&self) -> Selection<'_> {
+        Selection {
+            profile: self.metrics_profile,
+            enable: &self.metrics_export.enable,
+            keep: &self.metrics_keep,
+        }
+    }
+
     /// Applies Java `ExecutionStoreProperties` normalization: a keyless
     /// synchronous retention longer than the readable-outcome ttl is reduced to
     /// that ttl, because nothing can read it for longer.
@@ -1732,51 +1689,6 @@ mod containerd_config_tests {
 #[cfg(test)]
 mod metrics_export_tests {
     use super::MetricsExport;
-
-    fn export(settings: &[(&str, bool)]) -> MetricsExport {
-        MetricsExport {
-            enable: settings
-                .iter()
-                .map(|(name, enabled)| ((*name).to_owned(), *enabled))
-                .collect(),
-            ..MetricsExport::default()
-        }
-    }
-
-    /// Each case was observed on the Java server.
-    #[test]
-    fn meters_are_switched_by_micrometer_name() {
-        let http = export(&[("http", false)]);
-        assert!(!http.allows("http_server_requests_seconds"));
-        assert!(!http.allows("http_server_requests_seconds_max"));
-        assert!(http.allows("reactor_netty_http_server_connections"));
-
-        let mixed = export(&[
-            ("all", false),
-            ("process.cpu", true),
-            ("execution_store_size", true),
-        ]);
-        assert!(mixed.allows("process_cpu_usage"));
-        assert!(mixed.allows("process_cpu_time_ns_total"));
-        assert!(!mixed.allows("process_uptime_seconds"));
-        assert!(mixed.allows("execution_store_size"));
-        assert!(!mixed.allows("execution_in_flight_records"));
-
-        // An underscore is not a hierarchy separator.
-        let prefix = export(&[("execution", false), ("nanofaas", false)]);
-        assert!(prefix.allows("execution_store_size"));
-        assert!(prefix.allows("nanofaas_http_pool_connections"));
-        assert!(!prefix.allows("nanofaas_offload_total"));
-
-        let suffixed = export(&[("function_latency_ms", false), ("function_e2e", false)]);
-        assert!(!suffixed.allows("function_latency_ms_seconds"));
-        assert!(!suffixed.allows("function_latency_ms_seconds_max"));
-        assert!(suffixed.allows("function_e2e_latency_ms_seconds"));
-
-        let total = export(&[("reactor.netty.http.server.connections.total", false)]);
-        assert!(!total.allows("reactor_netty_http_server_connections"));
-        assert!(total.allows("reactor_netty_http_server_connections_active"));
-    }
 
     #[test]
     fn exposure_follows_include_then_exclude() {

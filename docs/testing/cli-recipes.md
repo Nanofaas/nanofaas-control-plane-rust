@@ -99,7 +99,7 @@ dal documento Java.
 
 | Ricetta | Funzioni disponibili |
 | --- | --- |
-| `cli-core` | `fn`, `deploy`, `invoke`, `exec`, `control-plane info` e `control-plane contract` |
+| `cli-core` | `fn`, `deploy`, `invoke`, `exec` e `control-plane info`, `contract`, `metrics` |
 | `cli-admin` | Core più `enqueue`, diagnostica della coda sincrona e `control-plane config get, validate, patch` |
 | `cli-offload` | Core più `build-metadata`, `forecast trace`, `p2p`, `offload` e `invoke --show-routing` |
 

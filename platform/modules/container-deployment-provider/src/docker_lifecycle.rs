@@ -24,6 +24,7 @@ use nanofaas_execution_runtime::container_ports::HostPortAllocator;
 use nanofaas_execution_runtime::container_readiness::ReadinessProbe;
 use nanofaas_execution_runtime::deployment::{ProvisionResult, ReplicaStatus, ResourceStatus};
 use nanofaas_execution_runtime::resource_limits::check_container_limits;
+use nanofaas_execution_runtime::usage::FunctionUsage;
 
 use super::docker_engine::DockerEngineClient;
 
@@ -498,6 +499,16 @@ impl DockerLifecycle {
         spec: &FunctionSpec,
     ) -> Result<ResourceStatus, DockerProviderError> {
         Ok(self.deployed(spec)?.resource_status(spec))
+    }
+
+    pub async fn usage(&self, function: &str, deadline: tokio::time::Instant) -> FunctionUsage {
+        match self.existing(function) {
+            Some(provider) => provider.usage(deadline).await,
+            None => {
+                let reason = DockerProviderError::NotDeployed(function.to_owned());
+                FunctionUsage::unavailable(reason.to_string())
+            }
+        }
     }
 
     fn deployed(&self, spec: &FunctionSpec) -> Result<Arc<DockerProvider>, DockerProviderError> {

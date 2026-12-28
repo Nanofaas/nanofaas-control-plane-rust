@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 #[path = "docker_limits.rs"]
 mod limits;
+#[path = "docker_usage.rs"]
+mod usage;
 
 fn spec(function: &str, one_shot: bool) -> FunctionSpec {
     serde_json::from_value(json!({
@@ -4079,19 +4081,17 @@ async fn offload_v1_freezes_the_grid_and_resumes_at_the_next_automatic_epoch() {
         .await
         .unwrap();
         let metrics = service.metrics_reader();
-        let scrape =
-            crate::management::management_router_with_metrics(management_state, move || {
-                let mut output = String::new();
-                crate::offload_runtime::render_one_shot_metrics(&mut output, metrics.snapshot());
-                std::future::ready(output)
-            })
-            .oneshot(
-                Request::get("/actuator/prometheus")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let scrape = crate::management::management_router_with(
+            management_state,
+            [Arc::new(crate::offload_runtime::OneShotSource(metrics)) as _].into(),
+        )
+        .oneshot(
+            Request::get("/actuator/prometheus")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         let body = to_bytes(scrape.into_body(), 128 * 1024).await.unwrap();
         let scrape = std::str::from_utf8(&body).unwrap();
         for (sample, value) in [

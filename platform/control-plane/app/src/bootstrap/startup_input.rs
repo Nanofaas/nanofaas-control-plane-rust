@@ -64,6 +64,7 @@ const SUPPORTED_INPUTS: &[(&str, &str)] = &[
         "NANOFAAS_REGISTRY_RESTORERETRYINTERVAL",
     ),
     ("nanofaas.metrics.profile", "NANOFAAS_METRICS_PROFILE"),
+    ("nanofaas.metrics.keep", "NANOFAAS_METRICS_KEEP"),
     (
         "management.endpoints.web.exposure.include",
         "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
@@ -1252,6 +1253,10 @@ fn apply_canonical_value(
         }
         "nanofaas.metrics.profile" => {
             state.config.metrics_profile = parse_configured_metrics(source, value)?;
+        }
+        "nanofaas.metrics.keep" => {
+            let names = value.split(',').map(str::trim).filter(|it| !it.is_empty());
+            state.config.metrics_keep = names.map(str::to_owned).collect();
         }
         "management.endpoints.web.exposure.include" => {
             state.config.metrics_export.exposure_include = parse_endpoint_ids(source, value, true)?;
@@ -3506,6 +3511,20 @@ mod tests {
 
         let port = parse_ok(&[], &[("SERVER_PORT", " 0x1F90 ")]);
         assert_eq!(port.api_listen, "127.0.0.1:8080".parse().unwrap());
+    }
+
+    #[test]
+    fn the_metrics_to_keep_are_a_list_of_names() {
+        assert!(parse_ok(&[], &[]).metrics_keep.is_empty());
+        for config in [
+            parse_ok(&[], &[("NANOFAAS_METRICS_KEEP", "calls_total, depth,")]),
+            parse_ok(&["--nanofaas.metrics.keep=depth,calls_total"], &[]),
+        ] {
+            assert_eq!(
+                Vec::from_iter(config.metrics_keep),
+                ["calls_total", "depth"]
+            );
+        }
     }
 
     #[test]

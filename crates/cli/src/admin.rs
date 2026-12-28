@@ -36,14 +36,8 @@ pub(crate) struct Request {
     response: offload::ResponsePolicy,
 }
 
-#[cfg(any(
-    feature = "forecasting",
-    feature = "offload",
-    feature = "p2p-discovery",
-    feature = "build-metadata"
-))]
 impl Request {
-    fn new(method: Method, path: impl Into<String>) -> Self {
+    pub(crate) fn new(method: Method, path: impl Into<String>) -> Self {
         Self {
             method,
             path: path.into(),

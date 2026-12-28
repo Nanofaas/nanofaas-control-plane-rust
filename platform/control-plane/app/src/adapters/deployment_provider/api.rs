@@ -252,6 +252,14 @@ pub(crate) trait ManagedLifecycle {
         spec: &nanofaas_protocol::FunctionSpec,
     ) -> impl std::future::Future<Output = Result<ResourceStatus, String>> + Send;
 
+    /// What the replicas of a function use, answered by `deadline` with what is known by
+    /// then. `None` when the backend does not measure them.
+    fn usage(
+        &self,
+        function: &str,
+        deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = Option<nanofaas_execution_runtime::usage::FunctionUsage>> + Send;
+
     fn update_spec(
         &self,
         target: DeploymentTarget<'_>,

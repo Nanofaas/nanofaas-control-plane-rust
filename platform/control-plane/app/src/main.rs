@@ -174,6 +174,9 @@ fn print_usage() {
         "  --nanofaas.metrics.profile P       basic, advanced or soak (NANOFAAS_METRICS_PROFILE)."
     );
     println!(
+        "  --nanofaas.metrics.keep NAMES      Metrics whose last ten minutes GET /v1/metrics gives, separated by commas (NANOFAAS_METRICS_KEEP; default none)."
+    );
+    println!(
         "  --management.endpoint.prometheus.enabled BOOL   Serve /actuator/prometheus (MANAGEMENT_ENDPOINT_PROMETHEUS_ENABLED; default true)."
     );
     println!(
@@ -186,7 +189,7 @@ fn print_usage() {
         "  --management.endpoints.web.exposure.exclude IDS   Endpoints to hide (MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_EXCLUDE)."
     );
     println!(
-        "  --management.metrics.enable.METER BOOL   Export a meter or dotted group such as http, process.cpu or all (MANAGEMENT_METRICS_ENABLE_*)."
+        "  --management.metrics.enable.METER BOOL   Show or hide a meter or dotted group such as http or process.cpu whatever the profile; all=false hides the rest (MANAGEMENT_METRICS_ENABLE_*)."
     );
     println!(
         "  --nanofaas.rate.max-per-second N   GLOBAL per-epoch-second invocation limit (NANOFAAS_RATE_MAXPERSECOND; signed int; zero/negative refuses invocations)."
