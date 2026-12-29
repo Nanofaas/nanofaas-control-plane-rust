@@ -445,6 +445,8 @@ impl DockerEngineClient {
         Ok(handle)
     }
 
+    /// Creates one container. An image that somebody deleted meanwhile is
+    /// downloaded again, like the CLI does by itself.
     pub async fn create_container(
         &self,
         spec: &RunContainerSpec,
@@ -459,9 +461,12 @@ impl DockerEngineClient {
             "/containers/create?{}",
             encode_query(&[("name", spec.name.clone())])
         ));
-        let (status, response) = self
-            .send(reqwest::Method::POST, &path, Some(body), MAX_RESPONSE_BYTES)
-            .await?;
+        let create = |body| self.send(reqwest::Method::POST, &path, Some(body), MAX_RESPONSE_BYTES);
+        let (mut status, mut response) = create(body.clone()).await?;
+        if status == 404 {
+            self.ensure_image(&spec.image).await?;
+            (status, response) = create(body).await?;
+        }
         if status == 409 {
             return Err(DockerEngineError::Conflict);
         }

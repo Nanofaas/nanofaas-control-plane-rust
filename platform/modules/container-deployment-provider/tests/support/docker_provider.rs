@@ -3161,7 +3161,6 @@ async fn an_image_that_was_deleted_is_downloaded_again() {
     let spec = provider_spec();
     provider.provision(&spec, 1).await.unwrap();
 
-    provider.scale_up(&spec, 2).await.unwrap_err();
     provider.scale_up(&spec, 2).await.unwrap();
 
     assert_eq!(fake.requests().len(), 8);

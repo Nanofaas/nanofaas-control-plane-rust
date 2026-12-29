@@ -1696,7 +1696,8 @@ impl DockerProvider {
     }
 
     /// Downloads an image that this function did not start from yet. A failed
-    /// creation forgets it: somebody may have deleted it.
+    /// creation forgets it, because it may be damaged. The creation itself
+    /// downloads again one that was deleted.
     async fn ensure_image(&self, image: &str) -> Result<(), DockerProviderError> {
         if self.state().image.as_deref() != Some(image) {
             self.runtime.ensure_image(image).await?;
