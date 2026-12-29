@@ -6,7 +6,6 @@ use axum::{
     Router,
     http::{StatusCode, header},
     response::IntoResponse,
-    routing::get,
 };
 use jiff::Timestamp;
 use tokio::{
@@ -100,17 +99,12 @@ impl LocalInformationReader {
 
     pub fn route(&self) -> Router {
         let reader = self.clone();
-        Router::new().route(
-            "/v1/admin/p2p/information",
-            get(move || async move {
-                match reader.encode() {
-                    Ok(bytes) => {
-                        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-                    }
-                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                }
-            }),
-        )
+        nanofaas_core_api::api::http::node_information(move || async move {
+            match reader.encode() {
+                Ok(bytes) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        })
     }
 }
 

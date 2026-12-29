@@ -104,9 +104,9 @@ def rust_response(response):
 
 
 def route_documents(root: Path, modules: set[str]) -> dict[str, dict]:
-    source = root / "platform/control-plane/app/src"
+    source = root / "platform/control-plane/core/http/api"
     paths = [source / "openapi/core.json"]
-    provider = source / "adapters/deployment_provider/openapi/managed-deployment-provider.json"
+    provider = source / "openapi/managed-deployment-provider.json"
     if any(module.split("--", 1)[0].endswith("-deployment-provider") for module in modules):
         if provider.is_file():
             paths.append(provider)

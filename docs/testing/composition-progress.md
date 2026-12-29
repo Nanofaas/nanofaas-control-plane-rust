@@ -10,10 +10,10 @@ of your checkout, run `cargo run -p xtask --locked -- modules list`.
 
 ## Files
 
-- `xtask/{Cargo.toml,src/lib.rs,src/main.rs,src/modules.rs}` — std-only exact
+- `tools/xtask/{Cargo.toml,src/lib.rs,src/main.rs,src/modules.rs}` — std-only exact
   selector plus the build driver. `modules.rs` remains the accepted validator;
   a `known_ids()` helper exposes the descriptor ids for feature mapping.
-- `xtask/tests/{cli.rs,build_fixture.rs,provenance_review.rs}` — selector/error
+- `tools/xtask/tests/{cli.rs,build_fixture.rs,provenance_review.rs}` — selector/error
   tests, end-to-end temporary Git fixtures and provenance regressions.
 - `crates/control-plane/build.rs` — direct-Cargo feature guard, actual Cargo
   profile constants and static OpenAPI composition.

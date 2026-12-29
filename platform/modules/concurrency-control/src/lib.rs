@@ -4,8 +4,5 @@ pub mod api;
 mod controller;
 #[cfg(feature = "server")]
 pub use controller::allocate;
-#[cfg(feature = "cli")]
-#[path = "../cli/mod.rs"]
-pub mod cli;
 #[cfg(feature = "server")]
 pub mod governor;

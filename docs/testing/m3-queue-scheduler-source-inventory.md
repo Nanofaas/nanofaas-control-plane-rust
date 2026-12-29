@@ -222,7 +222,7 @@ that M3 will extend or preserve:
 - `crates/control-plane/src/retry.rs` — `RetryBackoff` direct policy.
 - `crates/control-plane/src/lib.rs`, `build.rs`, `Cargo.toml` — feature gating and OpenAPI
   composition (only `build-metadata` implemented).
-- `xtask/src/modules.rs` — exact descriptor validation; no change required for M3 descriptor
+- `tools/xtask/src/modules.rs` — exact descriptor validation; no change required for M3 descriptor
   rules.
 
 The Rust files are deliberately not hashed here: they are the baseline under active

@@ -9,7 +9,6 @@ use axum::{
     extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
 };
 use jiff::Timestamp;
 use serde::{
@@ -22,7 +21,6 @@ use super::super::forecast_oracle::{
 };
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const TRACE_PATH: &str = "/v1/admin/forecasting/trace";
 
 #[derive(Clone)]
 struct TraceState {
@@ -34,12 +32,14 @@ pub(super) fn routes<S: Clone + Send + Sync + 'static>(
     store: Arc<OracleForecastStore>,
     parse_revision: fn(&str) -> Option<i64>,
 ) -> Router<S> {
-    Router::new()
-        .route(TRACE_PATH, get(summary).put(upload))
-        .with_state(TraceState {
+    nanofaas_core_api::api::http::forecast_trace(
+        summary,
+        upload,
+        TraceState {
             store,
             parse_revision,
-        })
+        },
+    )
 }
 
 async fn summary(State(state): State<TraceState>) -> Response {

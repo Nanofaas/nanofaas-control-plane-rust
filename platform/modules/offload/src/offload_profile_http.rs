@@ -8,7 +8,6 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::put,
 };
 use serde::Serialize;
 
@@ -26,12 +25,13 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     store: Arc<ServiceProfileStore>,
     parse_revision: ParseRevision,
 ) -> Router<S> {
-    Router::new()
-        .route("/v1/admin/offload/one-shot/profiles/{id}", put(upload))
-        .with_state(ProfileUpload {
+    nanofaas_core_api::api::http::profile(
+        upload,
+        ProfileUpload {
             store,
             parse_revision,
-        })
+        },
+    )
 }
 
 async fn upload(

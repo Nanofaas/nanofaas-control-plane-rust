@@ -15,7 +15,7 @@ test-support = []
 libc = { version = "0.2", optional = true }
 
 [dependencies]
-nanofaas-core-api = { path = "../core-api", optional = true }
+nanofaas-core-api = { path = "api", optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

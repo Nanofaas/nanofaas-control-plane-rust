@@ -1373,6 +1373,9 @@ dependencies = [
 [[package]]
 name = "nanofaas-core-api"
 version = "0.1.0"
+dependencies = [
+ "axum",
+]
 
 [[package]]
 name = "nanofaas-core-services"
@@ -1423,7 +1426,6 @@ name = "nanofaas-scheduler"
 version = "0.1.0"
 dependencies = [
  "nanofaas-core-api",
- "nanofaas-execution-runtime",
  "tokio",
 ]
 

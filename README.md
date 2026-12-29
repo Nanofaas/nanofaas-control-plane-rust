@@ -137,7 +137,7 @@ With `async-queue`, clients can use `:enqueue` and retrieve the result by
 execution ID. A core-only build returns HTTP 501 for `:enqueue`.
 
 Read `/openapi.yaml` on port `8080` for the running build's contract.
-The server combines the [core API](platform/control-plane/app/src/openapi/core.json)
+The server combines the [core API](platform/control-plane/core/http/api/openapi/core.json)
 with the selected modules' routes. Health and [Prometheus metrics](docs/testing/observability-progress.md)
 use the management listener on port `8081`.
 

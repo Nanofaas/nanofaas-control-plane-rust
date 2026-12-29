@@ -1,6 +1,8 @@
 pluginManagement {
     providers.gradleProperty("nanofaasPluginDir")
-        .orNull?.let { includeBuild(it) }
+        .orNull?.let { includeBuild(it) } ?: run {
+            if (file("../nanofaas-gradle-plugin/settings.gradle").isFile) includeBuild("../nanofaas-gradle-plugin")
+        }
 }
 
 plugins {

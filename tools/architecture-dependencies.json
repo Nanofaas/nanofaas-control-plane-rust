@@ -6,7 +6,7 @@
     "nanofaas-core-services": ["nanofaas-core-api"],
     "nanofaas-forecasting-math": [],
     "nanofaas-execution-runtime": ["nanofaas-core-api", "nanofaas-protocol"],
-    "nanofaas-scheduler": ["nanofaas-core-api", "nanofaas-execution-runtime"],
+    "nanofaas-scheduler": ["nanofaas-core-api"],
     "nanofaas-control-plane": ["nanofaas-core-services", "nanofaas-execution-runtime", "nanofaas-forecasting-math", "nanofaas-scheduler", "nanofaas-core-api", "nanofaas-protocol", "nanofaas-scalecube-wire"],
     "nanofaas-scalecube-wire": [],
     "nanofaas-cli": ["nanofaas-protocol"],

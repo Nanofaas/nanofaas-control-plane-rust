@@ -12,17 +12,11 @@ role = "autoscaler"
 [features]
 default = []
 server = ["dep:nanofaas-core-api"]
-cli = []
 
 [dependencies]
-nanofaas-core-api = { path = "../../../platform/control-plane/core/core-api", optional = true }
+nanofaas-core-api = { path = "../../../platform/control-plane/core/core-services/api", optional = true }
 
 [[test]]
 name = "server"
 path = "tests/server.rs"
 required-features = ["server"]
-
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["cli"]

@@ -92,7 +92,7 @@ class CliReferenceTest(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0].expected_java_sha, expected)
 
     def test_document_drift_outside_the_listed_differences_fails(self):
-        source = SCRIPT.resolve().parents[1] / "platform/control-plane/app/src/openapi/core.json"
+        source = SCRIPT.resolve().parents[1] / "platform/control-plane/core/http/api/openapi/core.json"
         rust = json.loads(source.read_text())
         java = json.loads(source.read_text())
         properties = java["components"]["schemas"]
@@ -146,13 +146,12 @@ class CliReferenceTest(unittest.TestCase):
         for misplaced in (True, False):
             with self.subTest(misplaced=misplaced), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                source = root / "platform/control-plane/app/src"
+                source = root / "platform/control-plane/core/http/api"
                 core = source / "openapi/core.json"
                 core.parent.mkdir(parents=True)
                 core.write_text(json.dumps({"paths": {replicas: routes} if misplaced else {}}))
                 if misplaced:
-                    fragment = source / "adapters/deployment_provider/openapi/managed-deployment-provider.json"
-                    fragment.parent.mkdir(parents=True)
+                    fragment = source / "openapi/managed-deployment-provider.json"
                     fragment.write_text(json.dumps({"paths": {}}))
                 script = root / "scripts" / SCRIPT.name
                 args = argparse.Namespace(java_root=root, bin_root=root / "bin",
@@ -164,7 +163,7 @@ class CliReferenceTest(unittest.TestCase):
                         probe.run(args)
 
     def test_removed_java_route_fails_real_probe(self):
-        rust_core = SCRIPT.resolve().parents[1] / "platform/control-plane/app/src/openapi/core.json"
+        rust_core = SCRIPT.resolve().parents[1] / "platform/control-plane/core/http/api/openapi/core.json"
         java_document = json.loads(rust_core.read_text())
         del java_document["paths"]["/v1/functions"]["get"]
 

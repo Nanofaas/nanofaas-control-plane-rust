@@ -7,9 +7,9 @@ Per la struttura delle estensioni vedere [Moduli selezionati](selected-modules.m
 
 ## Migrazione
 
-* Il server si trova in `platform/control-plane/app`. I collegamenti con i moduli sono in `src/adapters`. La decisione di ritentare e la pubblicazione sulla coda sono distinte in `src/core/invocation`. Un callback può completare il tentativo prima della pubblicazione.
+* Il server si trova in `platform/control-plane/app`. I collegamenti con i moduli sono in `src/adapters`. La decisione di ritentare e la pubblicazione sulla coda sono distinte in `core/execution-runtime/src/invocation`. Un callback può completare il tentativo prima della pubblicazione.
 * I crate obbligatori sono sotto `platform/control-plane/core`. `core-api` espone generazioni e `TimerSnapshot`. Il runtime continua a riesportare lo snapshot. Una CLI amministrativa può leggere le metriche senza compilare il runtime di esecuzione.
-* Le code condividono il motore `platform/libs/scheduler`. Il server senza code esegue i retry diretti senza dipenderne. Gli algoritmi di previsione condivisi sono in `platform/libs/forecasting` (`nanofaas-forecasting-math`). I moduli esterni possono usare solo i percorsi pubblici ammessi dal compositore.
+* Le code condividono il motore `platform/libs/scheduler`. Il server senza code esegue i retry diretti senza dipenderne. Gli algoritmi di previsione condivisi sono in `platform/libs/forecasting-math` (`nanofaas-forecasting-math`). I moduli esterni possono usare solo i percorsi pubblici ammessi dal compositore.
 * Chi incorpora il server deve aggiornare i percorsi a Cargo, ai sorgenti e alle fixture. I comandi per nome di package e gli ID delle ricette rimangono validi.
 
 ## Risultati locali

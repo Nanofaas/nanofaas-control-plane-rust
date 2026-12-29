@@ -4,6 +4,7 @@ Read `README.md`, `docs/ROADMAP.md` and the design linked there before changing 
 
 ## Scope and ownership
 
+- Use the shared component inventory in `docs/architecture/components.json`. Mandatory and optional features own `api/`, `cli/`, `src/` and `tests/`. Libraries have no CLI. Only `platform/control-plane/core/http` binds routes and composes OpenAPI. Run `python3 scripts/check_components.py` in a full checkout.
 - Port the control plane, all 13 modules and CLI. Existing SDKs must remain unchanged.
 - Treat the sibling Java repository as read-only reference, pinned to the baseline in the design. Do not overwrite upstream work or change its CI.
 - The active goal is completion of the full port. For demonstrated Java bugs,

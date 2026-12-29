@@ -4,10 +4,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use axum::extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection};
+use axum::extract::{Path, State, rejection::JsonRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -365,18 +364,14 @@ pub fn routes<B: Backend, S: Clone + Send + Sync + 'static>(
     admin: Arc<RuntimeConfig<B>>,
     body_limit: usize,
 ) -> Router<S> {
-    Router::new()
-        .route("/v1/admin/runtime-config", get(get_snapshot::<B>))
-        .route(
-            "/v1/admin/runtime-config/{namespace}",
-            get(get_namespace::<B>).patch(patch::<B>),
-        )
-        .route(
-            "/v1/admin/runtime-config/{namespace}/validate",
-            post(validate::<B>),
-        )
-        .layer(DefaultBodyLimit::max(body_limit))
-        .with_state(admin)
+    nanofaas_core_api::api::http::runtime_config(
+        get_snapshot::<B>,
+        get_namespace::<B>,
+        patch::<B>,
+        validate::<B>,
+        body_limit,
+        admin,
+    )
 }
 
 async fn get_snapshot<B: Backend>(State(admin): State<Arc<RuntimeConfig<B>>>) -> Json<Value> {

@@ -133,13 +133,13 @@ impl<'ast> Visit<'ast> for Routes<'_> {
 impl Routes<'_> {
     fn check(&mut self, line: usize, method: &str, path: &str) {
         if path.starts_with("/v1/internal/")
-            || (self.file == "core/http/api.rs" && method == "get" && path == "/openapi.yaml")
-            || (self.file == "core/http/management.rs" && path.starts_with("/actuator/"))
+            || (self.file == "api.rs" && method == "get" && path == "/openapi.yaml")
+            || (self.file == "management.rs" && path.starts_with("/actuator/"))
         {
             return;
         }
         // Axum registers a shared POST handler for the two action suffixes.
-        if self.file == "core/http/api.rs" && method == "post" && path == "/v1/functions/{name}" {
+        if self.file == "api.rs" && method == "post" && path == "/v1/functions/{name}" {
             self.check(line, method, "/v1/functions/{name}:invoke");
             self.check(line, method, "/v1/functions/{name}:enqueue");
             return;
@@ -204,8 +204,16 @@ fn scan_sources(source: &Path, fragments: &[Value]) -> (usize, Vec<String>) {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        let content = fs::read_to_string(path).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
         let result = inspect(&file, &content, fragments);
+        if result.checked > 0
+            && !path
+                .parent()
+                .is_some_and(|p| p.ends_with("platform/control-plane/core/http/src"))
+            && !path.ends_with("platform/control-plane/core/http/api/mod.rs")
+        {
+            findings.push(format!("{file}: declare routes through the HTTP module"));
+        }
         checked += result.checked;
         findings.extend(result.findings);
     }
@@ -221,7 +229,7 @@ fn declared_axum_operations_have_openapi_entries() {
         .chain(fs::read_dir(&platform).unwrap())
         .map(|entry| entry.unwrap().path().join("openapi"))
         .filter(|path| path.is_dir())
-        .chain([source.join("openapi")])
+        .chain([source.join("../../core/http/api/openapi")])
         .flat_map(|dir| fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
@@ -231,27 +239,41 @@ fn declared_axum_operations_have_openapi_entries() {
         .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
         .collect();
     assert!(!fragments.is_empty(), "no OpenAPI fragments found");
-    let (checked, mut findings) = scan_sources(&source, &fragments);
-    assert!(checked > 0, "no HTTP operations were discovered");
-    let mut module_operations = 0;
-    for entry in fs::read_dir(&platform).unwrap() {
-        let package = entry.unwrap().path();
-        let directory = package.join("src");
-        if !directory.is_dir() {
-            continue;
+    let (mut checked, mut findings) = scan_sources(&source, &fragments);
+
+    let root = source.join("../../../..").canonicalize().unwrap();
+    let mut bindings = 0;
+    for group in [
+        "platform/modules",
+        "platform/control-plane/core",
+        "platform/libs",
+        "clients",
+    ] {
+        for entry in fs::read_dir(root.join(group)).unwrap() {
+            let package = entry.unwrap().path();
+            if !package.is_dir() {
+                continue;
+            }
+            for section in ["src", "api"] {
+                let directory = package.join(section);
+                if !directory.is_dir() {
+                    continue;
+                }
+                let (count, errors) = scan_sources(&directory, &fragments);
+                checked += count;
+                if directory.ends_with("core/http/api") {
+                    bindings = count;
+                }
+                findings.extend(
+                    errors
+                        .into_iter()
+                        .map(|message| format!("{}: {message}", directory.display())),
+                );
+            }
         }
-        let (count, errors) = scan_sources(&directory, &fragments);
-        module_operations += count;
-        findings.extend(
-            errors
-                .into_iter()
-                .map(|message| format!("{}: {message}", package.display())),
-        );
     }
-    assert!(
-        module_operations > 0,
-        "no standalone module routes were checked"
-    );
+    assert!(checked > bindings, "no core operations were discovered");
+    assert!(bindings > 0, "no HTTP bindings were checked");
     findings.sort();
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
@@ -271,7 +293,10 @@ fn nested_production_routes_are_scanned() {
     findings.sort();
     assert_eq!(
         findings,
-        ["modules/example/routes.rs:1 missing OpenAPI operation get /v1/nested-undocumented"]
+        [
+            "modules/example/routes.rs: declare routes through the HTTP module",
+            "modules/example/routes.rs:1 missing OpenAPI operation get /v1/nested-undocumented"
+        ]
     );
     fs::remove_dir_all(root).unwrap();
 }

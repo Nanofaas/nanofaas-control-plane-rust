@@ -4,10 +4,10 @@ I casi Java sotto `platform/control-plane/src/test/java/it/unimib/datai/nanofaas
 
 | Caso Java | Obiettivo | Stato ed evidenza Rust |
 | --- | --- | --- |
-| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../platform/control-plane/app/src/core/http/api.rs) · [Test HTTP](../../../platform/control-plane/app/tests/http_method_validation_review.rs) |
+| `ApiErrorResponsesTest.validationDetailsCannotBeChangedAfterPublication` | L'errore pubblicato conserva i dettagli anche se il chiamante modifica il contenitore originale. Le chiavi sono error, message e details | Equivalente per l'ownership e il contratto. `validation_error` prende in proprietà il `Vec<String>` e serializza una struttura. `controller_names_use_java_blank_rules_before_lookup_or_manual_json` asserisce l'intero oggetto JSON. Le eccezioni Java sul tentativo di mutazione della mappa sono specifiche della rappresentazione Java. [Ownership](../../../platform/control-plane/core/http/src/api.rs) · [Test HTTP](../../../platform/control-plane/app/tests/http_method_validation_review.rs) |
 | `FunctionApplicationPendingHttpMappingTest.unavailableFunctionIsReportedAsConflictWithAnExplicitErrorCode` | Stato 409 e `FUNCTION_APPLICATION_PENDING`, con nome della funzione e causa applicativa nel messaggio | Portato · `pending_application_conflict_names_the_function_and_reason` asserisce 409, codice, nome e causa controllata al confine della risposta. `unavailable_managed_record_survives_unrelated_save_and_cannot_dispatch` prova anche l'endpoint durante un recupero reale. [Test di recupero](../../../platform/control-plane/app/tests/catalog_restart.rs) |
 | `OpenApiRouteCoverageTest.everyPublicRouteIsInTheComposedSpec` | Ogni route pubblica dichiarata è documentata. Java scansiona le annotazioni, comprese quelle dei controller condizionali, ed esclude il prefisso interno | Portato per le dichiarazioni Axum riconoscibili · `declared_axum_operations_have_openapi_entries` confronta metodi e path ricavati dal sorgente con l'unione dei frammenti OpenAPI. La fixture verifica nuovi path, nuovi verbi e dichiarazioni non interpretabili. Le prove TCP verificano la composizione e l'esposizione per i profili eseguiti. [Perimetro del controllo](../../architecture/source-rules.md#dichiarazioni-http-e-openapi) |
-| `OpenApiRouteCoverageTest.enabledModuleRoutesAreDocumented` | La composizione con build-metadata e runtime-config dichiara e documenta i due GET pubblici | Portato · `enabled_build_metadata_and_runtime_config_routes_are_documented` prova i due GET sullo stesso listener e controlla che entrambi siano dichiarati nel documento servito. [Metadata](../../../platform/control-plane/app/tests/build_metadata.rs) · [Runtime config](../../../platform/control-plane/app/tests/runtime_config.rs) · [Composizione](../../../platform/control-plane/app/tests/m3_openapi_composition.rs) |
+| `OpenApiRouteCoverageTest.enabledModuleRoutesAreDocumented` | La composizione con build-metadata e runtime-config dichiara e documenta i due GET pubblici | Portato · `enabled_build_metadata_and_runtime_config_routes_are_documented` prova i due GET sullo stesso listener e controlla che entrambi siano dichiarati nel documento servito. [Metadata](../../../platform/control-plane/app/tests/build_metadata.rs) · [Runtime config](../../../platform/control-plane/app/tests/runtime_config.rs) · [Composizione](../../../platform/control-plane/core/http/tests/m3_openapi_composition.rs) |
 
 
 ## Verifica delle composizioni
@@ -59,7 +59,7 @@ Riferimenti. [Rate limit](../../../platform/control-plane/app/tests/rate_limit.r
 | `patchRefusesATimeoutThatNoLongerFitsTheExecutionLifetime` | PATCH oltre budget rifiutata. La funzione mantiene timeout e numero di retry | Portato · lo stesso test asserisce 400 e rilegge la funzione via GET |
 
 La suite [lifecycle_capacity](../../../platform/control-plane/app/tests/lifecycle_capacity.rs)
-passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../platform/control-plane/app/src/core/http/api.rs)
+passa 21 test. La prova isolata del 409 nel [modulo HTTP](../../../platform/control-plane/core/http/src/api.rs)
 passa. Gli adapter esistenti di rate limit e configurazione ingress hanno
 passato 19 test.
 
@@ -210,7 +210,7 @@ accessor Java rimane nella suite originale.
 
 [Prove di registrazione](../../../platform/control-plane/app/tests/registry_management.rs) ·
 [PATCH](../../../platform/control-plane/app/tests/catalog_patch_review.rs) ·
-[Proiezione del registro](../../../platform/control-plane/app/src/core/catalog/registry.rs) ·
+[Proiezione del registro](../../../platform/control-plane/core/core-services/src/catalog/registry.rs) ·
 [Concorrenza](../../../platform/control-plane/app/tests/m3_concurrency_control.rs).
 
 ## Controller di invocazione · ammissione asincrona, polling e callback
@@ -265,6 +265,6 @@ accessor Java rimane nella suite originale.
 | `arrivalIdentityDoesNotDrawFromSecureRandomOnTheInvocationPath` | L'osservazione dell'arrivo non introduce UUID casuali sul percorso invocazione | Specifico Java per il mock di `UUID.randomUUID`. `ForecastObservations::record` incrementa direttamente un conteggio a partire da identità, nome e istante già noti. La prova distinta dell'ID dell'esecuzione resta nel lifecycle |
 | `asyncHttpArrivalsAreObservedAndForwardedArrivalsExcluded` | Enqueue osserva l'arrivo originale ed esclude quello inoltrato | Portato · la finestra enqueue verifica un arrivo su due richieste. La composizione forecasting con async-queue verifica anche entrambi i 202. Nel core senza coda la risposta è 501 |
 
-[Test del router](../../../platform/control-plane/app/src/core/http/api.rs) ·
+[Test del router](../../../platform/control-plane/core/http/src/api.rs) ·
 [Serie forecasting](../../../platform/modules/forecasting/src/forecast_observations.rs) ·
 [Retry](../../../platform/control-plane/app/tests/retry_scheduling.rs).

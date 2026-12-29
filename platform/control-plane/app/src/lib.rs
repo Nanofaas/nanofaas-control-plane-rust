@@ -1,4 +1,4 @@
-#[path = "core/http/api.rs"]
+#[path = "../../core/http/src/api.rs"]
 pub mod api;
 #[path = "shared/atomic_file.rs"]
 mod atomic_file;
@@ -20,13 +20,13 @@ pub use nanofaas_build_metadata as build_metadata;
 pub mod build_metadata;
 #[path = "shared/caffeine_expiry.rs"]
 pub(crate) mod caffeine_expiry;
-#[path = "core/invocation/capacity.rs"]
+#[path = "../../core/execution-runtime/src/invocation/capacity.rs"]
 pub(crate) mod capacity;
-#[path = "core/catalog/catalog.rs"]
+#[path = "../../core/core-services/src/catalog/catalog.rs"]
 pub(crate) mod catalog;
-#[path = "core/catalog/catalog_codec.rs"]
+#[path = "../../core/core-services/src/catalog/catalog_codec.rs"]
 mod catalog_codec;
-#[path = "core/catalog/catalog_coordinator.rs"]
+#[path = "../../core/core-services/src/catalog/catalog_coordinator.rs"]
 pub(crate) mod catalog_coordinator;
 #[cfg(any(
     feature = "k8s-deployment-provider",
@@ -122,25 +122,25 @@ mod core_api;
 mod deployment_result;
 #[path = "adapters/scheduler/api.rs"]
 mod execution_runtime_api;
-#[path = "core/observability/function_usage.rs"]
+#[path = "../../core/metrics/src/function_usage.rs"]
 mod function_usage;
 #[path = "shared/generation.rs"]
 mod generation;
-#[path = "core/observability/hidden_hpa_metric.rs"]
+#[path = "../../core/metrics/src/hidden_hpa_metric.rs"]
 mod hidden_hpa_metric;
-#[path = "core/observability/http_server.rs"]
+#[path = "../../core/metrics/src/http_server.rs"]
 mod http_server;
-#[path = "core/invocation/idempotency.rs"]
+#[path = "../../core/execution-runtime/src/invocation/idempotency.rs"]
 pub(crate) mod idempotency;
-#[path = "core/invocation/invocation.rs"]
+#[path = "../../core/execution-runtime/src/invocation/invocation.rs"]
 pub mod invocation;
-#[path = "core/invocation/invocation_input.rs"]
+#[path = "../../core/execution-runtime/src/invocation/invocation_input.rs"]
 mod invocation_input;
-#[path = "core/observability/invocation_metrics.rs"]
+#[path = "../../core/metrics/src/invocation_metrics.rs"]
 mod invocation_metrics;
 #[path = "shared/java_text.rs"]
 mod java_text;
-#[path = "core/observability/log_event.rs"]
+#[path = "../../core/metrics/src/log_event.rs"]
 mod log_event;
 #[cfg(any(
     feature = "k8s-deployment-provider",
@@ -148,23 +148,23 @@ mod log_event;
 ))]
 #[path = "adapters/deployment_provider/managed.rs"]
 mod managed_deployment;
-#[path = "core/http/management.rs"]
+#[path = "../../core/http/src/management.rs"]
 pub mod management;
-#[path = "core/observability/metric_history.rs"]
+#[path = "../../core/metrics/src/metric_history.rs"]
 mod metric_history;
-#[path = "core/http/metric_rows.rs"]
+#[path = "../../core/http/src/metric_rows.rs"]
 mod metric_rows;
-#[path = "core/observability/metric_sampler.rs"]
+#[path = "../../core/metrics/src/metric_sampler.rs"]
 mod metric_sampler;
-#[path = "core/http/openapi.rs"]
+#[path = "../../core/http/src/openapi.rs"]
 pub mod openapi;
-#[path = "core/observability/process.rs"]
+#[path = "../../core/metrics/src/process.rs"]
 mod process;
 #[path = "shared/prometheus.rs"]
 mod prometheus;
-#[path = "core/invocation/rate.rs"]
+#[path = "../../core/execution-runtime/src/invocation/rate.rs"]
 pub(crate) mod rate;
-#[path = "core/catalog/registry.rs"]
+#[path = "../../core/core-services/src/catalog/registry.rs"]
 pub mod registry;
 #[cfg(any(
     test,
@@ -172,11 +172,11 @@ pub mod registry;
     feature = "container-deployment-provider",
     feature = "containerd-backend"
 ))]
-#[path = "core/observability/replica_reads.rs"]
+#[path = "../../core/metrics/src/replica_reads.rs"]
 mod replica_reads;
-#[path = "core/catalog/resolve.rs"]
+#[path = "../../core/core-services/src/catalog/resolve.rs"]
 pub mod resolve;
-#[path = "core/invocation/retry.rs"]
+#[path = "../../core/execution-runtime/src/invocation/retry.rs"]
 pub mod retry;
 #[cfg(feature = "autoscaler")]
 #[path = "adapters/autoscaler/scaling_metrics.rs"]
@@ -191,9 +191,9 @@ pub mod startup_input;
 pub mod state;
 #[path = "core/transport/text_charset.rs"]
 pub(crate) mod text_charset;
-#[path = "core/observability/timer.rs"]
+#[path = "../../core/metrics/src/timer.rs"]
 pub(crate) mod timer;
-#[path = "core/observability/usage_timeline.rs"]
+#[path = "../../core/metrics/src/usage_timeline.rs"]
 mod usage_timeline;
 #[path = "shared/utc_time.rs"]
 mod utc_time;
@@ -221,7 +221,7 @@ use nanofaas_concurrency_control as concurrency_control;
 #[path = "adapters/concurrency_control/concurrency_governor.rs"]
 mod concurrency_governor;
 
-#[path = "core/invocation/admission.rs"]
+#[path = "../../core/execution-runtime/src/invocation/admission.rs"]
 mod admission;
 mod offload_api {
     pub(crate) use crate::admission::OffloadTrigger;

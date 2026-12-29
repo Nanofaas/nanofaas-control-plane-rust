@@ -142,7 +142,7 @@ class ViolationFixtures(unittest.TestCase):
 
     def test_module_ownership(self):
         import tomllib
-        features = set(tomllib.loads((ROOT / "crates/cli/Cargo.toml").read_text())["features"])
+        features = set(tomllib.loads((ROOT / "clients/cli/Cargo.toml").read_text())["features"])
         features -= {"default", "recipe"}
         upstream = json.loads((ROOT / "tests/composition/source.json").read_text())["sources"]
         owners = {}
@@ -166,10 +166,19 @@ class ViolationFixtures(unittest.TestCase):
                 self.assertTrue(any((owner / "cli").glob("*.rs")), name)
                 self.assertTrue(any((owner / "openapi").glob("*.json")), name)
         self.assertEqual(set(owners), set(json.loads(POLICY.read_text())["known_features"]))
-        for name, owner in owners.items():
-            if (owner / "Cargo.toml").is_file():
-                for section in ("api/mod.rs", "cli/mod.rs", "src/lib.rs"):
-                    self.assertTrue((owner / section).is_file(), f"{name}: {section}")
+
+    def test_module_layout(self):
+        from check_components import check
+        check(ROOT)
+        for owner in (ROOT / "platform/modules").glob("*"):
+            if not (owner / "module.properties").exists():
+                continue
+            with self.subTest(module=owner.name):
+                for source in ("src/lib.rs", "api/mod.rs", "tests/api.rs", "tests/server.rs"):
+                    self.assertTrue((owner / source).is_file(), f"{owner}: {source}")
+                enabled = "cli=true" in (owner / "module.properties").read_text().splitlines()
+                self.assertEqual((owner / "cli/mod.rs").is_file(), enabled)
+                self.assertEqual((owner / "tests/cli.rs").is_file(), enabled)
 
     def test_concurrency_control_includes_forecasting(self):
         policy = json.loads(POLICY.read_text())
@@ -205,7 +214,7 @@ class ViolationFixtures(unittest.TestCase):
                     )
 
     def test_scalecube_library_fixtures_match_the_pinned_captures(self):
-        fixtures = ROOT / "crates/scalecube-wire/fixtures"
+        fixtures = ROOT / "platform/libs/scalecube-wire/fixtures"
         for entry in (fixtures / "source.sha256").read_text().splitlines():
             digest, source = entry.split(maxsplit=1)
             with self.subTest(source=source):

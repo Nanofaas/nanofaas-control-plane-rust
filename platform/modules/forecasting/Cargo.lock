@@ -250,6 +250,9 @@ dependencies = [
 [[package]]
 name = "nanofaas-core-api"
 version = "0.1.0"
+dependencies = [
+ "axum",
+]
 
 [[package]]
 name = "nanofaas-forecasting"

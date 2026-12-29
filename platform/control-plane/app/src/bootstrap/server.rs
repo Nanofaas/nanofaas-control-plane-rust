@@ -1,6 +1,6 @@
-use crate::api::router;
+use crate::api::tagged;
 use crate::config::Config;
-use crate::http_server::{Listener, tag_route};
+use crate::http_server::Listener;
 use crate::management::management_router_with;
 use crate::metric_sampler;
 use crate::prometheus::MetricSource;
@@ -70,11 +70,6 @@ async fn start_offload_and_membership(
 #[path = "../../../../modules/offload/tests/support/offload_startup.rs"]
 mod offload_startup_tests;
 
-/// `api::router` tags its own routes; routers merged beside it need this.
-fn tagged(router: Router) -> Router {
-    router.layer(axum::middleware::from_fn(tag_route))
-}
-
 pub async fn serve_with_shutdown(
     state: AppState,
     api_listener: TcpListener,
@@ -95,24 +90,13 @@ pub async fn serve_with_shutdown(
     let management_permits = Arc::new(Semaphore::new(MANAGEMENT_MAX_CONNECTIONS));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let application = router(state.clone());
-    #[cfg(feature = "p2p-membership-preview")]
-    let application = match p2p.as_ref().and_then(|runtime| runtime.admin_routes()) {
-        Some(admin) => application.merge(tagged(admin)),
-        #[cfg(feature = "p2p-discovery")]
-        None => application.merge(tagged(
-            crate::p2p_membership_runtime::disabled_admin_routes(),
-        )),
-        #[cfg(not(feature = "p2p-discovery"))]
-        None => application,
-    };
-    #[cfg(offload_one_shot)]
-    let application = match &offload {
-        Some(runtime) => application.merge(tagged(runtime.admin_routes())),
-        None => application,
-    };
-    let application =
-        application.method_not_allowed_fallback(crate::api::router_method_not_allowed);
+    let application = crate::api::application_router(
+        state.clone(),
+        #[cfg(feature = "p2p-membership-preview")]
+        p2p.as_ref().and_then(|runtime| runtime.admin_routes()),
+        #[cfg(offload_one_shot)]
+        offload.as_ref().map(|runtime| runtime.admin_routes()),
+    );
     let api_metrics = Listener::api(
         Arc::clone(state.http_metrics()),
         api_listener.local_addr().ok(),

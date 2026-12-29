@@ -15,7 +15,7 @@ async fn profiles_publish_immutable_revisions_through_the_application_router() {
         format!("sha256:{hex}")
     };
     let hash = hash_body(raw.as_bytes());
-    let app = app().await;
+    let app = app(true).await;
     let upload = |revision: &'static str, hash: &str, body: Body| {
         Request::put(PATH)
             .header("Content-Type", "application/json; charset=utf-8")

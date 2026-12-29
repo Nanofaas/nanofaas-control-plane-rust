@@ -7,12 +7,11 @@ publish = false
 [features]
 default = []
 server = ["dep:nanofaas-forecasting-math", "dep:tokio"]
-cli = []
 
 [dependencies]
-nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
-nanofaas-core-api = { path = "../../control-plane/core/core-api" }
-nanofaas-protocol = { path = "../../../crates/protocol" }
+nanofaas-forecasting-math = { path = "../../libs/forecasting-math", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-services/api" }
+nanofaas-protocol = { path = "../../libs/protocol" }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 
 [dev-dependencies]

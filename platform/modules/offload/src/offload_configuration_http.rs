@@ -7,7 +7,6 @@ use axum::{
     extract::{Path, RawQuery, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
 };
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
@@ -63,35 +62,17 @@ impl LogicalEpochService {
         membership: impl Fn() -> Members + Send + Sync + 'static,
         active_endpoint: impl Fn() -> Option<PeerContact> + Send + Sync + 'static,
     ) -> Router {
-        Router::new()
-            .route("/v1/admin/offload/one-shot/config", put(replace))
-            .route("/v1/admin/offload/one-shot/status", get(status))
-            .route(
-                "/v1/admin/offload/one-shot/epochs/{epoch}/events",
-                get(events),
-            )
-            .route(
-                "/v1/admin/offload/one-shot/epochs/{epoch}/prepare",
-                post(prepare_legacy),
-            )
-            .route("/v1/admin/offload/one-shot/clock-health", put(clock_health))
-            .route(
-                "/v1/admin/offload/one-shot/drain-and-release",
-                post(drain_and_release),
-            )
-            .route(
-                "/v1/admin/offload/one-shot/sessions/{sessionId}/epochs/{epoch}/prepare",
-                post(prepare),
-            )
-            .route(
-                "/v1/admin/offload/one-shot/sessions/{sessionId}/epochs/{epoch}/activate",
-                post(activate),
-            )
-            .route(
-                "/v1/admin/offload/one-shot/sessions/{sessionId}/start",
-                post(start),
-            )
-            .with_state(Admin {
+        nanofaas_core_api::api::http::one_shot(
+            replace,
+            status,
+            events,
+            prepare_legacy,
+            clock_health,
+            drain_and_release,
+            prepare,
+            activate,
+            start,
+            Admin {
                 commands: self.commands.clone(),
                 activation: self.current.clone(),
                 active_endpoint: Arc::new(active_endpoint),
@@ -102,7 +83,8 @@ impl LogicalEpochService {
                 state: self.state.clone(),
                 clock: Arc::clone(&self.clock),
                 events: Arc::clone(&self.events),
-            })
+            },
+        )
     }
 }
 

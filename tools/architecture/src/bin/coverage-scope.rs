@@ -96,10 +96,18 @@ fn product_component(path: &Path) -> Option<&str> {
     if path.extension()?.to_str()? != "rs" {
         return None;
     }
-    if let Ok(path) = path.strip_prefix("crates") {
-        return path.components().next()?.as_os_str().to_str();
+    for root in [
+        "clients",
+        "platform/control-plane/core",
+        "platform/control-plane",
+        "platform/modules",
+        "platform/libs",
+    ] {
+        if let Ok(relative) = path.strip_prefix(root) {
+            return relative.components().next()?.as_os_str().to_str();
+        }
     }
-    path.starts_with("xtask").then_some("xtask")
+    path.starts_with("tools/xtask").then_some("xtask")
 }
 
 fn summarize(root: &Path, sources: SourceLines) -> Result<Value, Box<dyn Error>> {
