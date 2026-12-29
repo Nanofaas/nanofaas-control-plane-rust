@@ -124,7 +124,11 @@ use crate::managed_deployment::ManagedBackend;
 /// holds one parsed command; only the task that owns the serialization lock
 /// clones the registry snapshot. The bound keeps retained command memory and
 /// the shutdown join set explicit.
-pub(crate) const MAX_PENDING_MUTATIONS: usize = 8;
+pub(crate) const MAX_PENDING_MUTATIONS: usize = 32;
+
+/// How many managed registrations download and start containers together. The
+/// other accepted ones wait for their turn.
+const MAX_STARTING_REGISTRATIONS: usize = 8;
 
 #[derive(Debug)]
 pub(crate) enum MutationError {
@@ -406,6 +410,8 @@ pub(crate) struct CatalogCoordinator {
     serial: tokio::sync::Mutex<()>,
     name_released: Notify,
     admission: Arc<Semaphore>,
+    /// Closed at shutdown: who still waits has started nothing and gives up.
+    starting: Semaphore,
     inner: Mutex<CoordinatorInner>,
     /// Retry retirement belongs to the owned delete transaction, not to the
     /// caller: a cancelled DELETE caller must not leave a waiting retry behind.
@@ -458,6 +464,7 @@ impl CatalogCoordinator {
             serial: tokio::sync::Mutex::new(()),
             name_released: Notify::new(),
             admission: Arc::new(Semaphore::new(MAX_PENDING_MUTATIONS)),
+            starting: Semaphore::new(MAX_STARTING_REGISTRATIONS),
             inner: Mutex::new(CoordinatorInner::default()),
             invocation,
             capacity,
@@ -963,6 +970,7 @@ impl CatalogCoordinator {
     pub(crate) fn begin_shutdown(&self) {
         let mut inner = self.lock_inner();
         inner.closed = true;
+        self.starting.close();
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
@@ -1093,6 +1101,21 @@ impl CatalogCoordinator {
             }
             released.await;
         }
+    }
+
+    /// The turn of a registration that is about to download and start something.
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
+    ))]
+    async fn starting_turn(&self) -> Result<tokio::sync::SemaphorePermit<'_>, MutationError> {
+        let turn = self.starting.acquire().await;
+        let turn = turn.map_err(|_| MutationError::Closed)?;
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
+        Ok(turn)
     }
 
     /// The mutation that may commit, unless a commit of unknown outcome stopped them all.
@@ -2231,6 +2254,7 @@ impl CatalogCoordinator {
         let Some(desired) = std::num::NonZeroU32::new(desired) else {
             return self.run_containerd_empty_register(spec).await;
         };
+        let _turn = self.starting_turn().await?;
         let provider = ContainerdDriver {
             config,
             admission: self.invocation.containerd_admission.as_ref(),
@@ -2637,6 +2661,7 @@ impl CatalogCoordinator {
             self.limits.max_functions,
             self.max_registry_bytes,
         )?;
+        let _turn = self.starting_turn().await?;
         Self::validate_managed_image(&provider, &function_spec).await?;
         let provisioned = provider
             .provision(&function_spec, desired_replicas(&recovery))

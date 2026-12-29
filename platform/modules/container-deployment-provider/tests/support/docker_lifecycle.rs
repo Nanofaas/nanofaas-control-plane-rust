@@ -1753,6 +1753,131 @@ async fn autoscaler_fences_wake_up_and_scale_to_zero_against_live_work() {
     runtime.shutdown().await;
 }
 
+/// Eight registrations whose containers are being checked, and a ninth.
+async fn nine_registrations() -> (
+    crate::AppState,
+    FakeDocker,
+    Fixture,
+    std::sync::Arc<crate::kubernetes_http_fixture::Gate>,
+    Vec<tokio::task::JoinHandle<Result<(), crate::catalog_coordinator::MutationError>>>,
+) {
+    use crate::catalog_coordinator::MAX_PENDING_MUTATIONS;
+    use crate::kubernetes_http_fixture::Gate;
+    use crate::{AppState, Config};
+    use std::{sync::Arc, time::Duration};
+
+    let names: Vec<String> = (0..9).map(|index| format!("function-{index}")).collect();
+    let mut responses = vec![version_response()];
+    for name in &names {
+        responses.extend([
+            pull_response(),
+            create_response(name),
+            ResponseSpec::empty(204),
+        ]);
+    }
+    let fake = FakeDocker::start(responses).await;
+    let runtime = Fixture::start().await;
+    let ready = Arc::new(Gate::new(9));
+    for _ in 0..8 {
+        runtime.push(
+            "GET",
+            "/health",
+            Reply::Gate {
+                gate: ready.clone(),
+                response: Box::new(Reply::Status(200)),
+            },
+        );
+    }
+    runtime.push("GET", "/health", Reply::Status(200));
+    let config = Config {
+        experimental_in_memory: true,
+        ..Config::default()
+    };
+    let state = AppState::new_with_container_provider(
+        config.clone(),
+        Arc::new(manager(&fake, &runtime).await),
+    )
+    .await
+    .unwrap();
+    let mut registrations = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let function = crate::resolve::resolve(
+            spec(name, false),
+            config.function_defaults,
+            config.max_lifetime,
+        )
+        .unwrap();
+        registrations.push(tokio::spawn({
+            let state = state.clone();
+            async move { state.register_function(function).await.map(drop) }
+        }));
+        // One at a time, because the fake engine answers in a fixed order.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while runtime.requests().len() < (index + 1).min(8)
+                || state.catalog_available_admissions() + index + 1 > MAX_PENDING_MUTATIONS
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the registration is accepted");
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    (state, fake, runtime, ready, registrations)
+}
+
+#[tokio::test]
+async fn a_registration_beyond_the_limit_waits_for_its_turn() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let (state, fake, runtime, ready, registrations) = nine_registrations().await;
+    let bound = Duration::from_secs(2);
+
+    assert_eq!(fake.requests().len(), 1 + 8 * 3, "the ninth starts nothing");
+    let removal = timeout(bound, state.remove_function("absent")).await;
+    assert!(removal.expect("a removal needs no turn").is_ok());
+
+    timeout(bound, ready.arrive_and_wait()).await.unwrap();
+    for registration in registrations {
+        let result = timeout(bound, registration).await;
+        result.expect("every one ends").unwrap().unwrap();
+    }
+    assert_eq!(fake.requests().len(), 1 + 9 * 3);
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_registration_waiting_for_its_turn_does_not_delay_the_shutdown() {
+    use crate::catalog_coordinator::MutationError;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let (state, fake, runtime, ready, mut registrations) = nine_registrations().await;
+    let bound = Duration::from_secs(2);
+
+    state.begin_shutdown();
+    let waiting = timeout(bound, registrations.pop().unwrap()).await;
+    assert!(matches!(
+        waiting.expect("it does not wait for the others").unwrap(),
+        Err(MutationError::Closed)
+    ));
+
+    timeout(bound, ready.arrive_and_wait()).await.unwrap();
+    for registration in registrations {
+        let result = timeout(bound, registration).await;
+        result.expect("what had started ends").unwrap().unwrap();
+    }
+    assert_eq!(
+        fake.requests().len(),
+        1 + 8 * 3,
+        "the ninth started nothing"
+    );
+    state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_slow_registration_holds_up_only_its_own_name() {
     use crate::catalog_coordinator::MutationError;
