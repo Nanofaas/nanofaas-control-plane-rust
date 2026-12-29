@@ -2031,79 +2031,61 @@ async fn register(
 }
 
 #[tokio::test]
-async fn a_registration_that_loses_the_last_place_removes_its_containers() {
+async fn a_function_keeps_its_place_while_its_containers_start_or_stop() {
     use crate::catalog_coordinator::MutationError;
-    use crate::kubernetes_http_fixture::Gate;
     use crate::registry::RegistryError;
-    use crate::{AppState, Config};
-    use std::{sync::Arc, time::Duration};
-    use tokio::time::timeout;
+    use std::time::Duration;
 
-    let fake = FakeDocker::start(vec![
-        version_response(),
-        pull_response(),
-        create_response("slow"),
-        ResponseSpec::empty(204),
+    let config = crate::Config {
+        experimental_in_memory: true,
+        max_functions: 1,
+        ..crate::Config::default()
+    };
+    let later = vec![
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::stalled(404, "already gone", Duration::from_millis(300)),
         pull_response(),
         create_response("quick"),
         ResponseSpec::empty(204),
-        ResponseSpec::json(200, "[]"),
-        ResponseSpec::empty(204),
-    ])
-    .await;
-    let runtime = Fixture::start().await;
-    let ready = Arc::new(Gate::new(2));
-    runtime.push(
-        "GET",
-        "/health",
-        Reply::Gate {
-            gate: ready.clone(),
-            response: Box::new(Reply::Status(200)),
-        },
-    );
-    runtime.push("GET", "/health", Reply::Status(200));
-    let config = Config {
-        experimental_in_memory: true,
-        max_functions: 1,
-        ..Config::default()
-    };
-    let state = AppState::new_with_container_provider(
-        config.clone(),
-        Arc::new(manager(&fake, &runtime).await),
-    )
-    .await
-    .unwrap();
-    let register = |name: &str| {
-        let function = crate::resolve::resolve(
-            spec(name, false),
-            config.function_defaults,
-            config.max_lifetime,
-        )
-        .unwrap();
-        let state = state.clone();
-        tokio::spawn(async move { state.register_function(function).await })
-    };
+    ];
+    let (state, fake, runtime, ready, slow) = slow_registration(config, later).await;
 
-    let slow = register("slow");
-    timeout(Duration::from_secs(2), async {
-        while runtime.requests().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
+    let external = serde_json::from_value(json!({
+        "name": "external", "image": "unused", "executionMode": "EXTERNAL",
+        "endpointUrl": "http://127.0.0.1:1/invoke"
+    }))
     .unwrap();
-    register("quick").await.unwrap().unwrap();
-    timeout(Duration::from_secs(2), ready.arrive_and_wait())
-        .await
-        .unwrap();
+    for function in [spec("quick", false), external] {
+        assert!(matches!(
+            register(&state, function).await,
+            Err(MutationError::Registry(RegistryError::CountCapacity))
+        ));
+    }
+    assert_eq!(
+        fake.requests().len(),
+        4,
+        "a refused function starts nothing"
+    );
+    ready.arrive_and_wait().await;
+    slow.await.unwrap().unwrap();
+
+    let removal = tokio::spawn({
+        let state = state.clone();
+        async move { state.remove_function("slow").await }
+    });
+    while fake.requests().len() < 6 {
+        tokio::task::yield_now().await;
+    }
     assert!(matches!(
-        slow.await.unwrap(),
+        register(&state, spec("quick", false)).await,
         Err(MutationError::Registry(RegistryError::CountCapacity))
     ));
-    let requests = fake.requests();
-    assert_eq!(requests.len(), 9);
-    assert_eq!(requests[8].method, "DELETE");
-    assert!(requests[8].path.contains("/containers/slow?"));
+    assert!(
+        !removal.is_finished(),
+        "its container is still being removed"
+    );
+    removal.await.unwrap().unwrap();
+    register(&state, spec("quick", false)).await.unwrap();
 
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();

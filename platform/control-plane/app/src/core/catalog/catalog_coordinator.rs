@@ -74,7 +74,7 @@ use nanofaas_protocol::FunctionResponse;
     feature = "containerd-backend"
 ))]
 use nanofaas_protocol::{ExecutionMode, ResourceQuantity};
-use std::collections::HashSet;
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
@@ -352,8 +352,9 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
-    /// The functions that are being registered or removed.
-    owned_names: HashSet<String>,
+    /// The functions that are being registered or removed, with the registry
+    /// bytes of those whose place in the catalog is taken until they end.
+    owned_names: HashMap<String, Option<usize>>,
     #[cfg(offload_one_shot)]
     one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
@@ -1093,7 +1094,8 @@ impl CatalogCoordinator {
     async fn own_name(&self, name: &str) -> OwnedName<'_> {
         loop {
             let released = self.name_released.notified();
-            if self.lock_inner().owned_names.insert(name.to_owned()) {
+            if let Entry::Vacant(free) = self.lock_inner().owned_names.entry(name.to_owned()) {
+                free.insert(None);
                 return OwnedName {
                     coordinator: self,
                     name: name.to_owned(),
@@ -1101,6 +1103,35 @@ impl CatalogCoordinator {
             }
             released.await;
         }
+    }
+
+    /// Takes the place of an owned name that the registry does not show yet, or
+    /// does not show any more. The caller holds the registry lock.
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    fn take_place(&self, name: &str, bytes: usize) {
+        self.lock_inner()
+            .owned_names
+            .insert(name.to_owned(), Some(bytes));
+    }
+
+    /// The functions and the bytes `registry` may hold when `name` changes: the
+    /// places taken by the other functions are not free.
+    fn room_for(&self, name: &str, registry: &Registry) -> (usize, usize) {
+        let mut functions = self.limits.max_functions;
+        let mut bytes = self.max_registry_bytes;
+        for (owned, place) in &self.lock_inner().owned_names {
+            if let Some(taken) = place
+                && owned != name
+                && registry.generation(owned).is_none()
+            {
+                functions = functions.saturating_sub(1);
+                bytes = bytes.saturating_sub(*taken);
+            }
+        }
+        (functions, bytes)
     }
 
     /// The turn of a registration that is about to download and start something.
@@ -1416,18 +1447,18 @@ impl CatalogCoordinator {
                 | Mutation::ReleaseOneShot { .. } => {
                     unreachable!("handled under the serial lock")
                 }
-                Mutation::Register(spec) => Planned::Function(candidate.register(
-                    *spec,
-                    self.limits.max_functions,
-                    self.max_registry_bytes,
-                )?),
+                Mutation::Register(spec) => {
+                    let (functions, bytes) = self.room_for(&spec.name, &registry);
+                    Planned::Function(candidate.register(*spec, functions, bytes)?)
+                }
                 Mutation::Update { name, request } => {
+                    let (_, bytes) = self.room_for(&name, &registry);
                     let UpdateResult { response, changed } = candidate.update(
                         &name,
                         &request,
                         self.function_defaults,
                         self.max_lifetime,
-                        self.max_registry_bytes,
+                        bytes,
                     )?;
                     let pending = candidate.pending_update(&name) == Some(true);
                     if changed || pending {
@@ -2655,12 +2686,15 @@ impl CatalogCoordinator {
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
-        // What would be refused anyway starts nothing. The commit below decides again.
-        self.lock_registry().clone().register_entry(
-            recovery.clone(),
-            self.limits.max_functions,
-            self.max_registry_bytes,
-        )?;
+        // What would be refused anyway starts nothing. The rest keeps its place, so
+        // that containers which cannot be removed always fit in the catalog.
+        {
+            let registry = self.lock_registry();
+            let (functions, bytes) = self.room_for(name, &registry);
+            let mut candidate = registry.clone();
+            candidate.register_entry(recovery.clone(), functions, bytes)?;
+            self.take_place(name, candidate.stats().bytes - registry.stats().bytes);
+        }
         let _turn = self.starting_turn().await?;
         Self::validate_managed_image(&provider, &function_spec).await?;
         let provisioned = provider
@@ -2690,11 +2724,9 @@ impl CatalogCoordinator {
                 return Err(MutationError::commit_uncertain());
             }
             let mut candidate = self.lock_registry().clone();
-            let response = candidate.register_entry(
-                managed_entry(spec, &result),
-                self.limits.max_functions,
-                self.max_registry_bytes,
-            )?;
+            let (functions, bytes) = self.room_for(name, &candidate);
+            let response =
+                candidate.register_entry(managed_entry(spec, &result), functions, bytes)?;
             self.save_optional(candidate.catalog_entries()).await?;
             Ok((candidate, response))
         }
@@ -2845,12 +2877,13 @@ impl CatalogCoordinator {
         let previous = candidate
             .recovery_entry(name)
             .ok_or(MutationError::NotFound)?;
+        let (_, bytes) = self.room_for(name, &candidate);
         let UpdateResult { response, changed } = candidate.update(
             name,
             &request,
             self.function_defaults,
             self.max_lifetime,
-            self.max_registry_bytes,
+            bytes,
         )?;
         let entry = candidate
             .recovery_entry(name)
@@ -2945,6 +2978,8 @@ impl CatalogCoordinator {
             let record = registry
                 .detach(name)
                 .expect("validated under registry lock");
+            // It comes back if its resources cannot be removed.
+            self.take_place(name, record.bytes);
             let generation = FunctionGeneration::new(name, record.generation)
                 .expect("detached generation is positive and nonblank");
             self.capacity.retire_generation(&generation);
