@@ -2791,6 +2791,16 @@ impl CatalogCoordinator {
         entry: CatalogEntry,
         resources: Vec<String>,
     ) -> Result<(), MutationError> {
+        if self.is_failed() {
+            nanofaas_core_api::log_events::stderr(
+                nanofaas_core_api::log_events::Level::Warn,
+                format_args!(
+                    "Function '{}' is not in the catalog and these are left, to remove by hand: {}",
+                    entry.spec.name.as_deref().unwrap_or_default(),
+                    resources.join(", ")
+                ),
+            );
+        }
         let marker = Unavailable::removal_pending(resources);
         let entries = {
             let mut registry = self.lock_registry();
@@ -3032,6 +3042,10 @@ impl CatalogCoordinator {
     }
 
     async fn save_optional(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
+        // The file may hold more than the registry after a commit of unknown outcome.
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
         let Some(catalog) = self.catalog.clone() else {
             return Ok(());
         };

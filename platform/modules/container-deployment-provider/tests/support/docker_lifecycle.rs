@@ -1967,6 +1967,69 @@ async fn a_slow_registration_holds_up_only_its_own_name() {
     runtime.shutdown().await;
 }
 
+/// The registration of `slow`, whose container is up and waits at the gate for its check.
+async fn slow_registration(
+    config: crate::Config,
+    later: Vec<ResponseSpec>,
+) -> (
+    crate::AppState,
+    FakeDocker,
+    Fixture,
+    std::sync::Arc<crate::kubernetes_http_fixture::Gate>,
+    tokio::task::JoinHandle<Result<(), crate::catalog_coordinator::MutationError>>,
+) {
+    use crate::kubernetes_http_fixture::Gate;
+    use std::{sync::Arc, time::Duration};
+
+    let mut responses = vec![
+        version_response(),
+        pull_response(),
+        create_response("slow"),
+        ResponseSpec::empty(204),
+    ];
+    responses.extend(later);
+    let fake = FakeDocker::start(responses).await;
+    let runtime = Fixture::start().await;
+    let ready = Arc::new(Gate::new(2));
+    runtime.push(
+        "GET",
+        "/health",
+        Reply::Gate {
+            gate: ready.clone(),
+            response: Box::new(Reply::Status(200)),
+        },
+    );
+    runtime.push("GET", "/health", Reply::Status(200));
+    let state = crate::AppState::new_with_container_provider(
+        config,
+        Arc::new(manager(&fake, &runtime).await),
+    )
+    .await
+    .unwrap();
+    let slow = tokio::spawn({
+        let state = state.clone();
+        async move { register(&state, spec("slow", false)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the slow function is being checked");
+    (state, fake, runtime, ready, slow)
+}
+
+async fn register(
+    state: &crate::AppState,
+    function: FunctionSpec,
+) -> Result<(), crate::catalog_coordinator::MutationError> {
+    let config = crate::Config::default();
+    let function =
+        crate::resolve::resolve(function, config.function_defaults, config.max_lifetime).unwrap();
+    state.register_function(function).await.map(drop)
+}
+
 #[tokio::test]
 async fn a_registration_that_loses_the_last_place_removes_its_containers() {
     use crate::catalog_coordinator::MutationError;
@@ -2045,6 +2108,55 @@ async fn a_registration_that_loses_the_last_place_removes_its_containers() {
     state.begin_shutdown();
     state.join_catalog_mutations().await.unwrap();
     state.join_shutdown().await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_registration_leaves_a_catalog_of_unknown_outcome_as_it_is() {
+    use crate::catalog::test_hooks::FaultPoint;
+    use crate::catalog_coordinator::MutationError;
+
+    let catalog = CatalogFile(std::env::temp_dir().join(format!(
+        "nanofaas-uncertain-registration-{}.json",
+        std::process::id()
+    )));
+    let _ = std::fs::remove_file(&catalog.0);
+    let config = crate::Config {
+        catalog_path: catalog.0.clone(),
+        ..crate::Config::default()
+    };
+    let later = vec![
+        pull_response(),
+        create_response("quick"),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(200, "[]"),
+        ResponseSpec::json(500, r#"{"message":"remove failed"}"#),
+    ];
+    let (state, fake, runtime, ready, slow) = slow_registration(config, later).await;
+
+    state.arm_catalog_fault(FaultPoint::AfterRename);
+    assert!(matches!(
+        register(&state, spec("quick", false)).await,
+        Err(MutationError::CommitUncertain(_))
+    ));
+    let written = std::fs::read_to_string(&catalog.0).unwrap();
+    assert!(written.contains("quick"));
+
+    ready.arrive_and_wait().await;
+    assert!(matches!(
+        slow.await.unwrap(),
+        Err(MutationError::CommitUncertain(_))
+    ));
+    assert_eq!(
+        fake.requests().len(),
+        9,
+        "its container could not be removed"
+    );
+    assert_eq!(std::fs::read_to_string(&catalog.0).unwrap(), written);
+
+    state.begin_shutdown();
+    state.join_catalog_mutations().await.unwrap();
+    let _ = state.join_shutdown().await;
     runtime.shutdown().await;
 }
 
