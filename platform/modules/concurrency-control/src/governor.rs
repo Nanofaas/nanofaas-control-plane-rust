@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
-use tokio::time::{MissedTickBehavior, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 pub trait Catalog: Send + Sync + 'static {
     fn snapshots(&self) -> Vec<ControlSnapshot>;
@@ -39,7 +39,7 @@ pub trait Capacity: Send + Sync + 'static {
 const MAX_REPLICA_OBSERVATIONS: usize = 8;
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// One serial fixed-rate governor owner. The task holds only registry,
+/// One serial governor owner. The task holds only registry,
 /// capacity and queue leaves plus a bounded replica observation callback.
 pub struct ConcurrencyGovernor {
     handle: TokioMutex<Option<JoinHandle<()>>>,
@@ -133,21 +133,11 @@ async fn run_governor<F>(
 ) where
     F: Future<Output = Option<i32>> + Send + 'static,
 {
-    // Java scheduleAtFixedRate starts after one full interval. The caller has
-    // already applied TimeUnit.MILLISECONDS saturation to Long.MAX_VALUE nanos;
-    // if a Tokio deadline still cannot represent that saturated period, park
-    // until the owner aborts/closes rather than panicking or shortening it.
-    let start = tokio::time::Instant::now().checked_add(interval);
-    let Some(start) = start else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    let mut ticker = tokio::time::interval_at(start, interval);
-    // Burst preserves Java's fixed-rate catch-up semantics when a cycle
-    // overruns the period.
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Burst);
+    // Counted from here, so that moving the system clock changes neither a rate nor a cooldown.
+    let (started, started_epoch_ms) = (Instant::now(), registry.now_millis());
     loop {
-        ticker.tick().await;
+        // Never sooner after a slow cycle: two readings close together say little about the load.
+        sleep(interval).await;
         if closed.load(Ordering::Acquire) {
             break;
         }
@@ -184,7 +174,7 @@ async fn run_governor<F>(
                 queue.as_ref(),
                 default_target,
                 total_budget,
-                || registry.now_millis(),
+                || started_epoch_ms + started.elapsed().as_millis() as i64,
             );
         }));
     }
@@ -273,5 +263,110 @@ pub fn govern_once(
 fn notify_if_opened(capacity: &impl Capacity, function: &str, opened: bool) {
     if opened {
         capacity.notify_capacity_available(function);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const PERIOD: Duration = Duration::from_secs(5);
+
+    /// One managed function, on a system clock that stands still.
+    #[derive(Default)]
+    struct Host {
+        governed: Mutex<Vec<(Instant, i64)>>,
+    }
+
+    impl Catalog for Host {
+        fn snapshots(&self) -> Vec<ControlSnapshot> {
+            let control = serde_json::from_value(serde_json::json!({"mode": "ADAPTIVE_PER_POD"}));
+            vec![ControlSnapshot {
+                generation: 1,
+                name: "echo".into(),
+                managed: true,
+                concurrency: 4,
+                queue_size: 10,
+                control: Some(control.unwrap()),
+            }]
+        }
+        fn now_millis(&self) -> i64 {
+            1_700_000_000_000
+        }
+    }
+
+    impl Reservations for Host {
+        fn counts(&self) -> HashMap<String, usize> {
+            HashMap::new()
+        }
+    }
+
+    impl Capacity for Host {
+        fn fixed(&self, _: &ControlSnapshot) -> Option<bool> {
+            None
+        }
+        fn per_pod(&self, _: &ControlSnapshot, _: i32) -> Option<bool> {
+            None
+        }
+        fn adaptive(&self, _: &ControlSnapshot, _: i32, _: i32, now: i64) -> Option<bool> {
+            self.governed.lock().unwrap().push((Instant::now(), now));
+            None
+        }
+        fn demand(&self, _: &ControlSnapshot, _: i64) -> Option<Demand> {
+            None
+        }
+        fn sojourn(&self, _: &ControlSnapshot, _: i32, _: i64) -> Option<bool> {
+            None
+        }
+        fn grant(&self, _: &str, _: u64, _: i32) -> Option<bool> {
+            None
+        }
+        fn notify_capacity_available(&self, _: &str) {}
+    }
+
+    /// When each cycle read the timers, and what the clock of the cycle said.
+    async fn govern(
+        observation_takes: Duration,
+        cycles: u32,
+        period: Duration,
+    ) -> Vec<(Instant, i64)> {
+        let host = Arc::new(Host::default());
+        let governor = ConcurrencyGovernor::start(
+            Arc::clone(&host),
+            Arc::clone(&host),
+            Arc::clone(&host),
+            period,
+            2,
+            64,
+            move |_, _| async move {
+                sleep(observation_takes).await;
+                Some(1)
+            },
+        )
+        .unwrap();
+        sleep((period + observation_takes) * cycles + Duration::from_millis(1)).await;
+        governor.close().await.unwrap();
+        host.governed.lock().unwrap().clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_cycle_waits_a_whole_interval_after_a_slow_one() {
+        let period = Duration::from_millis(300);
+        let governed = govern(Duration::from_millis(900), 3, period).await;
+
+        assert_eq!(governed.len(), 3, "{governed:?}");
+        assert_eq!(governed[1].0 - governed[0].0, Duration::from_millis(1200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn moving_the_system_clock_changes_neither_rates_nor_cooldowns() {
+        let governed = govern(Duration::ZERO, 3, PERIOD).await;
+
+        let clock: Vec<_> = governed
+            .iter()
+            .map(|(_, now)| now - 1_700_000_000_000)
+            .collect();
+        assert_eq!(clock, [5_000, 10_000, 15_000]);
     }
 }

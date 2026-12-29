@@ -134,6 +134,7 @@ async fn a_replica_that_cannot_be_read_is_reported_by_name() {
         missing.contains(&container_prefix("echo", None)),
         "{missing}"
     );
+    assert!(!missing.contains("Docker"), "Podman says it too: {missing}");
 }
 
 #[tokio::test]

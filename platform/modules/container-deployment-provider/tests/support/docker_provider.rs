@@ -168,8 +168,10 @@ async fn docker_template_rollout_tracks_image_and_effective_environment() {
         ResponseSpec::empty(204),
     ];
     for id in ["image", "env", "removed"] {
+        if id == "image" {
+            replies.push(pull_response());
+        }
         replies.extend([
-            pull_response(),
             ResponseSpec::empty(204),
             ResponseSpec::json(201, json!({"Id":id}).to_string()),
             ResponseSpec::empty(204),
@@ -258,12 +260,10 @@ async fn scale_and_rollout_apply_capacity_with_the_function_timeout() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"first"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"second"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::json(201, r#"{"Id":"third"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::empty(204),
         ResponseSpec::json(201, r#"{"Id":"replacement-3"}"#),
         ResponseSpec::empty(204),
@@ -1545,7 +1545,6 @@ async fn runtime_constraints_are_kept_when_the_provider_grows() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
     ])
@@ -2250,7 +2249,6 @@ async fn successful_empty_discovery_replaces_stale_state() {
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::json(200, "[]"),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-new"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3145,19 +3143,42 @@ async fn sparse_scale_up_starts_only_the_missing_middle_index() {
 }
 
 #[tokio::test]
+async fn an_image_that_was_deleted_is_downloaded_again() {
+    let fake = FakeDocker::start(vec![
+        version_response(),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
+        ResponseSpec::empty(204),
+        ResponseSpec::json(404, r#"{"message":"No such image: img:latest"}"#),
+        pull_response(),
+        ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
+        ResponseSpec::empty(204),
+    ])
+    .await;
+    let runtime = Fixture::start().await;
+    runtime.set_method_reply("GET", "/health", Reply::Status(200));
+    let provider = provider_for(&fake, &runtime, false).await;
+    let spec = provider_spec();
+    provider.provision(&spec, 1).await.unwrap();
+
+    provider.scale_up(&spec, 2).await.unwrap();
+
+    assert_eq!(fake.requests().len(), 8);
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn ordinary_scale_up_retains_the_successful_prefix_and_retries() {
     let fake = FakeDocker::start(vec![
         version_response(),
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-4"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3244,7 +3265,6 @@ async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
@@ -3252,7 +3272,6 @@ async fn scale_up_keeps_failed_cleanup_ids_for_a_later_retry() {
         ResponseSpec::json(500, r#"{"message":"remove failed"}"#),
         ResponseSpec::json(500, r#"{"message":"remove still failed"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-4"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3318,7 +3337,6 @@ async fn one_shot_scale_up_probes_only_new_replicas() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
         ResponseSpec::json(201, r#"{"Id":"id-3"}"#),
@@ -3374,7 +3392,6 @@ async fn new_incarnation_probe_does_not_block_dispatch_to_existing_replica() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3449,7 +3466,6 @@ async fn stale_one_shot_poll_cannot_hide_a_new_replica() {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-2"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3540,11 +3556,9 @@ async fn assert_cancelled_scale_up_cleanup(during_start: bool) {
         pull_response(),
         ResponseSpec::json(201, r#"{"Id":"id-1"}"#),
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"cancelled-id"}"#),
         start,
         ResponseSpec::empty(204),
-        pull_response(),
         ResponseSpec::json(201, r#"{"Id":"replacement-id"}"#),
         ResponseSpec::empty(204),
     ])
@@ -3592,10 +3606,10 @@ async fn assert_cancelled_scale_up_cleanup(during_start: bool) {
     );
     drop(next);
     let requests = fake.requests();
-    assert_eq!(requests[7].method, "DELETE");
-    assert_eq!(requests[7].path, "/v1.44/containers/cancelled-id?force=1");
-    assert_eq!(requests[8].method, "POST");
-    assert!(requests[8].path.starts_with("/v1.44/images/create?"));
+    assert_eq!(requests[6].method, "DELETE");
+    assert_eq!(requests[6].path, "/v1.44/containers/cancelled-id?force=1");
+    assert_eq!(requests[7].method, "POST");
+    assert!(requests[7].path.starts_with("/v1.44/containers/create?"));
     drop(retained);
     runtime.shutdown().await;
 }

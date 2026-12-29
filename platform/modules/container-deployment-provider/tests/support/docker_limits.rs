@@ -123,7 +123,6 @@ async fn a_change_updates_running_replicas_and_the_ones_started_later() {
         updated(),
         stats(20, 512),
         updated(),
-        pull_response(),
         create_response("id-3"),
         ResponseSpec::empty(204),
     ])
@@ -304,7 +303,6 @@ async fn a_rollout_and_a_failed_delete_keep_the_changed_limits() {
         stats(20, 512),
         updated(),
         // PATCH replaces the replica.
-        pull_response(),
         ResponseSpec::empty(204),
         create_response("id-2"),
         ResponseSpec::empty(204),

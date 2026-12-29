@@ -8,6 +8,11 @@
 //! mutex and pending admission is bounded, so queued tasks carry one parsed
 //! command rather than an unbounded registry clone.
 //!
+//! A registration may download an image, so it takes that mutex only after it:
+//! with Docker and Kubernetes when the containers are ready too, with
+//! containerd before they start, because they are journaled. Until then it owns
+//! its name, and so does a removal: nobody else touches containers of that name.
+//!
 //! The commit boundary follows the accepted storage contract:
 //!
 //! - `Rejected` / `NotCommitted` leave both the old durable catalog and the old
@@ -69,9 +74,10 @@ use nanofaas_protocol::FunctionResponse;
     feature = "containerd-backend"
 ))]
 use nanofaas_protocol::{ExecutionMode, ResourceQuantity};
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 #[cfg(any(
     feature = "k8s-deployment-provider",
@@ -118,7 +124,11 @@ use crate::managed_deployment::ManagedBackend;
 /// holds one parsed command; only the task that owns the serialization lock
 /// clones the registry snapshot. The bound keeps retained command memory and
 /// the shutdown join set explicit.
-pub(crate) const MAX_PENDING_MUTATIONS: usize = 8;
+pub(crate) const MAX_PENDING_MUTATIONS: usize = 32;
+
+/// How many managed registrations download and start containers together. The
+/// other accepted ones wait for their turn.
+const MAX_STARTING_REGISTRATIONS: usize = 8;
 
 #[derive(Debug)]
 pub(crate) enum MutationError {
@@ -342,6 +352,9 @@ struct CoordinatorInner {
     closed: bool,
     failed: bool,
     tasks: Vec<JoinHandle<()>>,
+    /// The functions that are being registered or removed, with the registry
+    /// bytes of those whose place in the catalog is taken until they end.
+    owned_names: HashMap<String, Option<usize>>,
     #[cfg(offload_one_shot)]
     one_shot: std::collections::BTreeMap<String, OneShotTransition>,
     #[cfg(any(
@@ -360,6 +373,19 @@ impl Drop for CoordinatorInner {
         if let Some(timer) = &self.restore_timer {
             timer.abort();
         }
+    }
+}
+
+/// Holds one name in `owned_names`.
+struct OwnedName<'a> {
+    coordinator: &'a CatalogCoordinator,
+    name: String,
+}
+
+impl Drop for OwnedName<'_> {
+    fn drop(&mut self) {
+        self.coordinator.lock_inner().owned_names.remove(&self.name);
+        self.coordinator.name_released.notify_waiters();
     }
 }
 
@@ -383,7 +409,10 @@ pub(crate) struct CatalogCoordinator {
     /// specs carry explicit values, so this never rewrites existing entries.
     function_defaults: FunctionDefaults,
     serial: tokio::sync::Mutex<()>,
+    name_released: Notify,
     admission: Arc<Semaphore>,
+    /// Closed at shutdown: who still waits has started nothing and gives up.
+    starting: Semaphore,
     inner: Mutex<CoordinatorInner>,
     /// Retry retirement belongs to the owned delete transaction, not to the
     /// caller: a cancelled DELETE caller must not leave a waiting retry behind.
@@ -434,7 +463,9 @@ impl CatalogCoordinator {
             max_lifetime,
             function_defaults,
             serial: tokio::sync::Mutex::new(()),
+            name_released: Notify::new(),
             admission: Arc::new(Semaphore::new(MAX_PENDING_MUTATIONS)),
+            starting: Semaphore::new(MAX_STARTING_REGISTRATIONS),
             inner: Mutex::new(CoordinatorInner::default()),
             invocation,
             capacity,
@@ -940,6 +971,7 @@ impl CatalogCoordinator {
     pub(crate) fn begin_shutdown(&self) {
         let mut inner = self.lock_inner();
         inner.closed = true;
+        self.starting.close();
         #[cfg(any(
             feature = "k8s-deployment-provider",
             feature = "container-deployment-provider"
@@ -1059,11 +1091,98 @@ impl CatalogCoordinator {
         docker
     }
 
-    async fn run_mutation(&self, mutation: Mutation) -> Result<MutationOutcome, MutationError> {
-        let _serial = self.serial.lock().await;
+    async fn own_name(&self, name: &str) -> OwnedName<'_> {
+        loop {
+            let released = self.name_released.notified();
+            if let Entry::Vacant(free) = self.lock_inner().owned_names.entry(name.to_owned()) {
+                free.insert(None);
+                return OwnedName {
+                    coordinator: self,
+                    name: name.to_owned(),
+                };
+            }
+            released.await;
+        }
+    }
+
+    /// Takes the place of an owned name that the registry does not show yet, or
+    /// does not show any more. The caller holds the registry lock.
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider"
+    ))]
+    fn take_place(&self, name: &str, bytes: usize) {
+        self.lock_inner()
+            .owned_names
+            .insert(name.to_owned(), Some(bytes));
+    }
+
+    /// The functions and the bytes `registry` may hold when `name` changes: the
+    /// places taken by the other functions are not free.
+    fn room_for(&self, name: &str, registry: &Registry) -> (usize, usize) {
+        let mut functions = self.limits.max_functions;
+        let mut bytes = self.max_registry_bytes;
+        for (owned, place) in &self.lock_inner().owned_names {
+            if let Some(taken) = place
+                && owned != name
+                && registry.generation(owned).is_none()
+            {
+                functions = functions.saturating_sub(1);
+                bytes = bytes.saturating_sub(*taken);
+            }
+        }
+        (functions, bytes)
+    }
+
+    /// The turn of a registration that is about to download and start something.
+    #[cfg(any(
+        feature = "k8s-deployment-provider",
+        feature = "container-deployment-provider",
+        all(feature = "containerd-backend", target_os = "linux")
+    ))]
+    async fn starting_turn(&self) -> Result<tokio::sync::SemaphorePermit<'_>, MutationError> {
+        let turn = self.starting.acquire().await;
+        let turn = turn.map_err(|_| MutationError::Closed)?;
         if self.is_failed() {
             return Err(MutationError::commit_uncertain());
         }
+        Ok(turn)
+    }
+
+    /// The mutation that may commit, unless a commit of unknown outcome stopped them all.
+    async fn serial_mutation(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, MutationError> {
+        let serial = self.serial.lock().await;
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
+        Ok(serial)
+    }
+
+    async fn run_mutation(&self, mutation: Mutation) -> Result<MutationOutcome, MutationError> {
+        // Taken before the serial lock, never while holding it.
+        let _name = match &mutation {
+            Mutation::Register(spec) => Some(self.own_name(&spec.name).await),
+            Mutation::Remove { name } => Some(self.own_name(name).await),
+            _ => None,
+        };
+        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
+        if let Mutation::Register(spec) = &mutation
+            && spec.execution_mode == ExecutionMode::Deployment
+            && let Some(config) = self.containerd.as_ref()
+        {
+            return Box::pin(self.run_containerd_register(spec, config)).await;
+        }
+        #[cfg(any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        ))]
+        if let Mutation::Register(spec) = &mutation
+            && spec.execution_mode == ExecutionMode::Deployment
+            && let Some(provider) = self.managed_backend()
+        {
+            return Box::pin(self.run_managed_register(spec, provider)).await;
+        }
+        let _serial = self.serial_mutation().await?;
         #[cfg(offload_one_shot)]
         {
             // Evict records for retired generations before admitting another transition.
@@ -1248,13 +1367,6 @@ impl CatalogCoordinator {
             return self.retry_restore(name, *generation).await;
         }
         #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
-        if let Mutation::Register(spec) = &mutation
-            && spec.execution_mode == ExecutionMode::Deployment
-            && let Some(config) = self.containerd.as_ref()
-        {
-            return self.run_containerd_register(spec, config).await;
-        }
-        #[cfg(all(feature = "containerd-backend", target_os = "linux"))]
         if let Mutation::Remove { name } = &mutation
             && let Some(config) = self.containerd.as_ref()
         {
@@ -1270,9 +1382,6 @@ impl CatalogCoordinator {
         ))]
         if let Some(provider) = self.managed_backend() {
             match mutation {
-                Mutation::Register(spec) if spec.execution_mode == ExecutionMode::Deployment => {
-                    return self.run_managed_register(*spec, provider).await;
-                }
                 Mutation::Update { ref name, request }
                     if self.lock_registry().deployment_backend(name)
                         == Some(provider.backend_id()) =>
@@ -1338,18 +1447,18 @@ impl CatalogCoordinator {
                 | Mutation::ReleaseOneShot { .. } => {
                     unreachable!("handled under the serial lock")
                 }
-                Mutation::Register(spec) => Planned::Function(candidate.register(
-                    *spec,
-                    self.limits.max_functions,
-                    self.max_registry_bytes,
-                )?),
+                Mutation::Register(spec) => {
+                    let (functions, bytes) = self.room_for(&spec.name, &registry);
+                    Planned::Function(candidate.register(*spec, functions, bytes)?)
+                }
                 Mutation::Update { name, request } => {
+                    let (_, bytes) = self.room_for(&name, &registry);
                     let UpdateResult { response, changed } = candidate.update(
                         &name,
                         &request,
                         self.function_defaults,
                         self.max_lifetime,
-                        self.max_registry_bytes,
+                        bytes,
                     )?;
                     let pending = candidate.pending_update(&name) == Some(true);
                     if changed || pending {
@@ -2156,6 +2265,9 @@ impl CatalogCoordinator {
         spec: &ResolvedFunctionSpec,
         config: &ContainerdConfig,
     ) -> Result<MutationOutcome, MutationError> {
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
         self.validate_containerd_registration(spec)?;
         let desired = containerd_desired_replicas(spec);
         if desired == 0 && !supports_ordinary_dispatch(&spec.to_function_spec()) {
@@ -2173,6 +2285,7 @@ impl CatalogCoordinator {
         let Some(desired) = std::num::NonZeroU32::new(desired) else {
             return self.run_containerd_empty_register(spec).await;
         };
+        let _turn = self.starting_turn().await?;
         let provider = ContainerdDriver {
             config,
             admission: self.invocation.containerd_admission.as_ref(),
@@ -2185,6 +2298,9 @@ impl CatalogCoordinator {
             .prepare(&spec.image, desired, self.limits.max_bytes)
             .await
             .map_err(|failure| map_preparation_failure(&spec.image, failure))?;
+        // The download is over and nothing else exists yet: from here on the
+        // attempts are journaled, so everything belongs to one mutation.
+        let _serial = self.serial_mutation().await?;
         self.reserve_containerd_entry(spec, pending, "containerd attempts are pending readiness")
             .await?;
         let name = &spec.name;
@@ -2255,6 +2371,7 @@ impl CatalogCoordinator {
                 deployment_objects: objects,
             },
         );
+        let _serial = self.serial_mutation().await?;
         let mut candidate = self.lock_registry().clone();
         let response =
             candidate.register_entry(entry, self.limits.max_functions, self.max_registry_bytes)?;
@@ -2560,31 +2677,36 @@ impl CatalogCoordinator {
     ))]
     async fn run_managed_register(
         &self,
-        spec: ResolvedFunctionSpec,
+        spec: &ResolvedFunctionSpec,
         provider: impl ManagedLifecycle,
     ) -> Result<MutationOutcome, MutationError> {
-        let name = spec.name.clone();
+        let name = &spec.name;
         let function_spec = spec.to_function_spec();
-        let recovery = managed_entry(&spec, &provider.recovery_result(&function_spec));
-        let mut candidate = self.lock_registry().clone();
-        candidate.register_entry(
-            recovery.clone(),
-            self.limits.max_functions,
-            self.max_registry_bytes,
-        )?;
-        let generation = candidate
-            .generation(&name)
-            .expect("registered candidate has an identity");
-        Self::validate_managed_image(&provider, &function_spec).await?;
-        let result = match provider
-            .provision(&function_spec, desired_replicas(&recovery))
-            .await
+        let recovery = managed_entry(spec, &provider.recovery_result(&function_spec));
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
+        // What would be refused anyway starts nothing. The rest keeps its place, so
+        // that containers which cannot be removed always fit in the catalog.
         {
+            let registry = self.lock_registry();
+            let (functions, bytes) = self.room_for(name, &registry);
+            let mut candidate = registry.clone();
+            candidate.register_entry(recovery.clone(), functions, bytes)?;
+            self.take_place(name, candidate.stats().bytes - registry.stats().bytes);
+        }
+        let _turn = self.starting_turn().await?;
+        Self::validate_managed_image(&provider, &function_spec).await?;
+        let provisioned = provider
+            .provision(&function_spec, desired_replicas(&recovery))
+            .await;
+        let _serial = self.serial.lock().await;
+        let result = match provisioned {
             Ok(result) => result,
             #[cfg(all(unix, feature = "container-deployment-provider"))]
             Err(ProvisionFailure::ImagePull) => {
                 return Err(MutationError::ImageRegistryUnavailable {
-                    image: spec.image,
+                    image: spec.image.clone(),
                     details: "container image pull failed".to_owned(),
                 });
             }
@@ -2595,19 +2717,23 @@ impl CatalogCoordinator {
                 return Err(MutationError::Provider);
             }
         };
+        // Another mutation may have failed meanwhile: then this one was surely not saved.
+        let refused = self.is_failed();
         let commit = async {
-            let response = candidate.replace_entry(
-                &name,
-                managed_entry(&spec, &result),
-                self.max_registry_bytes,
-            )?;
+            if refused {
+                return Err(MutationError::commit_uncertain());
+            }
+            let mut candidate = self.lock_registry().clone();
+            let (functions, bytes) = self.room_for(name, &candidate);
+            let response =
+                candidate.register_entry(managed_entry(spec, &result), functions, bytes)?;
             self.save_optional(candidate.catalog_entries()).await?;
-            Ok(response)
+            Ok((candidate, response))
         }
         .await;
-        let response = match commit {
-            Ok(response) => response,
-            Err(error @ MutationError::CommitUncertain(_)) => return Err(error),
+        let (candidate, response) = match commit {
+            Ok(saved) => saved,
+            Err(error @ MutationError::CommitUncertain(_)) if !refused => return Err(error),
             Err(error) => {
                 if let Err(Some(resources)) = provider
                     .deprovision(DeploymentTarget::from(&recovery))
@@ -2618,6 +2744,9 @@ impl CatalogCoordinator {
                 return Err(error);
             }
         };
+        let generation = candidate
+            .generation(name)
+            .expect("registered candidate has an identity");
         self.publish_managed(candidate, &response, generation);
         Ok(MutationOutcome::Function(response))
     }
@@ -2694,6 +2823,16 @@ impl CatalogCoordinator {
         entry: CatalogEntry,
         resources: Vec<String>,
     ) -> Result<(), MutationError> {
+        if self.is_failed() {
+            nanofaas_core_api::log_events::stderr(
+                nanofaas_core_api::log_events::Level::Warn,
+                format_args!(
+                    "Function '{}' is not in the catalog and these are left, to remove by hand: {}",
+                    entry.spec.name.as_deref().unwrap_or_default(),
+                    resources.join(", ")
+                ),
+            );
+        }
         let marker = Unavailable::removal_pending(resources);
         let entries = {
             let mut registry = self.lock_registry();
@@ -2738,12 +2877,13 @@ impl CatalogCoordinator {
         let previous = candidate
             .recovery_entry(name)
             .ok_or(MutationError::NotFound)?;
+        let (_, bytes) = self.room_for(name, &candidate);
         let UpdateResult { response, changed } = candidate.update(
             name,
             &request,
             self.function_defaults,
             self.max_lifetime,
-            self.max_registry_bytes,
+            bytes,
         )?;
         let entry = candidate
             .recovery_entry(name)
@@ -2838,6 +2978,8 @@ impl CatalogCoordinator {
             let record = registry
                 .detach(name)
                 .expect("validated under registry lock");
+            // It comes back if its resources cannot be removed.
+            self.take_place(name, record.bytes);
             let generation = FunctionGeneration::new(name, record.generation)
                 .expect("detached generation is positive and nonblank");
             self.capacity.retire_generation(&generation);
@@ -2935,6 +3077,10 @@ impl CatalogCoordinator {
     }
 
     async fn save_optional(&self, entries: Vec<CatalogEntry>) -> Result<(), MutationError> {
+        // The file may hold more than the registry after a commit of unknown outcome.
+        if self.is_failed() {
+            return Err(MutationError::commit_uncertain());
+        }
         let Some(catalog) = self.catalog.clone() else {
             return Ok(());
         };

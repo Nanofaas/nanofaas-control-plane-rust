@@ -4,6 +4,7 @@
 //! describe the same interval. What was not read is unknown, never zero.
 
 use crate::prometheus::{Labels, Sample, Series};
+use crate::usage_timeline::WAIT;
 use nanofaas_core_api::metrics::increase;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,8 +21,9 @@ pub(crate) const LATE: Duration = Duration::from_millis(750);
 
 const MAX_SERIES: usize = 5000;
 const KEPT_TICKS: u64 = KEPT_SECONDS / TICK_SECONDS;
-/// Rows start on multiples of their step, so the oldest one can begin a whole step earlier.
-const SLOTS: usize = 2 * KEPT_TICKS as usize;
+/// Rows start on multiples of their step, so the oldest one can begin a whole step earlier, and
+/// they end before a tick that is still awaited.
+const SLOTS: usize = (2 * KEPT_TICKS + WAIT.as_secs() / TICK_SECONDS) as usize;
 const FUNCTION: &str = "function";
 
 /// What makes two readings of the same function comparable.
@@ -728,6 +730,24 @@ mod tests {
         assert!(history.ends("calls_total,cpu").is_empty());
     }
 
+    /// Until its last value is there, the row to show is the one before, which starts a whole
+    /// step earlier.
+    #[test]
+    fn the_longest_step_has_its_row_while_the_next_is_awaited() {
+        let history = Fixture::default();
+        for tick in T..=T + 245 {
+            if tick >= T + 240 {
+                history.complete(None, Some(T + 240));
+            }
+            let functions = [("f".to_owned(), V1)].into();
+            history.0.record(tick, total(tick as f64), functions);
+            if tick >= T + 120 {
+                let rows = history.ask("cpu", F, 600, 600).unwrap();
+                assert_eq!(firsts(&rows), [Some(120.0)], "tick {}", tick - T);
+            }
+        }
+    }
+
     #[test]
     fn a_value_known_later_adds_rows_and_changes_none() {
         let history = Fixture::default();
@@ -777,9 +797,9 @@ mod tests {
         let history = Fixture::default();
         history.complete(None, Some(T));
         history.calls(T, 0.0);
-        history.calls(T + 240, 1.0);
+        history.calls(T + 246, 1.0);
         history.complete(Some((T, 9.0)), None);
-        history.calls(T + 243, 2.0);
+        history.calls(T + 249, 2.0);
         let rows = history.ask("calls_total,cpu", F, 600, 15).unwrap();
         assert!(!rows.is_empty() && rows.iter().all(|row| row.values[1].is_none()));
     }

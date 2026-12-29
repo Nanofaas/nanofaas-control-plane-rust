@@ -412,9 +412,10 @@ impl ProviderState {
     }
 }
 
-/// Concrete Kubernetes provider. Lifecycle mutation methods are caller-serialized
-/// by the catalog transaction; this type adds no second lifecycle mutex or
-/// pending-state registry. Admission and watch callbacks are concurrent-safe.
+/// Concrete Kubernetes provider. The catalog transaction runs one lifecycle
+/// mutation of a function at a time, but provisions several functions together:
+/// what they share is the observer, which one of them starts. Admission and
+/// watch callbacks are concurrent-safe.
 pub struct KubernetesProvider {
     client: SharedTokenClient,
     namespace: String,
@@ -422,6 +423,8 @@ pub struct KubernetesProvider {
     resource_manager: KubernetesResourceManager,
     builder: KubernetesResourceBuilder,
     observer: Mutex<Option<EndpointSliceObserver>>,
+    /// Held while the observer starts, so that the others wait for it.
+    observer_start: tokio::sync::Mutex<()>,
     usage: KubeletUsageReader,
     state: Arc<ProviderState>,
 }
@@ -481,6 +484,7 @@ impl KubernetesProvider {
             resource_manager,
             builder,
             observer: Mutex::new(None),
+            observer_start: tokio::sync::Mutex::new(()),
             state: Arc::new(ProviderState {
                 functions: Mutex::new(HashMap::new()),
                 view: Mutex::new(None),
@@ -911,8 +915,7 @@ impl KubernetesProvider {
     }
 
     async fn ensure_watching(&self) -> Result<(), ProviderError> {
-        // Lifecycle mutation methods are caller-serialized; no provider lock is
-        // held across the observer's initial network list.
+        let _starting = self.observer_start.lock().await;
         if let Some(observer) = self
             .observer
             .lock()

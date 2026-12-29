@@ -585,6 +585,47 @@ async fn watcher_failure_precedes_resource_writes() {
 }
 
 #[tokio::test]
+async fn functions_provisioned_together_wait_for_the_same_watch() {
+    let fixture = Fixture::start().await;
+    let listed = Arc::new(Gate::new(2));
+    fixture.push_contains(
+        "GET",
+        "endpointslices?&labelSelector",
+        Reply::Gate {
+            gate: Arc::clone(&listed),
+            response: Box::new(Reply::Json(200, list_json(vec![]))),
+        },
+    );
+    let watch = Reply::Watch {
+        events: vec![],
+        hold: Some(Arc::new(AtomicUsize::new(0))),
+    };
+    fixture.set_contains("GET", "watch=true", watch);
+    let first = spec(Some(4), Some(30_000));
+    let second = spec_for("other", Some(4), Some(30_000));
+    provision_replies(&fixture, &first);
+    provision_replies(&fixture, &second);
+    let provider = provider(&fixture);
+
+    let answer_the_list = async {
+        wait_until(Duration::from_secs(2), || list_request_count(&fixture) == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        listed.arrive_and_wait().await;
+    };
+    let (first, second, ()) = tokio::join!(
+        provider.provision(&first),
+        provider.provision(&second),
+        answer_the_list
+    );
+    first.expect("the function that starts the watch");
+    second.expect("the function that finds the watch starting");
+    assert_eq!(list_request_count(&fixture), 1);
+
+    provider.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn empty_initial_list_and_unknown_function_have_no_dispatch_target() {
     let fixture = Fixture::start().await;
     let hold = Arc::new(AtomicUsize::new(0));

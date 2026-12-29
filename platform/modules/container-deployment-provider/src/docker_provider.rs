@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nanofaas_protocol::{ExecutionMode, FunctionSpec};
-use tokio::sync::{Mutex as TokioMutex, Notify, Semaphore};
-use tokio::task::{AbortHandle, JoinHandle, JoinSet};
+use tokio::sync::{Mutex as TokioMutex, Notify};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, sleep};
 
 use super::cli_container::CliError;
@@ -82,7 +82,7 @@ pub enum DockerProviderError {
 impl fmt::Display for DockerProviderError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Engine(error) => write!(formatter, "Docker Engine: {error}"),
+            Self::Engine(error) => write!(formatter, "container engine: {error}"),
             Self::Cli(error) => error.fmt(formatter),
             Self::Identity(reason) => write!(formatter, "container identity: {reason}"),
             Self::InvalidSpec(reason) => write!(formatter, "invalid specification: {reason}"),
@@ -278,6 +278,9 @@ struct ObservedState {
     /// Known unsuccessful startup-cleanup identities. Retried by a later live
     /// scale-up without fencing healthy retained replicas.
     cleanup: Vec<OwnedReplica>,
+    /// The last image downloaded. More replicas start from it without asking
+    /// the registry again, like Java's.
+    image: Option<String>,
 }
 
 impl Default for ObservedState {
@@ -289,6 +292,7 @@ impl Default for ObservedState {
             pool: None,
             function_timeout: DEFAULT_FUNCTION_TIMEOUT,
             cleanup: Vec::new(),
+            image: None,
         }
     }
 }
@@ -1128,7 +1132,7 @@ impl DockerProvider {
         };
 
         let image = image(spec)?;
-        self.runtime.ensure_image(image).await?;
+        self.ensure_image(image).await?;
         for index in std::iter::once(first).chain(missing) {
             self.start_live_replica(spec, image, index).await?;
         }
@@ -1178,7 +1182,7 @@ impl DockerProvider {
             .filter(|index| current.get(index) != Some(&desired_template));
         if let Some(first) = outstanding.next() {
             let image = image(spec)?;
-            self.runtime.ensure_image(image).await?;
+            self.ensure_image(image).await?;
             for index in std::iter::once(first).chain(outstanding) {
                 if current.contains_key(&index) {
                     self.drain_and_remove_replica(spec, index, pool.as_deref())
@@ -1289,7 +1293,7 @@ impl DockerProvider {
             let runtime = self.runtime.clone();
             (name, async move { runtime.usage(&id).await })
         });
-        FunctionUsage::read("Docker", readings, deadline).await
+        FunctionUsage::read("The container runtime", readings, deadline).await
     }
 
     async fn start_live_replica(
@@ -1301,7 +1305,8 @@ impl DockerProvider {
         let handle = self
             .runtime
             .create_container(self.run_spec(spec, image, index)?)
-            .await?;
+            .await
+            .inspect_err(|_| self.state().image = None)?;
         // Hold the acknowledged ID from create through start and
         // readiness. Neither await can leave it outside observed state.
         self.record_unpublished(&handle);
@@ -1690,6 +1695,17 @@ impl DockerProvider {
         Ok(())
     }
 
+    /// Downloads an image that this function did not start from yet. A failed
+    /// creation forgets it, because it may be damaged. The creation itself
+    /// downloads again one that was deleted.
+    async fn ensure_image(&self, image: &str) -> Result<(), DockerProviderError> {
+        if self.state().image.as_deref() != Some(image) {
+            self.runtime.ensure_image(image).await?;
+            self.state().image = Some(image.to_owned());
+        }
+        Ok(())
+    }
+
     async fn create_replicas(
         &self,
         spec: &FunctionSpec,
@@ -1700,7 +1716,7 @@ impl DockerProvider {
             return Ok(Vec::new());
         }
         let image = image(spec)?;
-        self.runtime.ensure_image(image).await?;
+        self.ensure_image(image).await?;
         let mut created = Vec::new();
         for index in indices {
             let run_spec = match self.run_spec(spec, image, index) {
@@ -1710,6 +1726,7 @@ impl DockerProvider {
             match self.runtime.run_container(run_spec).await {
                 Ok(handle) => created.push(handle),
                 Err(error) => {
+                    self.state().image = None;
                     let failed = error
                         .failed_start_id()
                         .map(|id| failed_handle(&self.identity, index, id));

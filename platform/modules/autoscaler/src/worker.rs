@@ -11,7 +11,7 @@ use std::future::Future;
 
 use std::time::Duration;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 const MAX_REPLICA_OBSERVATIONS: usize = 8;
 pub const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -138,11 +138,10 @@ pub trait Backend: Clone + Send + Sync + 'static {
 
 pub async fn run<B: Backend>(acquire: impl Fn() -> Option<B>, period: Duration) {
     let started = Instant::now();
-    let mut timer = interval_at(started + period, period);
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut functions = HashMap::<u64, FunctionScaling>::new();
     loop {
-        timer.tick().await;
+        // Never sooner after a slow cycle: two readings close together say little about the load.
+        sleep(period).await;
         let Some(state) = acquire() else { break };
         evaluate(&state, &mut functions, started).await;
     }
@@ -193,9 +192,15 @@ pub async fn evaluate<B: Backend>(
             }
         };
         let generation = target.generation();
-        let history = active
-            .entry(generation.id)
-            .or_insert_with(|| functions.remove(&generation.id).unwrap_or_default());
+        let history = active.entry(generation.id).or_insert_with(|| {
+            functions
+                .remove(&generation.id)
+                .unwrap_or_else(|| FunctionScaling {
+                    // After a restart the callers may still be coming back, whatever it scales on.
+                    last_down: Some(Instant::now()),
+                    ..FunctionScaling::default()
+                })
+        });
         if let Some((replicas, scale_up)) = target.retry() {
             let now = Instant::now();
             if replicas == 0 {
@@ -239,10 +244,7 @@ pub async fn evaluate<B: Backend>(
             history.idle_since = None;
             continue;
         };
-        if decision.incomplete {
-            // Nor does the next cycle know that fewer are enough: the callers may still be coming back.
-            history.last_down = Some(now);
-        } else {
+        if !decision.incomplete {
             state.record(&target, decision);
         }
         let scale_up = decision.desired_replicas > desired;
@@ -428,6 +430,12 @@ mod tests {
         dispatched: Arc<AtomicU64>,
         asked: Arc<Mutex<Vec<i32>>>,
         published: Arc<Mutex<Vec<i32>>>,
+        in_flight: i32,
+        change_takes: Duration,
+        read_at: Arc<Mutex<Vec<Instant>>>,
+        /// How many times the replicas were counted, and the time nobody answers.
+        counted: Arc<AtomicU64>,
+        unanswered: Option<u64>,
     }
 
     struct BusyTarget(FunctionGeneration, ScalingConfig);
@@ -460,10 +468,11 @@ mod tests {
             true
         }
         fn workload(&self, generation: &FunctionGeneration) -> Option<Workload> {
+            self.read_at.lock().unwrap().push(Instant::now());
             Some(Workload {
                 generation: generation.id,
                 dispatched: self.dispatched.load(Ordering::Relaxed),
-                in_flight: 20,
+                in_flight: self.in_flight,
             })
         }
         fn record(&self, _: &BusyTarget, decision: ScalingDecision) {
@@ -473,11 +482,13 @@ mod tests {
                 .push(decision.desired_replicas);
         }
         async fn counts(&self, _: &str) -> Option<(i32, i32)> {
-            Some((5, 5))
+            let count = self.counted.fetch_add(1, Ordering::Relaxed);
+            (self.unanswered != Some(count)).then_some((5, 5))
         }
         async fn confirm(&self, _: &BusyTarget) {}
         async fn apply(&self, _: BusyTarget, replicas: i32, _: bool) -> bool {
             self.asked.lock().unwrap().push(replicas);
+            tokio::time::sleep(self.change_takes).await;
             true
         }
     }
@@ -497,6 +508,11 @@ mod tests {
                 dispatched: Arc::new(AtomicU64::new(1_000)),
                 asked: Arc::default(),
                 published: Arc::default(),
+                in_flight: 20,
+                change_takes: Duration::ZERO,
+                read_at: Arc::default(),
+                counted: Arc::default(),
+                unanswered: None,
             }
         }
 
@@ -529,6 +545,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_cycle_that_cannot_count_the_replicas_does_not_change_the_rate() {
+        for unanswered in [None, Some(2)] {
+            let busy = Busy {
+                unanswered,
+                ..Busy::new(0, &[("rps", "10")])
+            };
+            busy.cycles(&[30; 4]).await;
+            let decided = if unanswered.is_some() { 3 } else { 4 };
+            assert_eq!(*busy.published.lock().unwrap(), vec![3; decided]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn callers_that_come_back_later_find_the_replicas() {
         let busy = Busy::new(0, &[("rps", "10")]);
         assert!(busy.cycles(&[0, 0, 50, 50]).await.is_empty());
@@ -545,6 +574,41 @@ mod tests {
     async fn no_request_at_all_is_known() {
         let busy = Busy::new(0, &[("rps", "10")]);
         assert_eq!(busy.cycles(&[0; 12]).await, [1]);
+    }
+
+    /// Their value is always known, but right after a restart it is the one of a function without callers.
+    #[tokio::test(start_paused = true)]
+    async fn functions_that_scale_on_their_queue_or_requests_keep_their_replicas_too() {
+        for metric in ["queue_depth", "in_flight"] {
+            let quiet = || Busy {
+                in_flight: 1,
+                ..Busy::new(0, &[(metric, "5")])
+            };
+            assert!(quiet().cycles(&[0; 11]).await.is_empty(), "{metric}");
+            assert_eq!(quiet().cycles(&[0; 12]).await, [1], "{metric}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_cycle_waits_a_whole_period_after_a_slow_one() {
+        let period = Duration::from_secs(5);
+        let busy = Busy {
+            change_takes: Duration::from_millis(9_900),
+            ..Busy::new(8, &[("queue_depth", "5")])
+        };
+        let cycles = AtomicU64::new(0);
+        run(
+            || (cycles.fetch_add(1, Ordering::Relaxed) < 4).then(|| busy.clone()),
+            period,
+        )
+        .await;
+
+        let read_at = busy.read_at.lock().unwrap();
+        assert_eq!(read_at.len(), 4);
+        assert!(
+            read_at.windows(2).all(|pair| pair[1] - pair[0] >= period),
+            "readings too close to compare: {read_at:?}"
+        );
     }
 
     #[test]

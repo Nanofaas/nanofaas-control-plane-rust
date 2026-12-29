@@ -14,3 +14,7 @@ nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
 nanofaas-core-api = { path = "../../control-plane/core/core-api" }
 nanofaas-protocol = { path = "../../../crates/protocol" }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
