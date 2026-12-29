@@ -24,13 +24,12 @@ test-support = [
     "nanofaas-execution-runtime/container-runtime-test",
     "nanofaas-execution-runtime/managed-replica-test",
 ]
-cli = []
 
 [dependencies]
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
-nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-services/api", optional = true }
 nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", features = ["bounded-command", "container-runtime", "deployment", "managed-replica-drain"], optional = true }
-nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
+nanofaas-protocol = { path = "../../libs/protocol", optional = true }
 percent-encoding = { version = "2", optional = true }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"], optional = true }

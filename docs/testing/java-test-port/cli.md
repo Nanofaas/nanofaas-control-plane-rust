@@ -1,7 +1,7 @@
 # CLI
 
 Riferimenti Java sotto `clients/cli/src/test/java/it/unimib/datai/nanofaas/cli`.
-I nomi Rust nella scheda rimandano a [cli_contract.rs](../../../crates/cli/tests/cli_contract.rs),
+I nomi Rust nella scheda rimandano a [cli_contract.rs](../../../clients/cli/tests/cli_contract.rs),
 che avvia il binario e osserva le richieste su loopback.
 
 Baseline locale `cargo test --locked --offline -p nanofaas-cli`.

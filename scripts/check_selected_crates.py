@@ -11,7 +11,7 @@ from pathlib import Path
 from selected_host_paths import HOSTS, MODULES, host_paths, module_owner
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIVATE_CRATES = (*HOSTS.values(), Path("xtask"), Path("platform/libs/scheduler"))
+PRIVATE_CRATES = (*HOSTS.values(), Path("tools/xtask"), Path("platform/libs/scheduler"))
 # Generated host compositions supply this probe crate to the provider adapter.
 HOST_ADAPTER_IMPORTS = {"nanofaas_containerd"}
 DEPENDENCY_TABLES = {"dependencies", "dev-dependencies", "build-dependencies"}
@@ -175,18 +175,10 @@ def check(root: Path, selected: list[str], external: dict[str, Path] | None = No
             ):
                 errors.append(f"{module_id}: CLI layer imports server")
 
-        if cli_enabled is False:
-            cli_source = package / "cli/mod.rs"
-            if not cli_source.is_file():
-                errors.append(f"{module_id}: cli=false requires cli/mod.rs with empty COMMANDS")
-            else:
-                source = cli_source.read_text(encoding="utf-8")
-                empty_commands = re.search(
-                    r"pub\s+const\s+COMMANDS\s*:\s*&\s*\[\s*&\s*str\s*\]\s*=\s*&\s*\[\s*\]\s*;",
-                    source,
-                )
-                if not empty_commands:
-                    errors.append(f"{module_id}: cli=false must expose an empty cli::COMMANDS")
+        if cli_enabled is False and ("cli" in manifest.get("features", {}) or
+                                     any((package / "cli").rglob("*.rs")) or
+                                     (package / "tests/cli.rs").exists()):
+            errors.append(f"{module_id}: cli=false forbids a CLI feature, sources or tests")
     return errors + host_path_errors(root, selected, external_queue)
 
 
@@ -194,7 +186,7 @@ def self_test() -> bool:
     """Small negative fixtures exercise each independent policy check."""
     import tempfile
 
-    def fixture(module_source="", api_source="//! API\n", cli_source="pub const COMMANDS: &[&str] = &[];\n",
+    def fixture(module_source="", api_source="//! API\n", cli_source=None,
                 manifest_extra="", descriptor="cli=false\n", module_id="sample"):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
@@ -210,13 +202,14 @@ def self_test() -> bool:
         (package / "module.properties").write_text(descriptor, encoding="utf-8")
         (package / "src/lib.rs").write_text(module_source, encoding="utf-8")
         (package / "api/mod.rs").write_text(api_source, encoding="utf-8")
-        (package / "cli/mod.rs").write_text(cli_source, encoding="utf-8")
+        if cli_source is not None:
+            (package / "cli/mod.rs").write_text(cli_source, encoding="utf-8")
         return tmp, root
 
     cases = [
         ("cross-module import", dict(module_source='use nanofaas_other::server::Thing;\n')),
         ("API to server", dict(api_source='use crate::server::Thing;\n')),
-        ("CLI to server", dict(cli_source='use crate::server::Thing;\npub const COMMANDS: &[&str] = &[];\n')),
+        ("CLI to server", dict(descriptor="cli=true\n", cli_source='use crate::server::Thing;\npub const COMMANDS: &[&str] = &[];\n')),
         ("nonempty no-op CLI", dict(cli_source='pub const COMMANDS: &[&str] = &["run"];\n')),
         ("optional path dependency", dict(manifest_extra='[dependencies]\nother={path="../../other", optional=true}\n')),
         ("dev path dependency", dict(manifest_extra='[dev-dependencies]\nother={path="../../other"}\n')),
@@ -247,7 +240,8 @@ def self_test() -> bool:
             print("self-test passed: generated host adapter import is allowed")
     finally:
         temp.cleanup()
-    temp, root = fixture(module_id="async-queue", module_source="mod strategy;\n")
+    temp, root = fixture(module_id="async-queue", module_source="mod strategy;\n",
+                         descriptor="cli=true\n", cli_source="pub fn enqueue() {}\n")
     with temp:
         selected_path_mutations(root)
     print("self-test passed: selected host source paths")
@@ -282,10 +276,10 @@ def selected_path_mutations(root: Path):
 
     manifest = root / MODULES / "async-queue/Cargo.toml"
     original = manifest.read_text(encoding="utf-8")
-    core = root / "platform/control-plane/core/core-api"
+    core = root / "platform/control-plane/core/core-services/api"
     core.mkdir(parents=True)
     (core / "Cargo.toml").write_text('[package]\nname="nanofaas-core-api"\n', encoding="utf-8")
-    manifest.write_text(original + '[dependencies]\ncore={path="../../control-plane/core/core-api"}\n', encoding="utf-8")
+    manifest.write_text(original + '[dependencies]\ncore={path="../../control-plane/core/core-services/api"}\n', encoding="utf-8")
     assert not check(root, selected)
     manifest.write_text(original + '[dependencies]\nhost={path="../../control-plane/app"}\n', encoding="utf-8")
     errors = check(root, selected)

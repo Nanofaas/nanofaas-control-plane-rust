@@ -62,15 +62,6 @@ pub(crate) struct MembershipRuntime {
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
-/// Match Java's disabled admin gate without starting membership or parsing request bodies.
-#[cfg(feature = "p2p-discovery")]
-pub(crate) fn disabled_admin_routes() -> axum::Router {
-    axum::Router::new().nest_service(
-        "/v1/admin/p2p",
-        axum::routing::any(|| async { StatusCode::NOT_FOUND }),
-    )
-}
-
 impl MembershipRuntime {
     pub(crate) async fn start(state: &AppState) -> io::Result<Option<Self>> {
         Self::start_with_routes(state, |_| Vec::new()).await
@@ -346,54 +337,40 @@ impl MembershipRuntime {
         let patch_admin = admin.clone();
         let get_state = admin.clone();
         let put_state = admin.clone();
-        Some(
-            self.local_information
-                .route()
-                .merge(self.remote_information.route())
-                .route(
-                    "/v1/admin/p2p/config",
-                    axum::routing::get(move || {
-                        let admin = get_admin.clone();
-                        async move {
-                            match admin.view().await {
-                                Some(view) => axum::Json(view).into_response(),
-                                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                            }
-                        }
-                    })
-                    .patch(
-                        move |body: Result<axum::Json<Map<String, Value>>, JsonRejection>| {
-                            let admin = patch_admin.clone();
-                            async move { patch_config(admin, body).await }
-                        },
-                    ),
-                )
-                .route(
-                    "/v1/admin/p2p/overrides",
-                    axum::routing::delete(move || {
-                        let admin = admin.clone();
-                        async move { clear_overrides(admin).await }
-                    }),
-                )
-                .route(
-                    "/v1/admin/p2p/state",
-                    axum::routing::get(move || {
-                        let admin = get_state.clone();
-                        async move {
-                            match admin.state().await {
-                                Some(state) => state_response(state),
-                                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                            }
-                        }
-                    })
-                    .put(
-                        move |body: Result<axum::Json<Value>, JsonRejection>| {
-                            let admin = put_state.clone();
-                            async move { set_participation(admin, body).await }
-                        },
-                    ),
-                ),
-        )
+        Some(nanofaas_core_api::api::http::membership(
+            self.local_information.route(),
+            self.remote_information.route(),
+            move || {
+                let admin = get_admin.clone();
+                async move {
+                    match admin.view().await {
+                        Some(view) => axum::Json(view).into_response(),
+                        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    }
+                }
+            },
+            move |body: Result<axum::Json<Map<String, Value>>, JsonRejection>| {
+                let admin = patch_admin.clone();
+                async move { patch_config(admin, body).await }
+            },
+            move || {
+                let admin = admin.clone();
+                async move { clear_overrides(admin).await }
+            },
+            move || {
+                let admin = get_state.clone();
+                async move {
+                    match admin.state().await {
+                        Some(state) => state_response(state),
+                        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    }
+                }
+            },
+            move |body: Result<axum::Json<Value>, JsonRejection>| {
+                let admin = put_state.clone();
+                async move { set_participation(admin, body).await }
+            },
+        ))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

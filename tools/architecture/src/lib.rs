@@ -971,6 +971,23 @@ fn summarize_diagnostics(
 /// Keep the same ownership rules for code compiled by the host and code in
 /// standalone crates. Report violations against the original physical paths.
 fn owner_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // Map host-bound sources to the same logical paths used by rule fixtures.
+    for (directory, component) in [
+        (
+            "platform/control-plane/core/core-services/src/catalog/",
+            "catalog",
+        ),
+        (
+            "platform/control-plane/core/execution-runtime/src/invocation/",
+            "invocation",
+        ),
+        ("platform/control-plane/core/metrics/src/", "observability"),
+        ("platform/control-plane/core/http/src/", "http"),
+    ] {
+        if let Some(file) = path.strip_prefix(directory) {
+            return format!("src/core/{component}/{file}").into();
+        }
+    }
     // Standalone rule fixtures model the same owners under src/modules.
     if let Some(relative) = path.strip_prefix("src/modules/") {
         if let Some(file) = relative.strip_prefix("execution_runtime/") {

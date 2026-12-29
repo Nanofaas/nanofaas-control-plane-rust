@@ -7,14 +7,7 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    Json, Router,
-    body::Bytes,
-    extract::Path,
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{get, put},
-};
+use axum::{Json, Router, body::Bytes, extract::Path, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -403,84 +396,77 @@ impl RemoteNodeInformation {
         let observations = self.observations.clone();
         let roster = self.roster.clone();
         let mode_roster = self.roster.clone();
-        Router::new()
-            .route(
-                "/v1/admin/p2p/peers",
-                get(move || async move {
-                    let (reply, result) = oneshot::channel();
-                    roster
-                        .send(RosterRequest::List(reply))
-                        .await
-                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                    result
-                        .await
-                        .map(Json)
-                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
-                }),
-            )
-            .route(
-                "/v1/admin/p2p/peers/{id}",
-                put(
-                    move |Path(id): Path<String>, body: Bytes| async move {
-                        let Some(mode) = parse_mode(&body) else {
-                            return (
-                                StatusCode::BAD_REQUEST,
-                                Json(serde_json::json!({"error": "mode must be one of AUTO, FORCE_ACTIVE, EXCLUDED"})),
-                            ).into_response();
-                        };
-                        let (reply, result) = oneshot::channel();
-                        if mode_roster
-                            .send(RosterRequest::SetMode {
-                                id: id.clone(),
-                                mode,
-                                reply,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                        match result.await {
-                            Ok(Ok(())) => Json(PeerModeResponse { id, mode }).into_response(),
-                            Ok(Err(status)) => status.into_response(),
-                            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                        }
-                    },
-                ),
-            )
-            .route(
-                "/v1/admin/p2p/peers/{id}/information",
-                get(move |Path(id): Path<String>| async move {
-                    let phase = *participation.borrow();
-                    let views = observations.borrow().clone();
-                    match phase {
-                        ParticipationState::Left => return StatusCode::NOT_FOUND.into_response(),
-                        ParticipationState::Isolated => {
-                            if !views.contains_key(&id) {
-                                return StatusCode::NOT_FOUND.into_response();
-                            }
-                            return Json(RemoteResponse {
-                                node_id: id,
-                                state: State::Inactive,
-                                information: None,
-                            }).into_response();
-                        }
-                        ParticipationState::Active => {}
-                    }
-                    let member = members
-                        .borrow()
-                        .iter()
-                        .find(|member| member.id == id)
-                        .cloned();
-                    let Some(member) = member else {
+        let list = move || async move {
+            let (reply, result) = oneshot::channel();
+            roster
+                .send(RosterRequest::List(reply))
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            result
+                .await
+                .map(Json)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        };
+        let set_mode = move |Path(id): Path<String>, body: Bytes| async move {
+            let Some(mode) = parse_mode(&body) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "mode must be one of AUTO, FORCE_ACTIVE, EXCLUDED"
+                    })),
+                )
+                    .into_response();
+            };
+            let (reply, result) = oneshot::channel();
+            if mode_roster
+                .send(RosterRequest::SetMode {
+                    id: id.clone(),
+                    mode,
+                    reply,
+                })
+                .await
+                .is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            match result.await {
+                Ok(Ok(())) => Json(PeerModeResponse { id, mode }).into_response(),
+                Ok(Err(status)) => status.into_response(),
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        };
+        let information = move |Path(id): Path<String>| async move {
+            let phase = *participation.borrow();
+            let views = observations.borrow().clone();
+            match phase {
+                ParticipationState::Left => return StatusCode::NOT_FOUND.into_response(),
+                ParticipationState::Isolated => {
+                    if !views.contains_key(&id) {
                         return StatusCode::NOT_FOUND.into_response();
-                    };
-                    let current = views
-                        .get(&id)
-                        .filter(|peer| Arc::ptr_eq(&peer.member, &member));
-                    Json(RemoteResponse::from_peer(id, current, Instant::now())).into_response()
-                }),
-            )
+                    }
+                    return Json(RemoteResponse {
+                        node_id: id,
+                        state: State::Inactive,
+                        information: None,
+                    })
+                    .into_response();
+                }
+                ParticipationState::Active => {}
+            }
+            let member = members
+                .borrow()
+                .iter()
+                .find(|member| member.id == id)
+                .cloned();
+            let Some(member) = member else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let current = views
+                .get(&id)
+                .filter(|peer| Arc::ptr_eq(&peer.member, &member));
+            Json(RemoteResponse::from_peer(id, current, Instant::now())).into_response()
+        };
+        nanofaas_core_api::api::http::peer_details(list, set_mode, information)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

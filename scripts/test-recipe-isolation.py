@@ -79,11 +79,11 @@ def verify(selected):
 
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
             shutil.copyfile(ROOT / name, checkout / name)
-        for name in ("crates", "xtask", "platform", "tools", "scripts", "tests"):
+        for name in ("clients", "platform", "tools", "scripts", "tests"):
             if (ROOT / name).is_dir():
                 shutil.copytree(ROOT / name, checkout / name, ignore=ignore)
         ids = sorted(p.parent.name.replace("_", "-")
-                     for p in (checkout / "crates").rglob("module.properties"))
+                     for p in (checkout / "clients").rglob("module.properties"))
         ids += sorted(p.parent.name for p in (checkout / "platform").rglob("module.properties"))
         assert sorted(ids) == selected, ids
         env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target/isolation"), CARGO_NET_OFFLINE="true")

@@ -42,7 +42,7 @@ native_coverage() (
     cargo llvm-cov show-env --sh > "$output/$name.env"
     . "$output/$name.env"
     export CARGO_TARGET_DIR="$target" LLVM_PROFILE_FILE="$target/$name-%p-%m.profraw"
-    sh "$root/crates/containerd/tests/native-delegated.sh" \
+    sh "$root/platform/libs/containerd/tests/native-delegated.sh" \
         "$NANOFAAS_COVERAGE_NATIVE_CONTAINERD"
 )
 
@@ -59,7 +59,7 @@ cargo llvm-cov report --workspace --locked --offline --include-build-script \
     --lcov --output-path "$output/workspace.lcov"
 
 (
-    cd crates/containerd
+    cd platform/libs/containerd
     export CARGO_TARGET_DIR="$output/containerd-cargo"
     cargo llvm-cov clean --workspace
     cargo llvm-cov --no-report --locked --offline -- --test-threads=4

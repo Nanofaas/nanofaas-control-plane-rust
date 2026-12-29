@@ -1,4 +1,5 @@
 //! Shared runtime resources and measurements.
+#[path = "../../../../libs/container-runtime/src/body_buffer.rs"]
 pub mod body_buffer;
 pub mod caffeine_expiry;
 #[cfg(feature = "child-process")]
@@ -6,24 +7,35 @@ pub mod child_process;
 #[cfg(feature = "bounded-command")]
 pub mod cli_command;
 #[cfg(feature = "deployment")]
+#[path = "../../../../libs/container-runtime/src/container_env.rs"]
 pub mod container_env;
 #[cfg(feature = "container-runtime")]
+#[path = "../../../../libs/container-runtime/src/container_one_shot.rs"]
 pub mod container_one_shot;
 #[cfg(feature = "container-runtime")]
+#[path = "../../../../libs/container-runtime/src/container_ports.rs"]
 pub mod container_ports;
 #[cfg(feature = "container-runtime")]
+#[path = "../../../../libs/container-runtime/src/container_readiness.rs"]
 pub mod container_readiness;
 #[cfg(feature = "deployment")]
+#[path = "../../../../libs/container-runtime/src/cpu_quantity.rs"]
 pub mod cpu_quantity;
 #[cfg(feature = "deployment")]
+#[path = "../../../../libs/container-runtime/api/deployment.rs"]
 pub mod deployment;
 pub mod generation;
 pub mod idempotency;
 #[cfg(feature = "managed-replica-pool")]
+#[path = "../../../../libs/container-runtime/src/managed_replica_pool.rs"]
 pub mod managed_replica_pool;
 pub mod rate;
 #[cfg(feature = "deployment")]
+#[path = "../../../../libs/container-runtime/src/resource_limits.rs"]
 pub mod resource_limits;
 pub mod retry;
-pub mod timer;
+pub use nanofaas_core_api::recording as timer;
 pub mod usage;
+
+#[path = "../api/mod.rs"]
+pub mod api;

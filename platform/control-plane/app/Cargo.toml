@@ -92,11 +92,11 @@ serde_json.workspace = true
 [dependencies]
 nanofaas-execution-runtime = { path = "../core/execution-runtime" }
 nanofaas-core-services = { path = "../core/core-services", features = ["bounded-json", "module-records"] }
-nanofaas-forecasting-math = { path = "../../libs/forecasting", optional = true }
+nanofaas-forecasting-math = { path = "../../libs/forecasting-math", optional = true }
 nanofaas-scheduler = { path = "../../libs/scheduler", optional = true }
-nanofaas-core-api = { path = "../core/core-api" }
-nanofaas-protocol = { path = "../../../crates/protocol" }
-nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire", optional = true }
+nanofaas-core-api = { path = "../core/core-services/api", features = ["http"] }
+nanofaas-protocol = { path = "../../libs/protocol" }
+nanofaas-scalecube-wire = { path = "../../libs/scalecube-wire", optional = true }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -165,7 +165,7 @@ libc = "0.2"
 # optional `containerd-backend` feature is selected, so `containerd-client`
 # stays out of the core, Kubernetes and Docker normal/build graphs.
 [target.'cfg(target_os = "linux")'.dependencies]
-nanofaas-containerd = { path = "../../../crates/containerd", optional = true }
+nanofaas-containerd = { path = "../../libs/containerd", optional = true }
 
 [dev-dependencies]
 # Integration tests launch the Cargo-built child process. Enable its test
@@ -173,7 +173,7 @@ nanofaas-containerd = { path = "../../../crates/containerd", optional = true }
 nanofaas-control-plane = { path = ".", features = ["test-echo"] }
 nanofaas-core-services = { path = "../core/core-services", features = ["test-support"] }
 nanofaas-execution-runtime = { path = "../core/execution-runtime", features = ["bounded-command", "container-runtime-test", "deployment", "managed-replica-test"] }
-nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire" }
+nanofaas-scalecube-wire = { path = "../../libs/scalecube-wire" }
 # Forecast trace wire fixtures need nanosecond RFC 3339. Jiff is already locked through kube.
 jiff = { version = "=0.2.46", default-features = false, features = ["std"] }
 # SHA-256 for the local container identity contract. Already locked through Rustls.
@@ -206,3 +206,23 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "process
 # Existing integration fixtures and response-buffer tests use Reqwest; the
 # production core no longer does.
 reqwest.workspace = true
+
+[[test]]
+name = "api"
+path = "../core/http/tests/api.rs"
+
+[[test]]
+name = "openapi_routes"
+path = "../core/http/tests/openapi_routes.rs"
+
+[[test]]
+name = "m3_openapi_composition"
+path = "../core/http/tests/m3_openapi_composition.rs"
+
+[[test]]
+name = "m3_openapi_composition_root_review"
+path = "../core/http/tests/m3_openapi_composition_root_review.rs"
+
+[[test]]
+name = "observability"
+path = "../core/metrics/tests/observability.rs"

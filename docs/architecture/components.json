@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "applications": {"control-plane": "platform/control-plane/app", "cli": "clients/cli"},
+  "mandatory": {
+    "core-services": ["fn", "deploy"],
+    "execution-runtime": ["invoke", "exec"],
+    "metrics": ["control-plane metrics"],
+    "http": ["control-plane info", "control-plane contract"]
+  },
+  "optional": {
+    "async-queue": ["enqueue"],
+    "autoscaler": [],
+    "build-metadata": ["build-metadata"],
+    "concurrency-control": [],
+    "container-deployment-provider": [],
+    "containerd-deployment-provider": [],
+    "forecasting": ["forecast"],
+    "forecasting-wasm": [],
+    "k8s-deployment-provider": [],
+    "offload": ["offload"],
+    "p2p-discovery": ["p2p"],
+    "runtime-config": ["control-plane config"],
+    "sync-queue": ["invoke:429"]
+  },
+  "libraries": {
+    "protocol": ["java", "rust"],
+    "scheduler": ["java", "rust"],
+    "container-runtime": ["java", "rust"],
+    "forecasting-math": ["java", "rust"],
+    "containerd": ["rust"],
+    "scalecube-wire": ["rust"]
+  },
+  "tools": {
+    "java": ["build-tests", "native-java"],
+    "rust": ["architecture", "containerd-probe", "xtask", "client-probes", "java-oracles", "kubernetes-exec-process-probe", "kubernetes-native-auth-probe", "nanolab-oracles", "probes"]
+  }
+}

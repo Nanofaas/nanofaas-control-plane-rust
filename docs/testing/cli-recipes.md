@@ -30,7 +30,7 @@ La riga finale `cli=true` abilita la feature Cargo omonima quando la ricetta
 seleziona il modulo. Il controllo confronta il resto del descrittore con
 l’hash Java in `tests/composition/source.json`. Le altre sei selezioni hanno
 `cli=false`. Per aggiungere un comando occorre dichiarare la feature in
-`crates/cli/Cargo.toml`, registrare i sorgenti con `#[path]` e `#[cfg]`
+`clients/cli/Cargo.toml`, registrare i sorgenti con `#[path]` e `#[cfg]`
 nel client e aggiungere i test alla matrice delle ricette. I comandi amministrativi
 forniscono nome, sintassi e parser. I comandi che estendono quelli esistenti
 usano il parser condiviso. Il trasporto HTTP e le opzioni globali restano nel client.

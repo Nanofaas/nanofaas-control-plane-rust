@@ -23,7 +23,7 @@ def main():
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT).decode().split('\0')
     # Include real source, build descriptors and the fixtures included by unit tests.
     paths = sorted({s for s in names if s and (s in ('Cargo.toml', 'Cargo.lock') or
-                    s.startswith(('crates/', 'xtask/', 'tests/', 'platform/', 'tools/java-oracles/'))) and (ROOT / s).is_file()})
+                    s.startswith(('clients/', 'tools/xtask/', 'tests/', 'platform/', 'tools/java-oracles/'))) and (ROOT / s).is_file()})
     hashes = {s: hashlib.sha256((ROOT / s).read_bytes()).hexdigest() for s in paths}
     env = dict(os.environ, CARGO_NET_OFFLINE='true')
     env.setdefault('CARGO_TARGET_DIR', str(output / 'build'))
@@ -43,7 +43,7 @@ def main():
         if not tests:
             raise RuntimeError(f'{test_filter} selector ran zero tests')
         command = ['cargo', 'mutants', '--in-place', '-p', 'nanofaas-control-plane',
-                   '--no-default-features', '--no-config', '--file', 'platform/control-plane/app/src/core/invocation/capacity.rs',
+                   '--no-default-features', '--no-config', '--file', 'platform/control-plane/core/execution-runtime/src/invocation/capacity.rs',
                    '--re', 'GenerationPhase::admits_new_work', '--exclude-re', 'delete field',
                    '--timeout', '30', '--build-timeout', '180', '--output', str(output)]
         listing = subprocess.run(command + ['--list', '--json'], cwd=snapshot, env=env,

@@ -6,6 +6,7 @@ export CARGO_NET_OFFLINE=true
 cd "$(dirname "$0")/.."
 output=${1:-target/architecture}
 mkdir -p "$output"
+python3 -m unittest discover -s scripts -p test_components.py
 python3 scripts/check_architecture_dependencies.py --self-test
 python3 scripts/check_architecture_dependencies.py --output "$output/dependencies.json"
 cargo test --manifest-path tools/architecture/Cargo.toml --locked --offline

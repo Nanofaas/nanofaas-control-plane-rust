@@ -107,8 +107,8 @@ process check exercises the corrected case against a real control plane.
 
 ## Workspace
 
-- `crates/cli` — package `nanofaas-cli`, binary `nanofaas`.
-- It depends only on `crates/protocol`, `serde`, `serde_json`, `serde_yaml`,
+- `clients/cli` — package `nanofaas-cli`, binary `nanofaas`.
+- It depends only on `platform/libs/protocol`, `serde`, `serde_json`, `serde_yaml`,
   `reqwest` 0.13 (`default-features = false`, `rustls`, `json`) and Tokio
   (current-thread runtime). It does not depend on the server crate and adds no
   CLI/TLS dependency to the core control-plane binary.

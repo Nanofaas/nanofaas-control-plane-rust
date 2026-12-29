@@ -1,6 +1,6 @@
 [workspace]
-members = ["platform/control-plane/core/execution-runtime", "platform/libs/scheduler", "platform/libs/forecasting", "platform/control-plane/core/core-api", "crates/protocol", "platform/control-plane/app", "crates/scalecube-wire", "crates/cli", "xtask", "platform/control-plane/core/core-services"]
-exclude = ["platform/modules", "crates/containerd", "target/one-shot-catalog"]
+members = ["platform/control-plane/core/execution-runtime", "platform/libs/scheduler", "platform/libs/forecasting-math", "platform/control-plane/core/core-services/api", "platform/libs/protocol", "platform/control-plane/app", "platform/libs/scalecube-wire", "clients/cli", "tools/xtask", "platform/control-plane/core/core-services"]
+exclude = ["platform/modules", "platform/libs/containerd", "target/one-shot-catalog"]
 resolver = "2"
 
 [workspace.package]

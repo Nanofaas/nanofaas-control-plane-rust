@@ -18,8 +18,8 @@ managed-replica-drain = ["managed-replica-pool", "dep:tokio", "tokio/sync", "tok
 managed-replica-test = ["managed-replica-drain"]
 
 [dependencies]
-nanofaas-core-api = { path = "../core-api" }
-nanofaas-protocol = { path = "../../../../crates/protocol", optional = true }
+nanofaas-core-api = { path = "../core-services/api" }
+nanofaas-protocol = { path = "../../../libs/protocol", optional = true }
 serde_json = { workspace = true, optional = true }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 tokio = { workspace = true, optional = true }

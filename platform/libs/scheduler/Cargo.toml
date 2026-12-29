@@ -7,6 +7,5 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime" }
-nanofaas-core-api = { path = "../../control-plane/core/core-api" }
+nanofaas-core-api = { path = "../../control-plane/core/core-services/api" }
 tokio.workspace = true

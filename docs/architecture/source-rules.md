@@ -177,9 +177,11 @@ fatal extraction or rule-selection conditions, or a failed project load.
 ## Dichiarazioni HTTP e OpenAPI
 
 Il test `openapi_route_declarations` usa il parser sintattico Rust già disponibile
-negli strumenti di architettura. Scorre i file Rust direttamente in
-`platform/control-plane/app/src` e confronta le chiamate `.route(path, methods)`
-riconoscibili con l'unione dei frammenti versionati in `src/openapi` e `platform/modules/*/openapi`.
+negli strumenti di architettura. Scorre `platform/control-plane/app/src` e le
+directory `src/` e `api/` dei moduli, del core e delle librerie. Le rotte pubbliche
+sono ammesse in `core/http/src/` e `core/http/api/mod.rs`.
+Il controllo confronta le chiamate `.route(path, methods)`
+riconoscibili con l'unione dei frammenti versionati in `core/http/api/openapi` e `platform/modules/*/openapi`.
 Accetta path letterali e costanti stringa dello stesso file, legge le catene
 esplicite dei verbi e confronta la struttura degli URL ignorando solo il nome
 dei parametri. Le esclusioni riguardano il prefisso interno, il documento

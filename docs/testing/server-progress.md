@@ -22,7 +22,7 @@ LOCAL identity dispatch is independently accepted in Task 5a; see [LOCAL evidenc
 
 ## Workspace
 
-- `crates/protocol` — JSON wire types only (`FunctionSpec`, `FunctionResponse`,
+- `platform/libs/protocol` — JSON wire types only (`FunctionSpec`, `FunctionResponse`,
   nested resource/scaling/offload types, enums, error bodies).
 - `crates/control-plane` — library plus the `nanofaas-control-plane` binary.
   It now contains the invocation admission/dispatch/retention module

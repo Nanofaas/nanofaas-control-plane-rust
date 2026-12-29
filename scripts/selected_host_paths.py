@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tomllib
 
-HOSTS = {"server": Path("platform/control-plane/app"), "cli": Path("crates/cli")}
+HOSTS = {"server": Path("platform/control-plane/app"), "cli": Path("clients/cli")}
 MODULES = Path("platform/modules")
 GENERATED = {".cli-checks.rs", ".queues.rs", ".startup.rs"}
 RUST_TOKEN = re.compile(

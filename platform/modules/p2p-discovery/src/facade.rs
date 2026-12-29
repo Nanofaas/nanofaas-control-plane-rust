@@ -60,7 +60,5 @@ pub fn router(node: SharedMembership) -> axum::Router {
     ) -> axum::Json<Vec<Peer>> {
         axum::Json(node.peers())
     }
-    axum::Router::new()
-        .route("/v1/admin/p2p/peers", axum::routing::get(list))
-        .with_state(node)
+    nanofaas_core_api::api::http::peers(list, node)
 }

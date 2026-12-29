@@ -8,7 +8,7 @@ publish = false
 default = []
 server = [
     "p2p-membership-preview",
-    "dep:axum",
+    "dep:axum", "nanofaas-core-api/http",
     "dep:jiff",
     "dep:nanofaas-core-api",
     "dep:nanofaas-core-services",
@@ -26,11 +26,11 @@ p2p-discovery = []
 p2p-membership-preview = ["p2p-discovery"]
 
 [dependencies]
-nanofaas-core-api = { path = "../../control-plane/core/core-api", optional = true }
+nanofaas-core-api = { path = "../../control-plane/core/core-services/api", optional = true }
 nanofaas-core-services = { path = "../../control-plane/core/core-services", optional = true }
 nanofaas-execution-runtime = { path = "../../control-plane/core/execution-runtime", optional = true }
-nanofaas-protocol = { path = "../../../crates/protocol", optional = true }
-nanofaas-scalecube-wire = { path = "../../../crates/scalecube-wire", optional = true }
+nanofaas-protocol = { path = "../../libs/protocol", optional = true }
+nanofaas-scalecube-wire = { path = "../../libs/scalecube-wire", optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 url = { version = "2", optional = true }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"], optional = true }

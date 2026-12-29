@@ -7,7 +7,7 @@ See [initial review](../reviews/2026-12-04-architecture-initial-deepseek.md),
 
 ## Control plane source layout
 
-See [selected module packages](selected-modules.md) for the current layout and
+See [the common inventory and dependency matrix](component-model.md) and [selected module packages](selected-modules.md) for the current layout and
 [the ownership map](source-rules.md#source-ownership) for the source checks.
 Each selectable module has one Cargo package under `platform/modules`. Shared
 contracts and services live in `platform/control-plane/core`. The control plane and CLI are
@@ -293,7 +293,7 @@ dependency or abstraction is necessary. Delete superseded mechanisms.
 ### P2P transport choice
 
 `p2p-discovery` reuses Tokio TCP. The private
-[`nanofaas-scalecube-wire`](../../crates/scalecube-wire/README.md) crate owns the
+[`nanofaas-scalecube-wire`](../../platform/libs/scalecube-wire/README.md) crate owns the
 bounded framing, byte envelopes and typed message codecs used with ScaleCube
 2.7.12. Public P2P and its previews opt in to the crate. Core production builds
 exclude it. The control plane owns connections, membership and the application

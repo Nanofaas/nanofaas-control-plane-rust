@@ -102,7 +102,7 @@ its registration, at every change and at startup.
 On the release build, the added recording costs 0.8 µs of CPU per synchronous
 invocation (34.2 to 35.0 µs) and 1.2 µs on the cheapest `GET` (6.7 to 7.9 µs).
 
-Local integration tests in `platform/control-plane/app/tests/observability.rs`
+Local integration tests in `platform/control-plane/core/metrics/tests/observability.rs`
 passed: dumping with both requested ports occupied, startup validation including
 the persistent default and ambiguous volatile/path rejection, management
 route isolation/basic profile, real upstream-gated invocation counters before

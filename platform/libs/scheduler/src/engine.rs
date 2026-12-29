@@ -46,11 +46,11 @@ use std::time::{Duration, Instant};
 
 use crate::pending_work::{PendingEntry, PendingWorkStore};
 pub use crate::worker::{CAPACITY_BLOCKED_AWAIT_MS, WorkerControl};
+use nanofaas_core_api::recording::{TimerSnapshot, TimerState, wall_clock_millis};
 use nanofaas_core_api::scheduling::{
     FunctionGeneration, IndexError, SchedulingIndex, SchedulingTicket, TicketId,
 };
 pub use nanofaas_core_api::scheduling::{MAX_SWITCH_REBUILD_TICKETS, StrategyKind};
-use nanofaas_execution_runtime::timer::{TimerSnapshot, TimerState, wall_clock_millis};
 
 pub trait Lease: Send + 'static {
     fn release(&mut self);

@@ -3,6 +3,24 @@
 Per migrare i percorsi e ripetere i controlli sui binari, vedere
 [Verifica dei confini del control plane](control-plane-verification.md).
 
+Il [modello comune](component-model.md) distingue moduli funzionali, applicazioni,
+librerie e strumenti. I quattro moduli obbligatori sono `core-services`,
+`execution-runtime`, `metrics` e `http`. Come i tredici opzionali, hanno
+`api/`, `cli/`, `src/` e `tests/`. Solo gli opzionali sono selezionabili.
+Il launcher `clients/cli` compila il client HTTP, i comandi e i tipi
+descritti nei rispettivi moduli. Le librerie hanno `api/`, `src/` e `tests/`.
+Il diagnostico ha un manifest autonomo in `tools/containerd-probe`.
+Il plugin Gradle usa direttamente `tools/xtask/Cargo.toml`.
+
+Le rotte delle estensioni passano per
+[`http/api/mod.rs`](../../platform/control-plane/core/http/api/mod.rs).
+Il contratto associa metodi e percorsi agli handler forniti dal modulo.
+La feature `http` si attiva sul server. L'applicazione fornisce i servizi
+selezionati. Il modulo HTTP compone i router e il documento OpenAPI.
+Le modifiche alle operazioni esistenti passano da `x-nanofaas-overlays`
+nel frammento del modulo. Il controllo di architettura verifica le rotte
+dichiarate e i test HTTP verificano la loro attivazione.
+
 Ogni directory in [platform/modules](../../platform/modules) contiene un crate.
 Il nome della directory è l’ID ufficiale usato nelle ricette. Per esempio,
 [async-queue](../../platform/modules/async-queue) possiede la strategia
@@ -13,15 +31,15 @@ il frammento OpenAPI e le prove di ordine, saturazione e accodamento HTTP.
 | --- | --- |
 | `api/mod.rs` | Contratti disponibili anche senza feature. Per async-queue e forecasting-wasm l’API aggiuntiva è vuota. |
 | `src/lib.rs` e `src/` | Esportazione del contratto e logica del server con feature `server`. |
-| `cli/mod.rs` e `cli/` | Estensione con feature `cli`. Con `cli=false` esportare `pub const COMMANDS: &[&str] = &[];`. |
-| `tests/api.rs`, `tests/server.rs`, `tests/cli.rs` | Ogni profilo deve eseguire almeno un test del proprio target. Aggiungere qui anche fixture e test di integrazione specifici. |
+| `cli/mod.rs` e `cli/` | Estensione con feature `cli`. Con `cli=false` la cartella contiene solo la documentazione della funzionalità. |
+| `tests/api.rs`, `tests/server.rs`, `tests/cli.rs` | Ogni profilo previsto esegue almeno un test del proprio target. Il target CLI esiste solo con `cli=true`. Aggiungere qui anche fixture e test di integrazione specifici. |
 | `module.properties` | Identità, dipendenze, conflitti, partecipazione della CLI e compatibilità per i moduli esterni. |
 | `Cargo.toml`, `Cargo.lock` | Versione esatta e risoluzione riproducibile del singolo modulo. |
 
 Le sette estensioni attive sono async-queue, sync-queue, runtime-config,
 build-metadata, forecasting, p2p-discovery e offload. La diagnostica di
 sync-queue arricchisce `invoke`. I tre provider, autoscaler, concurrency-control
-e forecasting-wasm hanno un’estensione senza comandi.
+e forecasting-wasm dichiarano `cli=false` e non entrano nel grafo della CLI.
 
 Il [core](../../platform/control-plane/core) separa contratti, servizi e runtime di esecuzione.
 Le code condividono il motore e il worker della [libreria scheduler](../../platform/libs/scheduler).
@@ -30,12 +48,12 @@ il motore al server quando seleziona una coda.
 Il [server](../../platform/control-plane/app) compone catalogo, HTTP, capacità,
 stato e avvio. I collegamenti che usano tipi privati del server si trovano
 in `src/adapters`. `src/adapters/scheduler` collega lo stato del server al
-motore condiviso. La [CLI](../../crates/cli) compone separatamente le estensioni.
+motore condiviso. La [CLI](../../clients/cli) compone separatamente le estensioni.
 La verifica della ricetta include i test degli adattatori compilati dagli host
 e quelli dei singoli moduli.
 
 Forecasting, forecasting-wasm e concurrency-control condividono l’aggiornamento
-di Holt dalla [libreria di calcolo](../../platform/libs/forecasting). Il contratto
+di Holt dalla [libreria di calcolo](../../platform/libs/forecasting-math). Il contratto
 pubblico del modulo forecasting espone `nanofaas_forecasting::api::HoltWeights`.
 Le conversioni CPU in millicore e la configurazione dell’ambiente dei container
 sono attivate dai provider tramite la feature `deployment` di execution-runtime.
@@ -43,8 +61,7 @@ La validazione del catalogo applica le regole del contratto HTTP nel server base
 
 ### Scheduler e target di test
 
-Il crate `nanofaas-scheduler` dipende da `nanofaas-core-api`,
-`nanofaas-execution-runtime` e Tokio. Appartiene al workspace anche nel
+Il crate `nanofaas-scheduler` dipende da `nanofaas-core-api` e Tokio. Appartiene al workspace anche nel
 profilo core. Entra nel grafo delle dipendenze del control plane solo
 quando la ricetta seleziona almeno una coda. Con entrambe le code il
 motore è unico e le strategie disponibili sono `per-function` e `shared-queue`.
@@ -130,7 +147,7 @@ risolutore non aggiunge dipendenze implicite.
 
 Creare un pacchetto autonomo senza campi ereditati dal workspace. I percorsi
 Cargo locali possono puntare ai crate `core-api`, `core-services` ed
-`execution-runtime` del core e a `crates/protocol`. La composizione risolve
+`execution-runtime` del core e a `platform/libs/protocol`. La composizione risolve
 questi percorsi nello stesso workspace usato dagli host.
 Pubblicare descrittore, sorgenti, test, dati e lockfile. Controllare il
 contenuto con `cargo package --list` e ripetere i test sul pacchetto estratto.
