@@ -4760,9 +4760,9 @@ async fn mixed_managed_external_mutations_serialize_across_gated_provider_io() {
     let managed_service = service_path_for(&managed_resource);
     let managed_hpa = hpa_path_for(&managed_resource);
 
-    // Phase 1: hold the managed Deployment create. An EXTERNAL register must
-    // be accepted behind the serialized mutation owner and committed against
-    // the managed register's visible result, not a stale pre-provision clone.
+    // Phase 1: hold the managed Deployment create. An EXTERNAL register does
+    // not wait for it, and the managed one must then commit against that
+    // visible result, not a stale pre-provision clone.
     let register_gate = Arc::new(Gate::new(2));
     fixture.push("GET", &managed_deployment, Reply::Status(404));
     fixture.push(
@@ -4814,16 +4814,17 @@ async fn mixed_managed_external_mutations_serialize_across_gated_provider_io() {
         let state = state.clone();
         tokio::spawn(async move { state.register_function(external_resolved).await })
     };
-    wait_for_serialized_waiters(&state, 2).await;
+    tokio::time::timeout(Duration::from_secs(2), external_register)
+        .await
+        .expect("another function does not wait")
+        .expect("external register task")
+        .expect("external register");
+    assert_eq!(state.registry_stats().functions, 1);
     register_gate.arrive_and_wait().await;
     managed_register
         .await
         .expect("managed register task")
         .expect("managed register");
-    external_register
-        .await
-        .expect("external register task")
-        .expect("external register");
 
     assert_eq!(state.registry_stats().functions, 2);
     assert_eq!(state.invocation().capacity().entry_count(), 2);
