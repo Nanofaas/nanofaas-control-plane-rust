@@ -127,7 +127,7 @@ async fn served_document_lists_exactly_the_compiled_operations() {
     );
 
     assert_eq!(document["openapi"], "3.0.3");
-    assert_eq!(document["info"]["version"], "0.24.0");
+    assert_eq!(document["info"]["version"], "0.25.0");
     assert_eq!(document["info"]["title"], "nanofaas Control Plane API");
     assert!(
         document
