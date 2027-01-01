@@ -1,4 +1,4 @@
-use super::contract::{ReplicaRequest, ResourcesRequest};
+use super::*;
 use serde_json::{from_value, json};
 
 #[test]
