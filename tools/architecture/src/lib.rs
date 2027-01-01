@@ -183,7 +183,7 @@ fn file_stem(path: &str) -> &str {
     file.strip_suffix(".rs").unwrap_or(file)
 }
 
-const MODULE_OWNERS: [&str; 12] = [
+const MODULE_OWNERS: [&str; 13] = [
     "async_queue",
     "autoscaler",
     "build_metadata",
@@ -192,6 +192,7 @@ const MODULE_OWNERS: [&str; 12] = [
     "scheduler",
     "forecasting",
     "forecasting_wasm",
+    "managed_deployment",
     "offload",
     "p2p_discovery",
     "runtime_config",
@@ -300,6 +301,16 @@ fn is_kubernetes_impl(path: &str) -> bool {
 fn contract_edge_allowed(source: &str, target: &str, kind: ImportKind, reference: &str) -> bool {
     let source_owner = contract_owner(source);
     let target_owner = contract_owner(target);
+    // The host mounts the optional router. Handlers and DTOs stay private.
+    if control_plane_source(source) == Some("core/http/api.rs")
+        && control_plane_source(target) == Some("adapters/managed_deployment/http.rs")
+    {
+        return matches!(
+            (kind, reference),
+            (ImportKind::Mod, "crate::api::managed_deployment")
+                | (ImportKind::PathReference, "managed_deployment::routes")
+        );
+    }
     if kind == ImportKind::PubUse
         && source_owner == target_owner
         && matches!(
@@ -545,6 +556,14 @@ fn application_edge_allowed(source: &str, target: &str, kind: ImportKind) -> boo
     matches!(
         pair,
         (
+            Some("adapters/managed_deployment/http.rs"),
+            Some(
+                "bootstrap/state.rs"
+                    | "core/http/api.rs"
+                    | "core/observability/log_event.rs"
+                    | "core/observability/replica_reads.rs"
+            )
+        ) | (
             Some(
                 "core/http/api.rs"
                     | "core/http/management.rs"
@@ -1173,6 +1192,27 @@ mod ownership_tests {
         }
         assert!(!is_component_api("src/core/http/api.rs"));
         assert!(is_component_api("src/core/api.rs"));
+        let api = owner_path("platform/modules/managed-deployment/api/mod.rs");
+        let handler = owner_path("platform/modules/managed-deployment/src/http.rs");
+        assert!(is_component_api(&api));
+        assert!(!is_component_api(&handler));
+        assert_eq!(contract_owner(&api), Some("managed_deployment"));
+        assert_eq!(contract_owner(&api), contract_owner(&handler));
+    }
+
+    #[test]
+    fn host_mounts_the_managed_router_without_reaching_into_handlers() {
+        let host = "src/core/http/api.rs";
+        let handler = "src/adapters/managed_deployment/http.rs";
+        let allows = |name| contract_edge_allowed(host, handler, ImportKind::PathReference, name);
+        assert!(allows("managed_deployment::routes"));
+        assert!(!allows("managed_deployment::set_replicas"));
+        assert!(!contract_edge_allowed(
+            handler,
+            "src/core/catalog/catalog.rs",
+            ImportKind::Use,
+            "crate::catalog::Catalog"
+        ));
     }
 
     #[test]

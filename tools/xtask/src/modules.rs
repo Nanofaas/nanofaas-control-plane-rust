@@ -119,6 +119,11 @@ pub fn parse_descriptor(expected: &str, descriptor: &str) -> Result<Module, Stri
     Ok(module)
 }
 
+/// A shared binding of the selected provider, never a separate recipe entry.
+pub fn is_deployment_provider(id: &str) -> bool {
+    id.ends_with("-deployment-provider")
+}
+
 /// Resolve CLI features from the same exact selection used for the server.
 pub fn cli_features(requested: &[String]) -> Result<Vec<String>, String> {
     let modules = catalog(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;

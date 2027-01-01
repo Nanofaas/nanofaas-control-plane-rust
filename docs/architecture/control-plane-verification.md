@@ -48,7 +48,7 @@ cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 cargo test --locked -p xtask
 cargo test --locked -p nanofaas-scheduler
 cargo build --locked -p nanofaas-control-plane --no-default-features
-cargo test --locked -p nanofaas-cli --test cli_contract real_ -- --ignored --test-threads=1
+./gradlew assembleRecipeCli -Precipe=recipes/cli-core.yaml
 cargo test --locked -p nanofaas-control-plane --no-default-features --lib retry
 for feature in async-queue sync-queue async-queue,sync-queue; do
   cargo test --locked -p nanofaas-control-plane --no-default-features --features "$feature" --lib retry

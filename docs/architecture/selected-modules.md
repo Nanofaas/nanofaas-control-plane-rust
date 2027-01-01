@@ -21,7 +21,9 @@ Le modifiche alle operazioni esistenti passano da `x-nanofaas-overlays`
 nel frammento del modulo. Il controllo di architettura verifica le rotte
 dichiarate e i test HTTP verificano la loro attivazione.
 
-Ogni directory in [platform/modules](../../platform/modules) contiene un crate.
+Ogni modulo selezionabile in [platform/modules](../../platform/modules) contiene un crate.
+La directory `managed-deployment` raccoglie i tipi HTTP, le rotte, OpenAPI
+e i comandi comuni ai provider. Si attiva solo tramite il provider selezionato.
 Il nome della directory è l’ID ufficiale usato nelle ricette. Per esempio,
 [async-queue](../../platform/modules/async-queue) possiede la strategia
 `src/strategy.rs`, il comando `cli/command.rs`, il contratto `api/mod.rs`,

@@ -123,12 +123,20 @@ fn build_command(args: &[String]) -> Result<(), String> {
         }
         index += 1;
     }
+    let explicit =
+        selector.preset.is_some() || selector.modules.is_some() || selector.sources.is_some();
+    if cli && !explicit {
+        return Err("The CLI requires a recipe selection".into());
+    }
     let requested = selector.resolve()?;
+    if cli && !verify {
+        return Err("The CLI requires a verified recipe. Use ./gradlew assembleRecipeCli -Precipe=recipes/cli-core.yaml".into());
+    }
     let output = output.ok_or_else(|| "--output <directory> is required".to_string())?;
     let repo = repository_root()?;
     if cli {
         let state = verify_inputs(&repo, &output, &requested, Scope::Cli)?;
-        let manifest = run_selected_cli(&requested, profile, &output, &repo, Some(&state))?;
+        let manifest = run_selected_cli(&requested, profile, &output, &repo, &state)?;
         report(&manifest)?;
         println!("CLI artifact manifest: {}", manifest.display());
         return Ok(());
@@ -260,11 +268,8 @@ fn print_usage() {
     println!("  xtask modules validate --modules <comma,list>");
     println!("  xtask build --preset core|java-default --profile release|dev --output <directory>");
     println!("  xtask build --modules <comma,list> --profile release|dev --output <directory>");
-    println!(
-        "  xtask build --cli (--preset core|--modules <comma,list>|--module-sources-file <json>)"
-    );
-    println!("    [--profile release|dev] --output <directory>");
+    println!("  ./gradlew assembleRecipeCli -Precipe=recipes/cli-core.yaml");
     println!("--preset and --modules are mutually exclusive. --profile defaults to release.");
     println!("Builds are locked, with no default features and the exact module set.");
-    println!("The --cli option builds and verifies only the CLI.");
+    println!("The Gradle recipe selects and verifies the CLI modules.");
 }

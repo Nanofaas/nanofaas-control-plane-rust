@@ -73,7 +73,7 @@ def check_owner(path, kind, language):
             raise ValueError(f"{path}: missing server-only CLI guide")
 
     required = ["src"] if kind == "application" else ["src", "api", "tests"]
-    if kind in {"mandatory", "optional"}:
+    if kind in {"mandatory", "optional", "shared"}:
         required.append("cli")
     suffix = ".rs" if language == "rust" else ".java"
     for part in required:
@@ -84,7 +84,7 @@ def check_owner(path, kind, language):
             if part == "api" and language == "java" and java_contract_only(path):
                 continue
             raise ValueError(f"{path}: missing {part} sources")
-    if kind == "mandatory" and path.name == "http":
+    if (kind, path.name) in {("mandatory", "http"), ("shared", "managed-deployment")}:
         return
     for part in ("api", "src"):
         for file in production_files(path / part, language):
@@ -122,7 +122,8 @@ def check_commands(owner, commands, language):
 
 def check_api_contract(owner, language):
     if language == "java":
-        tested = (owner / "api/build.gradle").is_file() and any(
+        build = "http.gradle" if owner.name == "managed-deployment" else "api/build.gradle"
+        tested = (owner / build).is_file() and any(
             (owner / "api/src/test/java").rglob("*Test.java"))
     else:
         tested = (owner / "tests/api.rs").is_file()
@@ -183,6 +184,8 @@ def check(root, peer=None):
     names = set()
     for kind, group in (("mandatory", CORE), ("optional", MODULES), ("libraries", LIBS)):
         entries = model[kind]
+        if group == MODULES:
+            entries = entries | model["shared"]
         if group == LIBS:
             entries = {name: [] for name, langs in entries.items() if language in langs}
         observed = {p.name for p in (root / group).iterdir() if (p / "src").is_dir() and
@@ -192,6 +195,8 @@ def check(root, peer=None):
         for name, commands in entries.items():
             owner = root / group / name
             role = "library" if group == LIBS else kind
+            if group == MODULES and name in model["shared"]:
+                role = "shared"
             check_owner(owner, "server-only" if group == MODULES and not commands else role, language)
             if group != LIBS:
                 check_api_contract(owner, language)
@@ -203,9 +208,9 @@ def check(root, peer=None):
                     tested = (owner / "tests/cli.rs").is_file() or any((owner / "tests/cli").rglob("*.rs"))
                 if not tested:
                     raise ValueError(f"{owner}: missing CLI tests")
-            if group != MODULES and (owner / "module.properties").exists():
+            if role != "optional" and (owner / "module.properties").exists():
                 raise ValueError(f"{owner}: only optional modules can be selected")
-            if group == MODULES:
+            if role == "optional":
                 check_module(owner, language, commands, actual[name])
             for command in commands:
                 if command in names:

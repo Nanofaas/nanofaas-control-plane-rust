@@ -8,22 +8,21 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def commit(checkout):
+    subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "selected fixture"], cwd=checkout, check=True)
+
+
 def verify_failures(checkout, env):
     package = checkout / "platform/modules/async-queue"
-    def commit():
-        subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
-        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                        "commit", "-qm", "selected fixture"], cwd=checkout, check=True)
-
-    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
-    (checkout / ".gitignore").write_text("target/\n__pycache__/\n")
     (checkout / "modules.json").write_text('["async-queue"]')
     # Exercise a valid composed artifact with a malformed omitted module.
     omitted = checkout / "platform/modules/sync-queue"
     omitted.mkdir()
     (omitted / "Cargo.toml").write_text("deliberately invalid")
     (omitted / "module.properties").write_text("deliberately invalid")
-    commit()
+    commit(checkout)
     selectors = (["--modules", "async-queue"], ["--module-sources-file", "modules.json"])
     build = ["build", "--verify", "--profile", "dev"]
     for product, options, binary in (("control-plane", [], "nanofaas-control-plane"),
@@ -36,7 +35,7 @@ def verify_failures(checkout, env):
         assert (checkout / output / binary).is_file()
 
     def reject(expected):
-        commit()
+        commit(checkout)
         for selector in selectors:
             result = subprocess.run(
                 ["cargo", "run", "--offline", "--locked", "-p", "xtask", "--",
@@ -63,7 +62,7 @@ def verify_failures(checkout, env):
             reject(expected)
         finally:
             file.write_bytes(original)
-            commit()
+            commit(checkout)
     print("Selected module defects rejected before artifact creation", flush=True)
 
 
@@ -72,7 +71,7 @@ def verify(selected):
         checkout = Path(directory)
         def ignore(parent, names):
             parent = Path(parent)
-            return [n for n in names if n in {"target", ".git", ".local"} or (
+            return [n for n in names if n in {"target", ".git", ".local", "managed-deployment"} or (
                 (parent / n / "module.properties").is_file()
                 and n.replace("_", "-") not in selected
             )]
@@ -98,6 +97,8 @@ def verify(selected):
                 rejected = cargo(*xtask, "--modules", path.parent.name, check=False)
                 assert rejected.returncode != 0, "accepted a missing selected module"
                 break
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        (checkout / ".gitignore").write_text("target/\n__pycache__/\n")
         if selected == ["async-queue"]:
             verify_failures(checkout, env)
         if not selected:
@@ -115,12 +116,13 @@ def verify(selected):
              *(["--features", ",".join(selected)] if selected else [])],
             cwd=checkout, env=env, text=True)
         assert ("nanofaas-scheduler " in graph) == bool({"async-queue", "sync-queue"} & set(selected)), graph
-        for package in ("nanofaas-control-plane", "nanofaas-cli"):
-            features = selected if package.endswith("plane") else [
-                "recipe", *(name for name in selected if name in {"async-queue","sync-queue","runtime-config","forecasting","build-metadata"})
-            ]
-            cargo("check", "--locked", "--offline", "-p", package, "--no-default-features",
-                  *(["--features", ",".join(features)] if features else []))
+        cargo("check", "--locked", "--offline", "-p", "nanofaas-control-plane", "--no-default-features",
+              *(["--features", ",".join(selected)] if selected else []))
+        if selected != ["async-queue"]:  # verify_failures already built this CLI
+            commit(checkout)
+            cargo("run", "--offline", "--locked", "-p", "xtask", "--", "build", "--cli", "--verify",
+                  "--profile", "dev", *selector, "--output", "target/cli")
+            assert (checkout / "target/cli/nanofaas").is_file()
 
 
 if __name__ == "__main__":

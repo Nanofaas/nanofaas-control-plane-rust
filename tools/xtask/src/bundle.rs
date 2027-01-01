@@ -99,7 +99,7 @@ pub fn assemble_at(
         repo,
         Some(before),
     )?;
-    let cli = run_selected_cli(selection, profile, &stage.0.join("cli"), repo, Some(before))?;
+    let cli = run_selected_cli(selection, profile, &stage.0.join("cli"), repo, before)?;
     let cli = serde_json::from_slice(&fs::read(cli).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     validate(&server.manifest.to_json(), &cli, selection, profile, before)?;

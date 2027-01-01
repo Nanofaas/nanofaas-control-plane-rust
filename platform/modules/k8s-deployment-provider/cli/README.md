@@ -12,6 +12,8 @@ Select only one deployment provider. For functions in `DEPLOYMENT` mode,
 check Kubernetes API access and permission to manage Deployments and
 Services in the target namespace.
 
+This selection activates the shared [managed deployment commands](../../managed-deployment/cli/README.md).
+
 From the repository root, verify CLI ownership and run the API and server tests.
 
 ```sh

@@ -211,6 +211,7 @@ fn scan_sources(source: &Path, fragments: &[Value]) -> (usize, Vec<String>) {
                 .parent()
                 .is_some_and(|p| p.ends_with("platform/control-plane/core/http/src"))
             && !path.ends_with("platform/control-plane/core/http/api/mod.rs")
+            && !path.ends_with("platform/modules/managed-deployment/src/http.rs")
         {
             findings.push(format!("{file}: declare routes through the HTTP module"));
         }

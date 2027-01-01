@@ -9,6 +9,12 @@ publish.workspace = true
 [[bin]]
 name = "nanofaas"
 path = "src/main.rs"
+required-features = ["recipe"]
+
+[[test]]
+name = "cli_contract"
+path = "tests/cli_contract.rs"
+required-features = ["recipe"]
 
 [features]
 default = []

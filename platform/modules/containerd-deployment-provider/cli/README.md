@@ -12,6 +12,8 @@ Select only one deployment provider. For functions in `DEPLOYMENT` mode,
 start the rootless containerd runtime on Linux. Check the socket path and
 permissions from the account running the control plane.
 
+This selection activates the shared [managed deployment commands](../../managed-deployment/cli/README.md).
+
 From the repository root, verify CLI ownership and run the API and server tests.
 
 ```sh

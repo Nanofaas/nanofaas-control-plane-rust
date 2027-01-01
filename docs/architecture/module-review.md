@@ -83,8 +83,11 @@ The architecture check resolved 2,117 Cargo profiles for `aarch64-unknown-linux-
 ```sh
 ./gradlew test
 cargo clippy --locked --offline --workspace --all-targets --message-format=short
-cargo test --locked --offline -p nanofaas-cli --all-features
+for recipe in cli-core cli-admin cli-offload; do
+    ./gradlew assembleRecipeCli -Precipe="recipes/$recipe.yaml"
+done
 for module in platform/modules/*; do
+    test -f "$module/module.properties" || continue
     features=server
     if grep -qx 'cli=true' "$module/module.properties"; then features=server,cli; fi
     cargo test --locked --offline --manifest-path "$module/Cargo.toml" --no-default-features --test api

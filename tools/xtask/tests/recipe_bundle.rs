@@ -33,21 +33,21 @@ fn fixture(label: &str, cli: &str) -> Fixture {
         dir.join("Cargo.toml"),
         r#"[workspace]
 resolver = "3"
-members = ["server","cli"]
+members = ["platform/control-plane/app","clients/cli"]
 "#,
     )
     .unwrap();
     for (name, package, binary, source) in [
         (
-            "server",
+            "platform/control-plane/app",
             "nanofaas-control-plane",
             "nanofaas-control-plane",
             "fn main() {}",
         ),
-        ("cli", "nanofaas-cli", "nanofaas", cli),
+        ("clients/cli", "nanofaas-cli", "nanofaas", cli),
     ] {
         let path = dir.join(name);
-        fs::create_dir(&path).unwrap();
+        fs::create_dir_all(path.join("src")).unwrap();
         fs::write(
             path.join("Cargo.toml"),
             format!(
@@ -60,12 +60,12 @@ build-metadata = []
 recipe = []
 [[bin]]
 name = "{binary}"
-path = "main.rs"
+path = "src/main.rs"
 "#
             ),
         )
         .unwrap();
-        fs::write(path.join("main.rs"), source).unwrap();
+        fs::write(path.join("src/main.rs"), source).unwrap();
     }
     assert!(
         Command::new("cargo")

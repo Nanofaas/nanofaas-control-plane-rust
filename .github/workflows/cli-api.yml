@@ -74,9 +74,13 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_cli_reference.py'
       - name: Fetch locked build dependencies
         run: cargo fetch --locked
-      - name: Test CLI with all features and check the composed dependency graph
+      - name: Require recipe composition and check the CLI dependency graph
         run: |
-          cargo test --locked -p nanofaas-cli --all-features
+          if cargo build --locked -p nanofaas-cli --bin nanofaas --features recipe > "$RUNNER_TEMP/direct-cli.log" 2>&1; then
+            echo "CLI build unexpectedly accepted a missing recipe" >&2
+            exit 1
+          fi
+          grep -F 'The CLI requires a recipe' "$RUNNER_TEMP/direct-cli.log"
           cargo test --locked --offline -p xtask --lib cli_admin_excludes_execution_runtime
       - name: Build Rust CLI recipes
         run: |

@@ -120,14 +120,6 @@ pub(crate) struct FunctionPatch {
     concurrency_control: Option<ConcurrencyControlConfig>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ReplicaStatus {
-    name: String,
-    pub(crate) desired_replicas: i32,
-    ready_replicas: i32,
-}
-
 pub(crate) fn read_patch(file: &Path) -> Result<FunctionPatch, CliError> {
     let message = format!("Failed to read YAML: {}", file.display());
     let bytes = read_file_capped(
