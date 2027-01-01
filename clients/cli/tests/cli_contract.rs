@@ -19,8 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-// Preserve the historical Rust status outside recipe builds.
-const RUNTIME_EXIT: i32 = if cfg!(feature = "recipe") { 1 } else { 70 };
+const RUNTIME_EXIT: i32 = 1;
 const CLI_TIMEOUT: Duration = Duration::from_secs(15);
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -32,6 +31,7 @@ endpointUrl: http://127.0.0.1:1/echo
 maxRetries: 0
 ";
 
+#[cfg(feature = "runtime-config")]
 const ADMIN_SPEC: &str = "\
 paths:
   /v1/admin/runtime-config:
@@ -530,6 +530,7 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             "/v1/functions/echo",
             500,
         ),
+        #[cfg(managed_deployment)]
         (
             &["fn", "replicas", "get", "echo"],
             Some(FUNCTION_MANAGEMENT_SPEC),
@@ -537,6 +538,7 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             "/v1/functions/echo/replicas",
             400,
         ),
+        #[cfg(managed_deployment)]
         (
             &["fn", "replicas", "set", "echo", "2"],
             Some(FUNCTION_MANAGEMENT_SPEC),
@@ -544,6 +546,7 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             "/v1/functions/echo/replicas",
             503,
         ),
+        #[cfg(managed_deployment)]
         (
             &["fn", "resources", "get", "echo"],
             Some(FUNCTION_MANAGEMENT_SPEC),
@@ -551,6 +554,7 @@ fn management_commands_report_the_upstream_status_and_error_body() {
             "/v1/functions/echo/resources",
             400,
         ),
+        #[cfg(managed_deployment)]
         (
             &["fn", "resources", "set", "echo", "--cpu", "2"],
             Some(FUNCTION_MANAGEMENT_SPEC),
@@ -586,15 +590,11 @@ fn management_commands_report_the_upstream_status_and_error_body() {
     }
 }
 
-#[cfg(any(
-    not(feature = "recipe"),
-    feature = "async-queue",
-    feature = "build-metadata"
-))]
+#[cfg(any(feature = "async-queue", feature = "build-metadata"))]
 const ASYNC_INVOCATION_SPEC: &[u8] =
     b"paths:\n  /v1/functions/{name}:enqueue:\n    post:\n      responses:\n        '202': {}\n";
 
-#[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+#[cfg(feature = "build-metadata")]
 #[path = "../../../platform/modules/build-metadata/tests/cli/contract.rs"]
 mod build_metadata_tests;
 
@@ -639,11 +639,27 @@ fn version_uses_the_cli_build_version_without_loading_config() {
 #[path = "../../../platform/control-plane/core/core-services/tests/cli/contract.rs"]
 mod functions_tests;
 
-#[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+#[cfg(managed_deployment)]
+#[path = "../../../platform/modules/managed-deployment/tests/cli/contract.rs"]
+mod managed_deployment_tests;
+
+#[test]
+fn managed_function_commands_follow_the_recipe_offline() {
+    let home = TempDir::new();
+    let help = run_cli(&["fn", "--help"], &[], None, home.path());
+    assert_exit(&help, 0);
+    for command in ["replicas", "resources"] {
+        assert_eq!(help.stdout.contains(command), cfg!(managed_deployment));
+        let result = run_cli(&["fn", command, "get", "--help"], &[], None, home.path());
+        assert_exit(&result, if cfg!(managed_deployment) { 0 } else { 2 });
+    }
+}
+
+#[cfg(feature = "async-queue")]
 #[path = "../../../platform/modules/async-queue/tests/cli/contract.rs"]
 mod async_queue_tests;
 
-#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+#[cfg(feature = "runtime-config")]
 #[path = "../../../platform/modules/runtime-config/tests/cli/contract.rs"]
 mod runtime_config_tests;
 
@@ -1188,17 +1204,21 @@ fn help_is_available_at_every_level() {
         &["fn", "apply", "--help"],
         &["fn", "get", "--help"],
         &["fn", "delete", "--help"],
+        #[cfg(managed_deployment)]
         &["fn", "replicas", "--help"],
+        #[cfg(managed_deployment)]
         &["fn", "resources", "--help"],
+        #[cfg(managed_deployment)]
         &["fn", "resources", "get", "--help"],
+        #[cfg(managed_deployment)]
         &["fn", "resources", "set", "--help"],
         &["fn", "update", "--help"],
         &["control-plane", "info", "--help"],
         &["control-plane", "metrics", "--help"],
-        #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+        #[cfg(feature = "runtime-config")]
         &["control-plane", "config", "patch", "--help"],
         &["invoke", "--help"],
-        #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+        #[cfg(feature = "async-queue")]
         &["enqueue", "--help"],
         &["exec", "--help"],
         &["exec", "get", "--help"],
@@ -1230,10 +1250,7 @@ fn root_help_lists_the_backend_neutral_commands() {
     names.sort_unstable();
     let mut expected = vec!["control-plane", "deploy", "exec", "fn", "invoke"];
     for (enabled, name) in [
-        (
-            cfg!(any(not(feature = "recipe"), feature = "async-queue")),
-            "enqueue",
-        ),
+        (cfg!(feature = "async-queue"), "enqueue"),
         (cfg!(feature = "forecasting"), "forecast"),
         (cfg!(feature = "p2p-discovery"), "p2p"),
         (cfg!(feature = "offload"), "offload"),
@@ -2211,105 +2228,6 @@ fn apply_ignores_derived_deployment_endpoint_and_equivalent_control_defaults() {
         );
         assert_exit(&run, 0);
         assert_eq!(server.request_count(), 2);
-    }
-}
-
-#[test]
-fn apply_replace_restores_managed_spec_and_replica_count_after_registration_failure() {
-    let home = TempDir::new();
-    let file = home.write(
-        "spec.yaml",
-        "name: echo\nimage: example/new:1\nqueueSize: 4096\n",
-    );
-    let mut previous = function_details("echo", "example/old:1");
-    previous["requestedExecutionMode"] = json!("DEPLOYMENT");
-    previous["effectiveExecutionMode"] = json!("DEPLOYMENT");
-    previous["deploymentBackend"] = json!("container-local");
-    previous["deploymentObjects"] = json!({"providerGenerated":"ignored"});
-    for (registration, scale_response, expected) in [
-        (
-            FakeResponse::json(201, previous.clone()),
-            Some(FakeResponse::json(
-                200,
-                json!({"function":"echo","replicas":2}),
-            )),
-            "the previous function was restored",
-        ),
-        (
-            FakeResponse::json(201, previous.clone()),
-            Some(FakeResponse::new(503)),
-            "The previous function was re-registered. Restoring its replica count to 2 failed",
-        ),
-        (
-            FakeResponse::body(503, b"cannot restore registration".to_vec()),
-            None,
-            "the previous function could not be restored",
-        ),
-    ] {
-        let scales_replicas = scale_response.is_some();
-        let mut responses = vec![
-            FakeResponse::new(409),
-            FakeResponse::json(200, previous.clone()),
-            FakeResponse::json(
-                200,
-                json!({"name":"echo","desiredReplicas":2,"readyReplicas":1}),
-            ),
-            FakeResponse::new(204),
-            FakeResponse::json(400, json!({"error":"IMAGE_NOT_FOUND"})),
-            registration,
-        ];
-        responses.extend(scale_response);
-        let server = FakeServer::start(responses);
-        let run = run_cli(
-            &[
-                "fn",
-                "apply",
-                "-f",
-                file.to_str().unwrap(),
-                "--replace",
-                "--endpoint",
-                &server.url(),
-            ],
-            &[],
-            None,
-            home.path(),
-        );
-        assert_exit(&run, RUNTIME_EXIT);
-        assert!(run.stderr.contains(expected), "{}", run.stderr);
-        assert!(run.stderr.contains("Image not found in registry"));
-        let requests = server.requests();
-        let mut expected_requests = vec![
-            ("POST", "/v1/functions"),
-            ("GET", "/v1/functions/echo"),
-            ("GET", "/v1/functions/echo/replicas"),
-            ("DELETE", "/v1/functions/echo"),
-            ("POST", "/v1/functions"),
-            ("POST", "/v1/functions"),
-        ];
-        if scales_replicas {
-            expected_requests.push(("PUT", "/v1/functions/echo/replicas"));
-        } else {
-            assert!(
-                run.stderr.contains("cannot restore registration"),
-                "{}",
-                run.stderr
-            );
-        }
-        assert_eq!(
-            requests
-                .iter()
-                .map(|r| (r.method.as_str(), r.target.as_str()))
-                .collect::<Vec<_>>(),
-            expected_requests,
-        );
-        assert_eq!(requests[4].json()["image"], "example/new:1");
-        let restore = requests[5].json();
-        assert_eq!(restore["image"], "example/old:1");
-        assert_eq!(restore["executionMode"], "DEPLOYMENT");
-        assert!(restore.get("deploymentObjects").is_none());
-        if scales_replicas {
-            assert_eq!(requests[6].json(), json!({"replicas":2}));
-        }
     }
 }
 

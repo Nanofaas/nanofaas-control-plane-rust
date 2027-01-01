@@ -817,22 +817,12 @@ fn compile(
 
 /// Build the public CLI with exactly the selected public module features. The
 /// CLI has its own artifact and package graph; it never links the server.
-pub fn run_cli_build(
-    requested: &[String],
-    profile: Profile,
-    output: &Path,
-    repo: &Path,
-) -> Result<PathBuf, String> {
-    let selected = modules::validate(&requested.iter().map(String::as_str).collect::<Vec<_>>())?;
-    run_selected_cli(&Selection::official(selected), profile, output, repo, None)
-}
-
 pub fn run_selected_cli(
     selection: &Selection,
     profile: Profile,
     output: &Path,
     repo: &Path,
-    verified: Option<&SourceState>,
+    verified: &SourceState,
 ) -> Result<PathBuf, String> {
     let selected = &selection.ids;
     let features = modules::cli_features(&selection.official_ids())?;
@@ -844,9 +834,7 @@ pub fn run_selected_cli(
         "nanofaas-cli",
         features.join(","),
     )?;
-    if let Some(expected) = verified {
-        verify_source_unchanged(expected, &build.before)?;
-    }
+    verify_source_unchanged(verified, &build.before)?;
     let units = &build.units;
     let cli = units
         .iter()

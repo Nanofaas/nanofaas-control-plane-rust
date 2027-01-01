@@ -151,7 +151,8 @@ class CliReferenceTest(unittest.TestCase):
                 core.parent.mkdir(parents=True)
                 core.write_text(json.dumps({"paths": {replicas: routes} if misplaced else {}}))
                 if misplaced:
-                    fragment = source / "openapi/managed-deployment-provider.json"
+                    fragment = root / "platform/modules/managed-deployment/openapi/managed-deployment-provider.json"
+                    fragment.parent.mkdir(parents=True)
                     fragment.write_text(json.dumps({"paths": {}}))
                 script = root / "scripts" / SCRIPT.name
                 args = argparse.Namespace(java_root=root, bin_root=root / "bin",

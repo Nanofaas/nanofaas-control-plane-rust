@@ -52,7 +52,7 @@ richiede di aggiornare registro, adattatore e test di composizione.
 cargo test --locked --manifest-path platform/modules/runtime-config/Cargo.toml --all-features
 cargo test --locked -p nanofaas-control-plane --no-default-features --features runtime-config --test runtime_config
 cargo test --locked -p nanofaas-control-plane --no-default-features --features runtime-config,sync-queue,async-queue,forecasting,offload --test runtime_config --test openapi_routes --test m3_openapi_composition
-cargo test --locked -p nanofaas-cli --all-features --test cli_contract runtime_config
+./gradlew assembleRecipeCli -Precipe=recipes/cli-admin.yaml
 ```
 
 Le prove HTTP usano il loopback. La CLI usa risposte controllate. Questi test

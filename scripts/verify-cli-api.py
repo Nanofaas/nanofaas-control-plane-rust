@@ -56,6 +56,8 @@ def launcher(bin_root: Path, recipe: str) -> Path:
 
 def verify_unavailable_offline(core: Path, folder: Path) -> None:
     unavailable = {
+        "replicas": ["fn", "replicas", "get", "echo"],
+        "resources": ["fn", "resources", "get", "echo"],
         "p2p": ["p2p", "state", "get"],
         "offload status": ["offload", "status"],
         "enqueue": ["enqueue", "echo", "-d", "{}"],
@@ -77,6 +79,10 @@ def verify_unavailable_offline(core: Path, folder: Path) -> None:
     present = [command for command in absent_from_root if command in root_help]
     if present:
         raise AssertionError(f"core help advertises unavailable commands: {present}")
+    fn_help = subprocess.run([str(core), "fn", "--help"], cwd=folder, capture_output=True,
+                             text=True, timeout=30, check=True).stdout
+    if "replicas" in fn_help or "resources" in fn_help:
+        raise AssertionError("core fn help advertises managed deployment commands")
     invoke_help = subprocess.run([str(core), "invoke", "--help"], cwd=folder,
                                  capture_output=True, text=True, timeout=30, check=True).stdout
     if "--show-routing" in invoke_help:
@@ -106,7 +112,7 @@ def rust_response(response):
 def route_documents(root: Path, modules: set[str]) -> dict[str, dict]:
     source = root / "platform/control-plane/core/http/api"
     paths = [source / "openapi/core.json"]
-    provider = source / "openapi/managed-deployment-provider.json"
+    provider = root / "platform/modules/managed-deployment/openapi/managed-deployment-provider.json"
     if any(module.split("--", 1)[0].endswith("-deployment-provider") for module in modules):
         if provider.is_file():
             paths.append(provider)

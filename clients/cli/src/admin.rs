@@ -4,24 +4,14 @@ use reqwest::Method;
 #[cfg(any(feature = "forecasting", feature = "offload"))]
 use serde_json::Value;
 
-#[cfg(all(feature = "forecasting", composed_modules))]
+#[cfg(feature = "forecasting")]
 use nanofaas_forecasting::cli as forecast;
-#[cfg(all(feature = "forecasting", not(composed_modules)))]
-#[path = "../../../platform/modules/forecasting/cli/mod.rs"]
-mod forecast;
 
-#[cfg(all(feature = "offload", composed_modules))]
+#[cfg(feature = "offload")]
 pub(crate) use nanofaas_offload::cli as offload;
-#[cfg(all(feature = "offload", not(composed_modules)))]
-#[path = "../../../platform/modules/offload/cli/mod.rs"]
-pub(crate) mod offload;
 
-#[cfg(all(feature = "p2p-discovery", composed_modules))]
+#[cfg(feature = "p2p-discovery")]
 use nanofaas_p2p_discovery::cli as p2p;
-#[cfg(all(feature = "p2p-discovery", not(composed_modules)))]
-#[path = "../../../platform/modules/p2p-discovery/cli/mod.rs"]
-#[allow(dead_code)]
-mod p2p;
 
 #[cfg(feature = "build-metadata")]
 use crate::build_metadata;
@@ -88,10 +78,7 @@ fn forecast_request(args: &[String]) -> Result<Request, CliError> {
 
 #[cfg(feature = "p2p-discovery")]
 fn p2p_request(args: &[String]) -> Result<Request, CliError> {
-    #[cfg(composed_modules)]
     let parsed = p2p::parse(args);
-    #[cfg(not(composed_modules))]
-    let parsed = p2p::parse_direct(args, crate::input::encode_path_segment);
     let p2p::Request { method, path, body } =
         parsed.map_err(|p2p::ParseError(message)| CliError::Usage(message))?;
     let method = match method {

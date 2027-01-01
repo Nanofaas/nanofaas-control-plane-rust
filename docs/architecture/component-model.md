@@ -34,11 +34,12 @@ under `platform/modules`.
 The old layout gave scheduler and transport libraries empty command lists,
 put function management and client settings inside low-level libraries and
 made the server host and extensions co-own HTTP composition. The module
-that supplies a handler owns decisions and state. HTTP owns its public
-address and request mapping. An extension adds a fragment and implements
-the HTTP contract. Existing operations use checked OpenAPI overlays.
-The host supplies the selection. Only the HTTP component maps that
-selection to paths, verbs and contributed bindings.
+that supplies a handler owns decisions and state. HTTP composes the selected bindings and fragments.
+The shared contribution in `platform/modules/managed-deployment` owns the
+replica and resource routes, their OpenAPI fragment and the `fn replicas`
+and `fn resources` commands. Selecting Docker, containerd or Kubernetes
+includes this contribution once. A recipe with no provider omits it.
+The contribution has no selection descriptor of its own.
 
 ## Functional inventory
 
@@ -74,8 +75,7 @@ the minimal server. Bare Gradle discovery selects the nine features with
 `defaultEnabled=true`. The equivalent Rust preset is `java-default`.
 It lists its inputs explicitly to support partial checkouts. A full checkout
 test compares that selection to every descriptor. A bare Cargo server build
-starts without features. For command parity use the same named CLI recipe
-on both sides, since the developer launchers have different defaults.
+starts without features. Both CLIs require a recipe. Use the same module selection for server and CLI.
 
 The two applications are the control plane and the CLI. Java uses
 `tools/build-tests` for build verification and `tools/native-java` for image

@@ -57,9 +57,9 @@ fn main() {
     }
 
     write_profile_constants();
-    guard_direct_cargo_features();
+    let selected = guard_direct_cargo_features();
     let one_shot = configure_offload();
-    compose_openapi(one_shot);
+    compose_openapi(one_shot, &selected);
 }
 
 /// The actual Cargo profile and optimization level are compile-time facts.
@@ -89,7 +89,7 @@ fn write_profile_constants() {
 /// Direct Cargo invocations cannot be forced through xtask, so the build script
 /// validates the enabled module features with the same descriptor rules. A
 /// feature for an unimplemented module is refused even if Cargo would accept it.
-fn guard_direct_cargo_features() {
+fn guard_direct_cargo_features() -> Vec<String> {
     let known = modules::known_ids()
         .unwrap_or_else(|error| panic!("cannot read the pinned module descriptors: {error}"));
     let mut selected = Vec::new();
@@ -114,6 +114,7 @@ fn guard_direct_cargo_features() {
     {
         panic!("containerd-deployment-provider requires a Linux target");
     }
+    validated
 }
 
 fn configure_offload() -> bool {

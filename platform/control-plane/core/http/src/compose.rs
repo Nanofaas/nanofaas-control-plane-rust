@@ -1,4 +1,4 @@
-fn compose_openapi(one_shot: bool) {
+fn compose_openapi(one_shot: bool, selected: &[String]) {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let core_path = manifest_dir.join("../core/http/api/openapi/core.json");
@@ -78,18 +78,14 @@ fn compose_openapi(one_shot: bool) {
         fragments.push((fragment.to_owned(), read_json(&fragment_path)));
     }
 
-    let provider = if env::var_os("CARGO_FEATURE_K8S_DEPLOYMENT_PROVIDER").is_some() {
-        Some("k8s-deployment-provider")
-    } else if env::var_os("CARGO_FEATURE_CONTAINER_DEPLOYMENT_PROVIDER").is_some() {
-        Some("container-deployment-provider")
-    } else if env::var_os("CARGO_FEATURE_CONTAINERD_DEPLOYMENT_PROVIDER").is_some() {
-        Some("containerd-deployment-provider")
-    } else {
-        None
-    };
+    let provider = selected
+        .iter()
+        .find(|id| modules::is_deployment_provider(id));
+    println!("cargo:rustc-check-cfg=cfg(managed_deployment)");
     if let Some(provider) = provider {
+        println!("cargo:rustc-cfg=managed_deployment");
         let fragment_path = manifest_dir
-            .join("../core/http/api/openapi/managed-deployment-provider.json");
+            .join("../../modules/managed-deployment/openapi/managed-deployment-provider.json");
         println!("cargo:rerun-if-changed={}", fragment_path.display());
         fragments.push((provider.to_owned(), read_json(&fragment_path)));
     }

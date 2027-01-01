@@ -11,13 +11,18 @@ Ogni selezione pubblica ha un `module.properties` sotto
 [`platform/modules/`](../../platform/modules).
 I provider `container-deployment-provider`, `containerd-deployment-provider` e
 `k8s-deployment-provider` hanno descrittori separati e condividono il contratto
-e il frammento di gestione delle repliche nell’[adattatore dei provider](../../platform/control-plane/app/src/adapters/deployment_provider).
+e i comandi di [managed-deployment](../../platform/modules/managed-deployment).
+La ricetta ammette zero o un provider. Senza provider restano disponibili
+le funzioni esterne. La CLI richiede sempre una ricetta, anche per il solo core.
+Gradle passa la selezione risolta a `xtask`, che genera il workspace isolato
+e verifica il binario. Il progetto Cargo ordinario esclude la CLI.
 Il runtime di esecuzione è obbligatorio ed è escluso dalle 13 selezioni.
 I contratti Rust rimangono in `api.rs`. Come in Java, async-queue e forecasting-wasm
 non definiscono tipi di contratto propri.
 
 | Proprietario | Responsabilità di `cli/` |
 | --- | --- |
+| `managed-deployment` | `fn replicas` e `fn resources` per i tre provider |
 | `async_queue` | Accodamento, verifica della capacità del server e richiesta HTTP |
 | `sync_queue` | Diagnostica del rifiuto di invocazione |
 | `build_metadata` | Comando e lettura dei metadati |
@@ -35,8 +40,8 @@ nel client e aggiungere i test alla matrice delle ricette. I comandi amministrat
 forniscono nome, sintassi e parser. I comandi che estendono quelli esistenti
 usano il parser condiviso. Il trasporto HTTP e le opzioni globali restano nel client.
 
-Il server compone `src/openapi/core.json` e i frammenti di
-`src/modules/<owner>/openapi/` selezionati da `build.rs`. Le due varianti
+Il server compone `platform/control-plane/core/http/api/openapi/core.json` e i frammenti di
+`platform/modules/<owner>/openapi/` selezionati da `build.rs`. Le due varianti
 offload restano alternative. Le prove HTTP con server simulato verificano
 metodo e percorso, senza dimostrare la parità di ogni comportamento a runtime.
 
@@ -48,8 +53,7 @@ indicato. Impostare `JAVA_ROOT` sulla radice di quel checkout.
 
 ```sh
 cargo fetch --locked
-cargo test --locked -p nanofaas-cli -p xtask
-cargo test --locked -p nanofaas-cli --all-features
+cargo test --locked -p xtask
 mkdir -p target/check
 for name in cli-core cli-admin cli-offload; do
   root="$PWD/target/reports/$name"
@@ -101,14 +105,12 @@ dal documento Java.
 | --- | --- |
 | `cli-core` | `fn`, `deploy`, `invoke`, `exec` e `control-plane info`, `contract`, `metrics` |
 | `cli-admin` | Core più `enqueue`, diagnostica della coda sincrona e `control-plane config get, validate, patch` |
-| `cli-offload` | Core più `build-metadata`, `forecast trace`, `p2p`, `offload` e `invoke --show-routing` |
+| `cli-offload` | Core più `fn replicas`, `fn resources`, `build-metadata`, `forecast trace`, `p2p`, `offload` e `invoke --show-routing` |
 
 `invoke` ed `enqueue` accettano più opzioni `--metadata CHIAVE=VALORE`. Le
 chiavi devono essere distinte e non vuote. La diagnostica va su stderr.
 Le build da ricetta usano 0 per il successo, 1 per gli errori di esecuzione
-e 2 per gli errori di sintassi. La build ordinaria senza ricetta conserva
-`enqueue`, la configurazione runtime e il codice storico 70 per gli errori
-di esecuzione.
+e 2 per gli errori di sintassi.
 
 `offload status` ed `events EPOCH [--after N] [--limit N]` leggono lo stato.
 Gli altri comandi modificano il server. Usare `offload --help` per gli

@@ -86,7 +86,8 @@ impl Composition {
                 server_only.insert(id.clone());
             }
         }
-        if packages.is_empty() && extra.is_empty() {
+        if packages.is_empty() && extra.is_empty() && !repo.join("clients/cli/Cargo.toml").is_file()
+        {
             return Ok(Self {
                 root: repo,
                 temporary: false,
@@ -95,6 +96,8 @@ impl Composition {
                 packages,
             });
         }
+        // Core is a valid recipe too. It needs the generated CLI registry and
+        // an empty selection file in the same isolated workspace as other recipes.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let target = std::env::temp_dir();
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
@@ -173,6 +176,14 @@ impl Composition {
         for id in &self.packages {
             let relative = Path::new("platform/modules").join(id);
             link(&repo.join(&relative), &root.join(&relative))?;
+        }
+        if self
+            .packages
+            .iter()
+            .any(|id| crate::modules::is_deployment_provider(id))
+        {
+            let shared = "platform/modules/managed-deployment";
+            link(&repo.join(shared), &root.join(shared))?;
         }
         crate::external::project(selection, repo, root)?;
         // The application directory belongs to this composition. Linking its

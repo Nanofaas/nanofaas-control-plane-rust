@@ -1,8 +1,6 @@
 use crate::CliError;
 use crate::input::{MAX_BODY_BYTES, encode_path_segment};
-use crate::spec::{
-    FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse, ReplicaStatus, Spec,
-};
+use crate::spec::{FunctionPatch, FunctionSummary, InvocationRequest, InvocationResponse, Spec};
 use nanofaas_protocol::FunctionResponse;
 use reqwest::{Client, Method, Url};
 use serde::{Serialize, de::DeserializeOwned};
@@ -12,18 +10,19 @@ use std::time::Duration;
 const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+#[cfg(feature = "async-queue")]
 use crate::async_queue;
-#[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+#[cfg(feature = "build-metadata")]
 use crate::build_metadata;
-#[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+#[cfg(feature = "runtime-config")]
 use crate::runtime_config;
 
-#[cfg(all(not(composed_modules), feature = "sync-queue"))]
-#[path = "../../../../modules/sync-queue/cli/mod.rs"]
-mod sync_queue;
-#[cfg(all(composed_modules, feature = "sync-queue"))]
+#[cfg(feature = "sync-queue")]
 use nanofaas_sync_queue::cli as sync_queue;
+
+#[cfg(managed_deployment)]
+#[path = "../../../../modules/managed-deployment/cli/client.rs"]
+mod managed;
 
 pub struct ControlPlaneClient {
     base: Url,
@@ -105,7 +104,7 @@ impl Capabilities {
 
 enum InvocationMode {
     Sync(Option<i64>),
-    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+    #[cfg(feature = "async-queue")]
     Enqueue,
 }
 
@@ -213,22 +212,6 @@ impl ControlPlaneClient {
         .await
     }
 
-    pub(crate) async fn require_replica_management(&self) -> Result<(), ClientError> {
-        self.require_capability(
-            |caps| caps.replicas,
-            "Replica management is not supported by this control-plane build",
-        )
-        .await
-    }
-
-    pub(crate) async fn require_resource_control(&self) -> Result<(), ClientError> {
-        self.require_capability(
-            |caps| caps.resources,
-            "resource control is not supported by this control-plane build",
-        )
-        .await
-    }
-
     async fn require_capability(
         &self,
         available: impl FnOnce(Capabilities) -> bool,
@@ -241,7 +224,7 @@ impl ControlPlaneClient {
         }
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+    #[cfg(feature = "build-metadata")]
     pub(crate) async fn build_metadata(
         &self,
     ) -> Result<Option<serde_json::Map<String, Value>>, ClientError> {
@@ -264,7 +247,7 @@ impl ControlPlaneClient {
         }
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "runtime-config"))]
+    #[cfg(feature = "runtime-config")]
     pub(crate) async fn runtime_config(
         &self,
         request: runtime_config::Request,
@@ -316,39 +299,6 @@ impl ControlPlaneClient {
         )
         .await
         .map(|_| ())
-    }
-
-    pub(crate) async fn get_replicas(&self, name: &str) -> Result<ReplicaStatus, ClientError> {
-        self.function_management(Method::GET, name, "/replicas", None, "get replicas")
-            .await
-    }
-
-    pub(crate) async fn set_replicas(
-        &self,
-        name: &str,
-        replicas: i32,
-    ) -> Result<serde_json::Map<String, Value>, ClientError> {
-        let body = serde_json::to_vec(&serde_json::json!({"replicas":replicas}))
-            .map_err(|_| ClientError::Parse("Failed to serialize replica count"))?;
-        self.function_management(Method::PUT, name, "/replicas", Some(body), "set replicas")
-            .await
-    }
-
-    /// Sets the limits when there are some, and reads the status otherwise.
-    pub(crate) async fn resources(
-        &self,
-        name: &str,
-        limits: &serde_json::Map<String, Value>,
-    ) -> Result<serde_json::Map<String, Value>, ClientError> {
-        if limits.is_empty() {
-            return self
-                .function_management(Method::GET, name, "/resources", None, "get resources")
-                .await;
-        }
-        let body = serde_json::to_vec(&serde_json::json!({"limits":limits}))
-            .map_err(|_| ClientError::Parse("Failed to serialize resource limits"))?;
-        self.function_management(Method::PUT, name, "/resources", Some(body), "set resources")
-            .await
     }
 
     async fn function_management<T: DeserializeOwned>(
@@ -444,7 +394,7 @@ impl ControlPlaneClient {
         })
     }
 
-    #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+    #[cfg(feature = "async-queue")]
     pub(crate) async fn enqueue(
         &self,
         name: &str,
@@ -487,7 +437,7 @@ impl ControlPlaneClient {
                 timeout,
                 "invoke",
             ),
-            #[cfg(any(not(feature = "recipe"), feature = "async-queue"))]
+            #[cfg(feature = "async-queue")]
             InvocationMode::Enqueue => (
                 async_queue::request_path(&name),
                 MANAGEMENT_TIMEOUT,
@@ -691,9 +641,9 @@ fn display_url(url: &Url) -> String {
 
 pub(crate) async fn info(client: ControlPlaneClient) -> Result<i32, CliError> {
     let capabilities = client.capabilities().await.map_err(ClientError::into_cli)?;
-    #[cfg(all(feature = "recipe", not(feature = "build-metadata")))]
+    #[cfg(not(feature = "build-metadata"))]
     let metadata = serde_json::Value::Null;
-    #[cfg(any(not(feature = "recipe"), feature = "build-metadata"))]
+    #[cfg(feature = "build-metadata")]
     let metadata = if capabilities.build_metadata {
         client
             .build_metadata()

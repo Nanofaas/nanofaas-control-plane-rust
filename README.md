@@ -27,9 +27,9 @@ Run the Rust `word-stats` function and invoke it through NanoFaaS. This uses
 the same input as the [Java quick start](https://github.com/Nanofaas/nanofaas-control-plane-java#quick-start)
 so you can compare the results.
 
-You need **Git, rustup, a C toolchain and a POSIX shell**. Keep ports `8080`
+You need **Git, JDK 25, rustup, a C toolchain and a POSIX shell**. Keep ports `8080`
 (API), `8081` (management) and `9090` (function) free. The example runs
-without Docker or a JDK.
+without Docker.
 
 ### 1. Build the server, CLI and example
 
@@ -41,7 +41,8 @@ at the revision in its lockfile.
 git clone https://github.com/Nanofaas/nanofaas-control-plane-rust.git
 git clone https://github.com/Nanofaas/nanofaas-functions.git
 cd nanofaas-control-plane-rust
-cargo build --locked -p nanofaas-control-plane -p nanofaas-cli
+cargo build --locked -p nanofaas-control-plane
+./gradlew assembleRecipeCli -Precipe=recipes/cli-core.yaml -PrecipeCliOutput=target/cli-core
 cargo build --locked --manifest-path ../nanofaas-functions/functions/word-stats/rust/Cargo.toml \
   --target-dir target/word-stats
 ```
@@ -75,7 +76,7 @@ a provider. In `EXTERNAL` mode the server calls `endpointUrl` directly and
 never pulls the named image.
 
 ```bash
-cli=target/debug/nanofaas
+cli=target/cli-core/cli/nanofaas
 api=http://127.0.0.1:8080
 manifest=$(mktemp)
 cat > "$manifest" <<'YAML'
@@ -195,7 +196,10 @@ See [module selection rules](docs/architecture/selected-modules.md).
 
 The [Gradle plugin](https://github.com/Nanofaas/nanofaas-gradle-plugin)
 uses JDK 25 and schema v3 recipes to assemble a server or a CLI with matching
-extensions. For example, validate the core recipe and build the offload CLI
+extensions. Building the CLI requires a recipe, including for the core-only
+command set. Selecting Docker, containerd or Kubernetes adds `fn replicas`
+and `fn resources` together with their HTTP routes. A plain workspace build
+skips the CLI. For example, validate the core recipe and build the offload CLI
 without compiling the server.
 
 ```bash

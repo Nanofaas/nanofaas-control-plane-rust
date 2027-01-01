@@ -288,6 +288,9 @@ def host_paths(root: Path, selected: list[str], side: str, *, external_queue=Fal
     manifest = read_toml(host_dir / "Cargo.toml")
     features = recipe_features(root, set(selected), side, manifest.get("features", {}), external_queue)
     flags = recipe_flags(features, side)
+    managed = any(identity.endswith("-deployment-provider") for identity in selected)
+    if managed:
+        flags.add("managed_deployment")
     starts = [host_dir / binary.get("path", "src/main.rs") for binary in manifest.get("bin", [{}])]
     if side == "server":
         starts.append(host_dir / manifest.get("lib", {}).get("path", "src/lib.rs"))
@@ -317,6 +320,11 @@ def host_paths(root: Path, selected: list[str], side: str, *, external_queue=Fal
                     raise ValueError(f"source reference escapes repository: {target}")
                 relative = target.relative_to(root)
                 owner = module_owner(relative)
+                if owner == "managed-deployment" and managed:
+                    sections = {"cli"} if side == "cli" else {"src", "api"}
+                    if relative.relative_to(MODULES).parts[1] in sections:
+                        visit(target, subdir)
+                        continue
                 if owner is not None:
                     result.add((file.relative_to(root).as_posix(), relative.as_posix()))
                     if owner not in selected:

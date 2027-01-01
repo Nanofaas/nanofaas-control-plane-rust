@@ -140,14 +140,14 @@ pub fn run_for(root: &Path, selection: &Selection, scope: Scope) -> Result<(), S
     let server = selection.server_features();
     let has_provider = official
         .iter()
-        .any(|id| id.ends_with("-deployment-provider"));
+        .any(|id| modules::is_deployment_provider(id));
     if has_provider {
         // The core corpus explicitly asserts refusal of DEPLOYMENT, including
         // when executionMode is omitted. Exercise it with all other selected
         // capabilities, then exercise the selected provider with fake backends.
         let baseline = server
             .split(',')
-            .filter(|id| !id.ends_with("-deployment-provider"))
+            .filter(|id| !modules::is_deployment_provider(id))
             .collect::<Vec<_>>()
             .join(",");
         suites.push(("nanofaas-control-plane", baseline, false));

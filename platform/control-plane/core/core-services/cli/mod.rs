@@ -4,23 +4,6 @@ use crate::spec::{Spec, read_patch};
 use nanofaas_protocol::FunctionResponse;
 use std::path::PathBuf;
 
-#[derive(Debug)]
-pub(crate) enum Command {
-    Update {
-        name: String,
-        file: PathBuf,
-    },
-    Replicas {
-        name: String,
-        desired: Option<i32>,
-    },
-    /// Without limits it reads the status.
-    Resources {
-        name: String,
-        limits: serde_json::Map<String, serde_json::Value>,
-    },
-}
-
 pub(crate) async fn apply(
     client: &ControlPlaneClient,
     desired: &Spec,
@@ -65,11 +48,19 @@ async fn replace_function(
     desired: &Spec,
     previous: FunctionResponse,
 ) -> Result<(), ClientError> {
-    let replicas = if previous
+    let managed = previous
         .deployment_backend
         .as_deref()
-        .is_some_and(|backend| !backend.trim().is_empty())
-    {
+        .is_some_and(|backend| !backend.trim().is_empty());
+    #[cfg(not(managed_deployment))]
+    if managed {
+        return Err(ClientError::Runtime(
+            "Replacing a managed function requires a deployment provider in the CLI recipe"
+                .to_owned(),
+        ));
+    }
+    #[cfg(managed_deployment)]
+    let replicas = if managed {
         Some(client.get_replicas(name).await?.desired_replicas)
     } else {
         None
@@ -92,6 +83,7 @@ async fn replace_function(
             error.message(),
         )));
     }
+    #[cfg(managed_deployment)]
     if let Some(replicas) = replicas
         && let Err(error) = client.set_replicas(name, replicas).await
     {
@@ -105,59 +97,20 @@ async fn replace_function(
     )))
 }
 
-pub(crate) async fn run(client: ControlPlaneClient, command: Command) -> Result<i32, CliError> {
-    match command {
-        Command::Update { name, file } => {
-            client
-                .require_function_update()
-                .await
-                .map_err(ClientError::into_cli)?;
-            let patch = read_patch(&file)?;
-            client
-                .update_function(&name, &patch)
-                .await
-                .map_err(ClientError::into_cli)?;
-        }
-        Command::Replicas { name, desired } => {
-            if desired.is_some_and(|count| count < 0) {
-                return Err(CliError::Runtime(
-                    "Replica count must not be negative".to_owned(),
-                ));
-            }
-            client
-                .require_replica_management()
-                .await
-                .map_err(ClientError::into_cli)?;
-            let output = if let Some(count) = desired {
-                let result = client
-                    .set_replicas(&name, count)
-                    .await
-                    .map_err(ClientError::into_cli)?;
-                serde_json::to_string(&result)
-            } else {
-                let status = client
-                    .get_replicas(&name)
-                    .await
-                    .map_err(ClientError::into_cli)?;
-                serde_json::to_string(&status)
-            }
-            .map_err(|error| {
-                CliError::Runtime(format!("Failed to serialize replica status: {error}"))
-            })?;
-            println!("{output}");
-        }
-        Command::Resources { name, limits } => {
-            client
-                .require_resource_control()
-                .await
-                .map_err(ClientError::into_cli)?;
-            let result = client
-                .resources(&name, &limits)
-                .await
-                .map_err(ClientError::into_cli)?;
-            println!("{}", serde_json::Value::Object(result));
-        }
-    }
+pub(crate) async fn update(
+    client: ControlPlaneClient,
+    name: String,
+    file: PathBuf,
+) -> Result<i32, CliError> {
+    client
+        .require_function_update()
+        .await
+        .map_err(ClientError::into_cli)?;
+    let patch = read_patch(&file)?;
+    client
+        .update_function(&name, &patch)
+        .await
+        .map_err(ClientError::into_cli)?;
     Ok(0)
 }
 
@@ -207,8 +160,6 @@ Subcommands:
   get      Get function details by name.
   delete   Delete a function by name.
   update   Update mutable fields from a YAML or JSON patch.
-  replicas Get or set the replica count of a managed function.
-  resources  Get or set the CPU and memory limits of a running managed function.
   test     Run JSON contract payloads against a function.
 ";
 
@@ -258,33 +209,6 @@ Usage: nanofaas fn update <name> -f <path>
 Updates concurrency, timeoutMs, maxRetries or concurrencyControl. Managed deployments also accept image and env.
 ";
 
-pub(crate) const HELP_REPLICAS: &str = "\
-Usage: nanofaas fn replicas <get|set> [<args>]
-";
-pub(crate) const HELP_REPLICAS_GET: &str = "\
-Usage: nanofaas fn replicas get <name>
-";
-pub(crate) const HELP_REPLICAS_SET: &str = "\
-Usage: nanofaas fn replicas set <name> <replicas>
-";
-pub(crate) const HELP_RESOURCES: &str = "\
-Usage: nanofaas fn resources <get|set> [<args>]
-";
-pub(crate) const HELP_RESOURCES_GET: &str = "\
-Usage: nanofaas fn resources get <name>
-
-Prints the CPU and memory limits of a function and how many replicas run with them.
-";
-pub(crate) const HELP_RESOURCES_SET: &str = "\
-Usage: nanofaas fn resources set <name> [--cpu <cores>] [--memory <MiB>]
-
-Changes the limits of a function without restarting its replicas.
-The one left out stays as it is.
-
-Options:
-  --cpu <cores>    CPU limit in cores, for example 1.5.
-  --memory <MiB>   Memory limit in MiB, for example 512.
-";
 pub(crate) const HELP_FN_TEST: &str = "\
 Usage: nanofaas fn test <name> --payloads <path> [--timeout-ms <millis>]
 

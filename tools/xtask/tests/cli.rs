@@ -267,7 +267,16 @@ fn cli_build_rejects_incompatible_selectors() {
 }
 
 #[test]
-fn cli_build_requires_clean_sources_without_verify_flag() {
+fn cli_rejects_an_unverified_or_implicit_selection() {
+    for selector in ["--preset=core", "--modules=async-queue", "--verify"] {
+        let run = xtask(&["build", "--cli", selector, "--output", "."]);
+        assert!(!run.status.success());
+        assert!(stderr(&run).contains("recipe"), "{}", stderr(&run));
+    }
+}
+
+#[test]
+fn cli_build_requires_clean_sources() {
     let source = temp_output("dirty-source");
     std::fs::create_dir_all(source.join("tools/xtask")).unwrap();
     std::fs::write(source.join("tools/xtask/Cargo.toml"), "").unwrap();
@@ -300,7 +309,7 @@ fn cli_build_requires_clean_sources_without_verify_flag() {
     let output_dir = source.join("output");
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .current_dir(&source)
-        .args(["build", "--cli", "--preset=core", "--output"])
+        .args(["build", "--cli", "--verify", "--preset=core", "--output"])
         .arg(&output_dir)
         .output()
         .unwrap();
