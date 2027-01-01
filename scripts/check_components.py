@@ -39,31 +39,55 @@ def cycles(edges):
         visit(name, ())
 
 
+def production_files(directory, language):
+    extension = "*.rs" if language == "rust" else "*.java"
+    for file in directory.rglob(extension):
+        # A checkout under /tmp/tests must behave like any other checkout.
+        parts = file.relative_to(directory).parts[:-1]
+        if not any(p in {"test", "tests", "testFixtures", "build"} or p.endswith("Test") for p in parts):
+            yield file
+
+
+def java_contract_only(path):
+    # These Gradle projects either export a shared contract or deliberately
+    # export no types. Their contract tests are still mandatory.
+    build = path / "api/build.gradle"
+    if not build.is_file():
+        return False
+    if path.name in {"async-queue", "forecasting-wasm"}:
+        return "apiClassesDir" in build.read_text()
+    return path.name in {"container-deployment-provider", "containerd-deployment-provider",
+                         "k8s-deployment-provider"} and "api project(':deployment-provider-api')" in build.read_text()
+
+
 def check_owner(path, kind, language):
-    required = ["src", "api", "tests"]
-    if kind == "application":
-        required = ["src"]
-    elif kind == "library":
-        if (path / "cli").exists() or (path / "cli.properties").exists():
-            raise ValueError(f"{path}: library cannot own a CLI")
-    elif kind == "server-only":
-        cli = path / "cli"
-        if not cli.is_dir() or any(cli.rglob("*.rs")) or any(cli.rglob("*.java")):
-            raise ValueError(f"{path}: cli=false forbids CLI sources")
-        if (path / "tests/cli.rs").exists() or (path / "cli.properties").exists():
-            raise ValueError(f"{path}: cli=false forbids CLI registrations and tests")
-    else:
+    cli = path / "cli"
+    if kind == "library" and (cli.exists() or (path / "cli.properties").exists()):
+        raise ValueError(f"{path}: library cannot own a CLI")
+    if kind == "server-only":
+        if (any(cli.rglob("*.rs")) or any(cli.rglob("*.java")) or (path / "cli.properties").exists()
+                or (path / "tests/cli.rs").exists() or (path / "tests/cli").exists()):
+            raise ValueError(f"{path}: cli=false forbids CLI sources, registrations and tests")
+        guide = cli / "README.md"
+        if not guide.is_file() or not guide.read_text().strip():
+            raise ValueError(f"{path}: missing server-only CLI guide")
+
+    required = ["src"] if kind == "application" else ["src", "api", "tests"]
+    if kind in {"mandatory", "optional"}:
         required.append("cli")
     suffix = ".rs" if language == "rust" else ".java"
     for part in required:
-        if not any((path / part).rglob("*" + suffix)):
+        if part == "tests":
+            if not any((path / part).rglob("*" + suffix)):
+                raise ValueError(f"{path}: missing tests sources")
+        elif not any(production_files(path / part, language)):
+            if part == "api" and language == "java" and java_contract_only(path):
+                continue
             raise ValueError(f"{path}: missing {part} sources")
     if kind == "mandatory" and path.name == "http":
         return
     for part in ("api", "src"):
-        for file in (path / part).rglob("*" + suffix):
-            if {"test", "tests"} & set(file.relative_to(path).parts):
-                continue
+        for file in production_files(path / part, language):
             source = file.read_text()
             if language == "rust":
                 # Inline test modules can run local mock servers.
@@ -82,9 +106,7 @@ def check_owner(path, kind, language):
 
 
 def check_commands(owner, commands, language):
-    extension = "*.java" if language == "java" else "*.rs"
-    files = (owner / "cli").rglob(extension)
-    source = "\n".join(f.read_text() for f in files if "test" not in f.parts and "tests" not in f.parts)
+    source = "\n".join(f.read_text() for f in production_files(owner / "cli", language))
     for command in commands:
         if command == "invoke:429":
             found = "X-Queue-Reject-Reason" in source
@@ -98,18 +120,66 @@ def check_commands(owner, commands, language):
             raise ValueError(f"{owner}: no CLI contribution for {command}")
 
 
+def check_api_contract(owner, language):
+    if language == "java":
+        tested = (owner / "api/build.gradle").is_file() and any(
+            (owner / "api/src/test/java").rglob("*Test.java"))
+    else:
+        tested = (owner / "tests/api.rs").is_file()
+    if not tested:
+        raise ValueError(f"{owner}: missing API contract or contract tests")
+
+
+def check_module(owner, language, commands, fields):
+    if fields.get("cli") != str(bool(commands)).lower():
+        raise ValueError(f"{owner}: CLI contribution differs")
+    if language == "java":
+        registration = owner / "cli.properties"
+        if registration.is_file() != bool(commands):
+            raise ValueError(f"{owner}: CLI registration differs")
+        if commands:
+            key, _, name = registration.read_text().strip().partition("=")
+            source = owner / "cli/src/main/java" / (name.replace(".", "/") + ".java")
+            if key not in {"command", "extension"} or not source.is_file():
+                raise ValueError(f"{owner}: CLI registration does not resolve in this module")
+    else:
+        features = tomllib.loads((owner / "Cargo.toml").read_text())["features"]
+        if ("cli" in features) != bool(commands):
+            raise ValueError(f"{owner}: Cargo CLI feature differs")
+        if "server" not in features or not (owner / "tests/server.rs").is_file():
+            raise ValueError(f"{owner}: missing server tests or server feature")
+
+
+def check_selection(modules):
+    strong = {}
+    for name, fields in modules.items():
+        for key in ("requires.strong", "requires.weak", "requires.oneOf", "conflicts"):
+            refs = set(fields[key].split(",")) if fields[key] else set()
+            invalid = (refs - modules.keys()) | (refs & {name})
+            if invalid:
+                raise ValueError(f"{name}: invalid {key} references {sorted(invalid)}")
+            if key == "requires.strong":
+                strong[name] = refs
+            if key == "conflicts":
+                for other in refs:
+                    if name not in modules[other]["conflicts"].split(","):
+                        raise ValueError(f"{name}: asymmetric conflict with {other}")
+    cycles(strong)
+
+
 def check(root, peer=None):
     language = "rust" if (root / "Cargo.toml").exists() else "java"
     model = json.loads((root / INVENTORY).read_text())
     actual = descriptors(root)
-    if len(actual) != 13 or actual.keys() != model["optional"].keys():
+    if actual.keys() != model["optional"].keys():
         raise ValueError(f"optional inventory differs: {actual.keys() ^ model['optional'].keys()}")
     if peer and (model != json.loads((peer / INVENTORY).read_text()) or actual != descriptors(peer)):
         raise ValueError("peer inventory or selection contract differs")
     for path in [*model["applications"].values(), *("tools/" + n for n in model["tools"][language])]:
         if not (root / path).is_dir():
             raise ValueError(f"missing application or tool {path}")
-    check_owner(root / model["applications"]["control-plane"], "application", language)
+    for app in model["applications"].values():
+        check_owner(root / app, "application", language)
     names = set()
     for kind, group in (("mandatory", CORE), ("optional", MODULES), ("libraries", LIBS)):
         entries = model[kind]
@@ -123,20 +193,25 @@ def check(root, peer=None):
             owner = root / group / name
             role = "library" if group == LIBS else kind
             check_owner(owner, "server-only" if group == MODULES and not commands else role, language)
+            if group != LIBS:
+                check_api_contract(owner, language)
             if commands:
                 check_commands(owner, commands, language)
+                if language == "java":
+                    tested = any((owner / "cli/src/test/java").rglob("*Test.java"))
+                else:
+                    tested = (owner / "tests/cli.rs").is_file() or any((owner / "tests/cli").rglob("*.rs"))
+                if not tested:
+                    raise ValueError(f"{owner}: missing CLI tests")
             if group != MODULES and (owner / "module.properties").exists():
                 raise ValueError(f"{owner}: only optional modules can be selected")
             if group == MODULES:
-                if actual[name].get("cli") != str(bool(commands)).lower():
-                    raise ValueError(f"{owner}: CLI contribution differs")
-                if language == "java" and (owner / "cli.properties").exists() != bool(commands):
-                    raise ValueError(f"{owner}: CLI registration differs")
+                check_module(owner, language, commands, actual[name])
             for command in commands:
                 if command in names:
                     raise ValueError(f"duplicate command {command}")
                 names.add(command)
-    cycles({name: set(info["requires.strong"].split(",")) - {""} for name, info in actual.items()})
+    check_selection(actual)
     if language == "rust":
         workspace = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]
         for path in [*workspace["members"], *(str(MODULES / key) for key in actual)]:

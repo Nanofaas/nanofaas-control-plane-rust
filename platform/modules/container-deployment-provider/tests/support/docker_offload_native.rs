@@ -1,4 +1,4 @@
-use super::{DockerLifecycle, FunctionSpec, Value, generation_of, json, negotiate_echo};
+use super::{FunctionSpec, Value, generation_of, json, negotiate_echo};
 
 #[tokio::test]
 #[ignore = "requires a private local Docker socket and the original SDK fixture image"]

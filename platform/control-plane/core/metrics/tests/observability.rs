@@ -164,17 +164,27 @@ async fn basic_metrics_are_management_only_and_omit_soak_metrics() {
             .text()
             .contains("invocation_execution_reservations")
     );
-    assert!(!response.text().contains("deployment_wakeups_in_flight"));
-    assert!(
-        !response
-            .text()
-            .contains("deployment_wakeup_protected_functions")
-    );
-    assert!(
-        !response
-            .text()
-            .contains("deployment_wakeup_tracked_generations")
-    );
+    // Wake-up gauges are basic metrics only when a managed provider is active.
+    for metric in [
+        "deployment_wakeups_in_flight",
+        "deployment_wakeup_protected_functions",
+        "deployment_wakeup_tracked_generations",
+    ] {
+        if cfg!(any(
+            feature = "container-deployment-provider",
+            feature = "k8s-deployment-provider"
+        )) {
+            assert!(
+                response
+                    .text()
+                    .lines()
+                    .any(|line| line == format!("{metric} 0")),
+                "{metric}"
+            );
+        } else {
+            assert!(!response.text().contains(metric), "{metric}");
+        }
+    }
     assert_eq!(
         request(server.api_addr, "GET", "/actuator/prometheus", &[], &[])
             .await

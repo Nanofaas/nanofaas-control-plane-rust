@@ -382,28 +382,36 @@ fn valid_cloud_uri(text: &str) -> bool {
     else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or_default();
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if authority.is_empty() || !authority.is_ascii() || authority.contains(['@', '%']) {
         return false;
     }
     let Ok(url) = Url::parse(text) else {
         return false;
     };
-    url.host().is_some()
-        && url.domain().is_none_or(|domain| {
-            domain.trim_end_matches('.').split('.').all(|label| {
-                label
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                    && label
-                        .as_bytes()
-                        .last()
-                        .is_some_and(u8::is_ascii_alphanumeric)
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            })
+    url.host().is_some() && url.domain().is_none_or(valid_domain) && valid_uri_path(path)
+}
+
+fn valid_domain(domain: &str) -> bool {
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    domain.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    })
+}
+
+// URL parsing normalizes raw paths that the Java URI contract rejects.
+fn valid_uri_path(path: &str) -> bool {
+    !path.contains(['"', '<', '>', '[', ']', '^', '`', '{', '|', '}'])
+        && path.split('%').skip(1).all(|escape| {
+            escape
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
         })
 }
 
@@ -551,6 +559,32 @@ mod tests {
             "too_many_peers_for_queue",
             EXAMPLE.replace("\"maxPeers\": 16", "\"maxPeers\": 17"),
         );
+    }
+
+    #[test]
+    fn cloud_uri_requires_a_well_formed_host_and_path_before_url_normalization() {
+        let mut settings: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        for uri in [
+            "https://cloud.example/%",
+            "https://cloud.example/%2",
+            "https://cloud.example/%2x",
+            "https://cloud.example../run",
+            "https://cloud.example/[bad]",
+        ] {
+            settings["cloudUri"] = uri.into();
+            assert_eq!(
+                OneShotSettings::decode(settings.to_string().as_bytes()),
+                Err(SettingsError::Invalid),
+                "{uri}"
+            );
+        }
+        for uri in ["https://cloud.example./ok%2F%ab", "http://[::1]:8080/run"] {
+            settings["cloudUri"] = uri.into();
+            assert!(
+                OneShotSettings::decode(settings.to_string().as_bytes()).is_ok(),
+                "{uri}"
+            );
+        }
     }
 
     #[test]

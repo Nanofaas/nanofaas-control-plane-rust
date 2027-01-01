@@ -2,7 +2,6 @@
 
 mod common;
 
-#[allow(dead_code)]
 #[path = "support/kubernetes_http_fixture.rs"]
 mod scripted_http;
 

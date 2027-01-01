@@ -340,13 +340,7 @@ async fn experimental_refusals_precede_registration() {
     ] {
         let response = post_function(&server, &body).await;
         assert_eq!(response.status, 503, "{body}: {}", response.text());
-        assert_eq!(
-            response.json(),
-            json!({
-                "error": "SERVICE_UNAVAILABLE",
-                "message": "No managed deployment provider available for function 'fn'"
-            })
-        );
+        assert_eq!(response.json(), common::deployment_refusal("fn", "img"));
     }
     assert_eq!(server.state.registry_stats().functions, 0);
 

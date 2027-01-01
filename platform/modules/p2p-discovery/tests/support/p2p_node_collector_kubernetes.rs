@@ -7,7 +7,7 @@ use crate::{
     kubernetes_http_fixture::{Fixture, Reply},
     kubernetes_provider::KubernetesProvider,
     kubernetes_resources::KubernetesResourceBuilder,
-    p2p_node_collector::collect,
+    p2p_node_collector::{HostInformationSource, collect},
     p2p_node_information::CategoryStatus,
     p2p_settings::Sharing,
 };
@@ -120,8 +120,11 @@ async fn timed_out_image_collection_cannot_publish_after_sharing_changes() {
         images: true,
         ..functions_only
     };
-    let mut information =
-        LocalNodeInformation::start(state.clone(), "rust-peer".into(), functions_only);
+    let mut information = LocalNodeInformation::start(
+        HostInformationSource(state.clone()),
+        "rust-peer".into(),
+        functions_only,
+    );
     let reader = information.reader();
     let read = || decode(&reader.encode().unwrap(), "rust-peer").unwrap();
     let wait_for = |ready: fn(&NodeInformation) -> bool| {

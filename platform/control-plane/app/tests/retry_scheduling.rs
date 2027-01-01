@@ -8,7 +8,6 @@
 //! triggering failed answer instead of waiting for the transport to drain).
 mod common;
 
-#[allow(dead_code)]
 #[path = "support/kubernetes_http_fixture.rs"]
 mod scripted_http_faults;
 

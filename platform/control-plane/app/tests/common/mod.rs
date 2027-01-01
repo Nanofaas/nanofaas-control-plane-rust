@@ -19,6 +19,21 @@ pub fn container_version_probe_config() -> nanofaas_control_plane::config::Conta
     }
 }
 
+/// The version-only Docker fixture refuses pulls. A core build has no provider.
+pub fn deployment_refusal(name: &str, image: &str) -> serde_json::Value {
+    if cfg!(feature = "container-deployment-provider") {
+        serde_json::json!({
+            "error": "IMAGE_REGISTRY_UNAVAILABLE",
+            "message": format!("Unable to validate image in registry: {image} (container image pull failed)")
+        })
+    } else {
+        serde_json::json!({
+            "error": "SERVICE_UNAVAILABLE",
+            "message": format!("No managed deployment provider available for function '{name}'")
+        })
+    }
+}
+
 /// Direct-regression fixture base. The async feature derives FUNCTION_QUEUE
 /// from the registered per-function strategy; tests that assert direct
 /// saturation, compact keyless archives or the core 501 must explicitly select
@@ -83,6 +98,17 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start(config: Config) -> Self {
+        // In-process integration tests link the production library (without cfg(test)).
+        // Do not probe a developer's Docker socket or pull fixture images.
+        #[cfg(feature = "container-deployment-provider")]
+        let config = if config.container_local.runtime_adapter == "docker" {
+            Config {
+                container_local: container_version_probe_config(),
+                ..config
+            }
+        } else {
+            config
+        };
         let state = AppState::new(config)
             .await
             .expect("test configuration must be valid");
