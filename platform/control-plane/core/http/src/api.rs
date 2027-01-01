@@ -834,15 +834,15 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     // nonblank contents are the key, byte for byte (D11 pair identity).
     let idempotency_key = idempotency_key(&headers);
 
-    if let Some(key) = idempotency_key {
-        let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
+    let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
+    let mut claim = if let Some(key) = idempotency_key.as_deref() {
         // Java's replayOf counts a Live/Settled/Gone lookup before the
         // coordinator reserves a waiter. The native lookup can loop when a
         // subscription loses a race, so this request-local flag counts only the
         // first replay observation.
         let mut replay_counted = false;
         loop {
-            let lookup = resolve_keyed_lookup(&state, &name, &key, dispatch.timeout_ms).await;
+            let lookup = resolve_keyed_lookup(&state, &name, key, dispatch.timeout_ms).await;
             match lookup {
                 KeyedLookup::Busy => return key_in_use(),
                 KeyedLookup::Closed => return service_unavailable(),
@@ -920,223 +920,72 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                     drop(body);
                     drop(headers);
                     drop(metadata);
-                    let waited =
-                        tokio::time::timeout(Duration::from_millis(caller_timeout), receiver).await;
-                    drop(waiter_guard);
-                    return match waited {
-                        Ok(Ok(answer)) => sync_waiter_response(&state, &execution_id, &answer),
-                        Ok(Err(_)) => api_error(
-                            StatusCode::BAD_GATEWAY,
-                            "EXTERNAL_ERROR",
-                            "Execution failed before publishing a result",
-                        ),
-                        Err(_) => caller_timeout_response(&state, &name, &execution_id),
-                    };
+                    return wait_for_sync_result(
+                        &state,
+                        &name,
+                        &execution_id,
+                        caller_timeout,
+                        receiver,
+                        waiter_guard,
+                        None,
+                    )
+                    .await;
                 }
                 KeyedLookup::Fresh { token } => {
                     // RAII: any failure or cancellation before publication
                     // abandons this fenced pending claim.
-                    let mut claim = state.invocation().keyed_claim(&name, &key, token);
-                    let input_bytes = match validate_input(input, config) {
-                        Ok(bytes) => bytes,
-                        Err(reason) => {
-                            return api_error(
-                                StatusCode::BAD_REQUEST,
-                                "BAD_REQUEST",
-                                &format!("Invocation input rejected: {reason}"),
-                            );
-                        }
-                    };
-                    let dispatch_input = match fresh_sync_input(
-                        &state,
-                        &name,
-                        generation,
-                        &dispatch,
-                        input,
-                        metadata,
-                        &headers,
-                        #[cfg(any(offload_one_shot, feature = "ordinary-offload-preview"))]
-                        hop,
-                    ) {
-                        Ok(input) => input,
-                        Err(response) => return *response,
-                    };
-                    drop(ingress);
-                    drop(body);
-
-                    #[cfg(queue_runtime)]
-                    if routes_fresh_through_queued_admission(config.admission_profile)
-                        && !dispatch_input.bypasses_local_capacity()
-                    {
-                        let waiter_guard = match state.invocation().reserve_waiter(&name) {
-                            Ok(guard) => guard,
-                            Err(error) => return admission_response(error),
-                        };
-                        let (sender, mut receiver) = oneshot::channel();
-                        let trace = trace_id(&headers);
-                        drop(headers);
-                        let result = admit_queued(
-                            &state,
-                            &name,
-                            dispatch,
-                            generation,
-                            dispatch_input,
-                            input_bytes,
-                            true,
-                            Some(sender),
-                            Some(key),
-                            Some(&mut claim),
-                            trace,
-                            crate::invocation::InvocationKind::Sync,
-                        )
-                        .await;
-                        drop(claim);
-                        let (execution_id, offloaded_to) = match result {
-                            Ok(admission) => admission,
-                            Err(error) => {
-                                drop(waiter_guard);
-                                return admission_response(error);
-                            }
-                        };
-                        let waited = tokio::time::timeout(
-                            Duration::from_millis(caller_timeout),
-                            &mut receiver,
-                        )
-                        .await;
-                        drop(waiter_guard);
-                        return match waited {
-                            Ok(Ok(answer)) => fresh_sync_waiter_response(
-                                &state,
-                                &execution_id,
-                                &answer,
-                                offloaded_to,
-                            ),
-                            Ok(Err(_)) => api_error(
-                                StatusCode::BAD_GATEWAY,
-                                "EXTERNAL_ERROR",
-                                "Execution failed before publishing a result",
-                            ),
-                            Err(_) => caller_timeout_response(&state, &name, &execution_id),
-                        };
-                    }
-
-                    let execution_id = state.invocation().next_execution_id();
-                    let ownership =
-                        match state
-                            .invocation()
-                            .admit_execution(&name, generation, input_bytes)
-                        {
-                            Ok(ownership) => ownership,
-                            Err(error) => return admission_response(error),
-                        };
-                    let waiter_guard = match state.invocation().reserve_waiter(&name) {
-                        Ok(guard) => guard,
-                        Err(error) => {
-                            drop(ownership);
-                            return admission_response(error);
-                        }
-                    };
-                    // Java's direct sync admission is counted after the
-                    // execution/input quota and waiter reservation, before its
-                    // initial capacity lease. A later capacity refusal still
-                    // counts admitted, never refused.
-                    state.invocation().record_queue_metric(
-                        &name,
-                        crate::capacity::QueueMetric::Admitted(
-                            crate::invocation::InvocationKind::Sync,
-                        ),
-                    );
-
-                    let (sender, mut receiver) = oneshot::channel();
-                    let offloaded_to = dispatch_input
-                        .ordinary_offloaded_target()
-                        .and_then(header_value);
-                    let context = crate::invocation::ExecutionContext {
-                        execution_id: execution_id.clone(),
-                        dispatch,
-                        generation,
-                        input: dispatch_input,
-                        idempotency_header: header_value(&key),
-                        trace_id: trace_id(&headers),
-                        started_at: SystemTime::now(),
-                        kind: crate::invocation::InvocationKind::Sync,
-                    };
-                    drop(headers);
-                    if let Err(error) = state.invocation().spawn_execution(
-                        context,
-                        ownership,
-                        sender,
-                        Some(&mut claim),
-                    ) {
-                        drop(waiter_guard);
-                        return admission_response(error);
-                    }
-                    drop(claim);
-
-                    let waited =
-                        tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver)
-                            .await;
-                    drop(waiter_guard);
-                    return match waited {
-                        Ok(Ok(answer)) => {
-                            fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to)
-                        }
-                        Ok(Err(_)) => api_error(
-                            StatusCode::BAD_GATEWAY,
-                            "EXTERNAL_ERROR",
-                            "Execution failed before publishing a result",
-                        ),
-                        Err(_) => caller_timeout_response(&state, &name, &execution_id),
-                    };
+                    break Some(state.invocation().keyed_claim(&name, key, token));
                 }
                 KeyedLookup::Pending | KeyedLookup::Unresolved => {
                     unreachable!("resolve_keyed_lookup waits until a non-transient state")
                 }
             }
         }
-    }
-
-    // Java `refuseEarlyIfQueueFull`: advisory, unkeyed, FUNCTION_QUEUE only,
-    // before input estimation and quota reservation.
-    #[cfg(queue_runtime)]
-    let offload_managed = {
-        #[cfg(offload_one_shot)]
+    } else {
+        // Java `refuseEarlyIfQueueFull`: advisory, unkeyed, FUNCTION_QUEUE only,
+        // before input estimation and quota reservation.
+        #[cfg(queue_runtime)]
+        let offload_managed = {
+            #[cfg(offload_one_shot)]
+            {
+                state
+                    .offload_ingress()
+                    .is_some_and(|ingress| ingress.manages(&name))
+            }
+            #[cfg(not(offload_one_shot))]
+            {
+                false
+            }
+        };
+        #[cfg(queue_runtime)]
+        if !offload_managed
+            && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
+            && state.queue().is_queue_full(&name)
         {
-            state
-                .offload_ingress()
-                .is_some_and(|ingress| ingress.manages(&name))
+            #[cfg(feature = "ordinary-offload-preview")]
+            let offloads_eagerly = crate::offload_api::OrdinaryTarget::eager(
+                (&config.ordinary_offload).into(),
+                dispatch.offload.as_ref(),
+                &headers,
+            )
+            .is_some();
+            #[cfg(not(feature = "ordinary-offload-preview"))]
+            let offloads_eagerly = false;
+            if !offloads_eagerly {
+                state.invocation().record_queue_metric(
+                    &name,
+                    crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
+                );
+                state.invocation().record_application_metric(
+                    &name,
+                    crate::capacity::ApplicationMetric::QueueRejected,
+                );
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
         }
-        #[cfg(not(offload_one_shot))]
-        {
-            false
-        }
+        None
     };
-    #[cfg(queue_runtime)]
-    if !offload_managed
-        && config.admission_profile == crate::config::AdmissionProfile::FunctionQueue
-        && state.queue().is_queue_full(&name)
-    {
-        #[cfg(feature = "ordinary-offload-preview")]
-        let offloads_eagerly = crate::offload_api::OrdinaryTarget::eager(
-            (&config.ordinary_offload).into(),
-            dispatch.offload.as_ref(),
-            &headers,
-        )
-        .is_some();
-        #[cfg(not(feature = "ordinary-offload-preview"))]
-        let offloads_eagerly = false;
-        if !offloads_eagerly {
-            state.invocation().record_queue_metric(
-                &name,
-                crate::capacity::QueueMetric::Refused(crate::invocation::InvocationKind::Sync),
-            );
-            state.invocation().record_application_metric(
-                &name,
-                crate::capacity::ApplicationMetric::QueueRejected,
-            );
-            return StatusCode::TOO_MANY_REQUESTS.into_response();
-        }
-    }
+
     let input_bytes = match validate_input(input, config) {
         Ok(bytes) => bytes,
         Err(reason) => {
@@ -1168,8 +1017,6 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
     drop(ingress);
     drop(body);
 
-    let caller_timeout = timeout_override.unwrap_or(dispatch.timeout_ms.max(1) as u64);
-
     #[cfg(queue_runtime)]
     if routes_fresh_through_queued_admission(config.admission_profile)
         && !dispatch_input.bypasses_local_capacity()
@@ -1178,7 +1025,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             Ok(guard) => guard,
             Err(error) => return admission_response(error),
         };
-        let (sender, mut receiver) = oneshot::channel();
+        let (sender, receiver) = oneshot::channel();
         let trace = trace_id(&headers);
         drop(headers);
         let result = admit_queued(
@@ -1188,14 +1035,15 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
             generation,
             dispatch_input,
             input_bytes,
-            false,
+            claim.is_some(),
             Some(sender),
-            None,
-            None,
+            idempotency_key,
+            claim.as_mut(),
             trace,
             crate::invocation::InvocationKind::Sync,
         )
         .await;
+        drop(claim);
         let (execution_id, offloaded_to) = match result {
             Ok(admission) => admission,
             Err(error) => {
@@ -1203,20 +1051,16 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
                 return admission_response(error);
             }
         };
-        let waited =
-            tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
-        drop(waiter_guard);
-        return match waited {
-            Ok(Ok(answer)) => {
-                fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to)
-            }
-            Ok(Err(_)) => api_error(
-                StatusCode::BAD_GATEWAY,
-                "EXTERNAL_ERROR",
-                "Execution failed before publishing a result",
-            ),
-            Err(_) => caller_timeout_response(&state, &name, &execution_id),
-        };
+        return wait_for_sync_result(
+            &state,
+            &name,
+            &execution_id,
+            caller_timeout,
+            receiver,
+            waiter_guard,
+            offloaded_to,
+        )
+        .await;
     }
     let execution_id = state.invocation().next_execution_id();
     let ownership = match state
@@ -1240,7 +1084,7 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         crate::capacity::QueueMetric::Admitted(crate::invocation::InvocationKind::Sync),
     );
 
-    let (sender, mut receiver) = oneshot::channel();
+    let (sender, receiver) = oneshot::channel();
     let offloaded_to = dispatch_input
         .ordinary_offloaded_target()
         .and_then(header_value);
@@ -1249,37 +1093,56 @@ async fn invoke(state: AppState, name: String, request: Request) -> Response {
         dispatch,
         generation,
         input: dispatch_input,
-        idempotency_header: None,
+        idempotency_header: idempotency_key.as_deref().and_then(header_value),
         trace_id: trace_id(&headers),
         started_at: SystemTime::now(),
         kind: crate::invocation::InvocationKind::Sync,
     };
     drop(headers);
-    if let Err(error) = state
-        .invocation()
-        .spawn_execution(context, ownership, sender, None)
+    if let Err(error) =
+        state
+            .invocation()
+            .spawn_execution(context, ownership, sender, claim.as_mut())
     {
         drop(waiter_guard);
         return admission_response(error);
     }
 
+    drop(claim);
+    wait_for_sync_result(
+        &state,
+        &name,
+        &execution_id,
+        caller_timeout,
+        receiver,
+        waiter_guard,
+        offloaded_to,
+    )
+    .await
+}
+
+async fn wait_for_sync_result(
+    state: &AppState,
+    name: &str,
+    execution_id: &str,
+    caller_timeout: u64,
+    mut receiver: oneshot::Receiver<Arc<TerminalAnswer>>,
+    waiter_guard: crate::invocation::WaiterGuard,
+    offloaded_to: Option<HeaderValue>,
+) -> Response {
     let waited = tokio::time::timeout(Duration::from_millis(caller_timeout), &mut receiver).await;
     drop(waiter_guard);
     match waited {
-        Ok(Ok(answer)) => fresh_sync_waiter_response(&state, &execution_id, &answer, offloaded_to),
+        Ok(Ok(answer)) => fresh_sync_waiter_response(state, execution_id, &answer, offloaded_to),
         Ok(Err(_)) => api_error(
             StatusCode::BAD_GATEWAY,
             "EXTERNAL_ERROR",
             "Execution failed before publishing a result",
         ),
-        Err(_) => caller_timeout_response(&state, &name, &execution_id),
+        Err(_) => caller_timeout_response(state, name, execution_id),
     }
 }
 
-/// Waits for a pending or unresolved keyed lookup, registering the wake future
-/// before each recheck so a transition cannot be lost. The wait is bounded by
-/// the function's own timeout, not the caller's later result budget. No reactor
-/// thread is blocked: the future yields on `Notify` or the remaining deadline.
 /// Counts the first Live/Settled/Gone replay observation for one request. The
 /// sync lookup loop can re-read after a lost subscription race; the request-local
 /// flag keeps the replay counter at one, matching Java's `replayOf`.
@@ -1296,6 +1159,10 @@ fn record_replay_once(
     *counted = true;
 }
 
+/// Waits for a pending or unresolved keyed lookup, registering the wake future
+/// before each recheck so a transition cannot be lost. The wait is bounded by
+/// the function's own timeout, not the caller's later result budget. No reactor
+/// thread is blocked: the future yields on `Notify` or the remaining deadline.
 async fn resolve_keyed_lookup(
     state: &AppState,
     name: &str,
@@ -1602,7 +1469,7 @@ async fn enqueue_async(
     ingress: IngressInvocation<'_>,
     dispatch: DispatchSpec,
     generation: u64,
-    mut metadata: Option<BTreeMap<String, String>>,
+    metadata: Option<BTreeMap<String, String>>,
 ) -> Response {
     let config = state.config();
     if !config.async_enabled {
@@ -1628,8 +1495,8 @@ async fn enqueue_async(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
 
-    if let Some(key) = idempotency_key {
-        let lookup = resolve_keyed_lookup(&state, &name, &key, dispatch.timeout_ms).await;
+    let mut claim = if let Some(key) = idempotency_key.as_deref() {
+        let lookup = resolve_keyed_lookup(&state, &name, key, dispatch.timeout_ms).await;
         match lookup {
             KeyedLookup::Busy => return key_in_use(),
             KeyedLookup::Closed => return service_unavailable(),
@@ -1676,50 +1543,14 @@ async fn enqueue_async(
                 drop(headers);
                 return enqueue_response(&execution_id, None);
             }
-            KeyedLookup::Fresh { token } => {
-                let mut claim = state.invocation().keyed_claim(&name, &key, token);
-                let input_bytes = match validate_input(input, config) {
-                    Ok(bytes) => bytes,
-                    Err(reason) => {
-                        return api_error(
-                            StatusCode::BAD_REQUEST,
-                            "BAD_REQUEST",
-                            &format!("Invocation input rejected: {reason}"),
-                        );
-                    }
-                };
-                let dispatch_input =
-                    match dispatch_input(&dispatch, input, metadata.take(), &headers) {
-                        Ok(input) => input,
-                        Err(_) => return bad_request(),
-                    };
-                drop(ingress);
-                let result = admit_queued(
-                    &state,
-                    &name,
-                    dispatch,
-                    generation,
-                    dispatch_input,
-                    input_bytes,
-                    true,
-                    None,
-                    Some(key),
-                    Some(&mut claim),
-                    trace,
-                    crate::invocation::InvocationKind::Async,
-                )
-                .await;
-                drop(claim);
-                return match result {
-                    Ok((execution_id, _)) => enqueue_response(&execution_id, None),
-                    Err(error) => admission_response(error),
-                };
-            }
+            KeyedLookup::Fresh { token } => Some(state.invocation().keyed_claim(&name, key, token)),
             KeyedLookup::Pending | KeyedLookup::Unresolved => {
                 unreachable!("resolve_keyed_lookup waits until a non-transient state")
             }
         }
-    }
+    } else {
+        None
+    };
 
     let input_bytes = match validate_input(input, config) {
         Ok(bytes) => bytes,
@@ -1731,7 +1562,7 @@ async fn enqueue_async(
             );
         }
     };
-    let dispatch_input = match dispatch_input(&dispatch, input, metadata.take(), &headers) {
+    let dispatch_input = match dispatch_input(&dispatch, input, metadata, &headers) {
         Ok(input) => input,
         Err(_) => return bad_request(),
     };
@@ -1745,12 +1576,13 @@ async fn enqueue_async(
         input_bytes,
         true,
         None,
-        None,
-        None,
+        idempotency_key,
+        claim.as_mut(),
         trace,
         crate::invocation::InvocationKind::Async,
     )
     .await;
+    drop(claim);
     match result {
         Ok((execution_id, _)) => enqueue_response(&execution_id, None),
         Err(error) => admission_response(error),

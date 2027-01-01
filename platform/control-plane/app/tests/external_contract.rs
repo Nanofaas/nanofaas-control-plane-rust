@@ -101,11 +101,16 @@ async fn m1_fixture_cases_pass() {
     }
 
     // Java #387 removed the endpoint fallback. All three fixtures register
-    // "fn" without a provider and now share the original no-endpoint error.
-    let no_provider = selected
+    // "fn" and must refuse it before the endpoint receives any work.
+    let mut deployment = selected
         .iter()
         .find(|case| case.id == "register-deployment-no-endpoint")
-        .expect("missing provider oracle");
+        .expect("missing provider oracle")
+        .expected
+        .clone();
+    if cfg!(feature = "container-deployment-provider") {
+        deployment.json_subset = Some(common::deployment_refusal("fn", "img:latest"));
+    }
     // The pinned Java oracle predates removal of LOCAL from the public enum.
     let bad_request = selected
         .iter()
@@ -114,9 +119,9 @@ async fn m1_fixture_cases_pass() {
     for case in &selected {
         let expected = match case.id.as_str() {
             "register-explicit-local" => &bad_request.expected,
-            "register-omitted-execution-mode" | "register-explicit-deployment-with-endpoint" => {
-                &no_provider.expected
-            }
+            "register-omitted-execution-mode"
+            | "register-explicit-deployment-with-endpoint"
+            | "register-deployment-no-endpoint" => &deployment,
             _ => &case.expected,
         };
         run_case(case, expected.clone()).await;

@@ -23,7 +23,6 @@ pub(crate) use nanofaas_execution_runtime::deployment::ProvisionResult;
 
 /// Observed replica counts returned by a provider.
 #[cfg(any(
-    test,
     feature = "k8s-deployment-provider",
     feature = "container-deployment-provider",
     feature = "containerd-backend"

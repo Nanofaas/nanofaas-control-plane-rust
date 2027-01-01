@@ -956,11 +956,7 @@ async fn s7_unsupported_rejections_do_not_admit_dispatch_or_mutate() {
     )
     .await;
     assert_eq!(response.status, 503, "DEPLOYMENT: {}", response.text());
-    assert_eq!(response.json()["error"], "SERVICE_UNAVAILABLE");
-    assert_eq!(
-        response.json()["message"],
-        "No managed deployment provider available for function 'dep'"
-    );
+    assert_eq!(response.json(), common::deployment_refusal("dep", "img"));
     assert_eq!(
         request(server.api_addr, "GET", "/v1/functions/dep", &[], &[])
             .await

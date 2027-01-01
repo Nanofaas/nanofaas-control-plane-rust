@@ -5,7 +5,6 @@
 mod common;
 
 #[cfg(feature = "async-queue")]
-#[allow(dead_code)]
 #[path = "support/kubernetes_http_fixture.rs"]
 mod scripted_http;
 

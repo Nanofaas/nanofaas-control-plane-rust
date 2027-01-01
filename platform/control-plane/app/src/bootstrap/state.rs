@@ -1549,7 +1549,13 @@ impl AppState {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        any(
+            feature = "k8s-deployment-provider",
+            feature = "container-deployment-provider"
+        )
+    ))]
     pub(crate) fn autoscale_target(&self, name: &str) -> Option<crate::registry::AutoscaleTarget> {
         self.with_registry(|registry| {
             crate::registry::AutoscaleTarget::read(registry.replica_target(name).ok()?)
@@ -1581,14 +1587,12 @@ impl AppState {
         self.with_registry(|registry| registry.list())
     }
 
-    #[cfg(any(
-        test,
-        all(
-            feature = "p2p-membership-preview",
-            any(
-                feature = "k8s-deployment-provider",
-                feature = "container-deployment-provider"
-            )
+    #[cfg(all(
+        feature = "p2p-membership-preview",
+        any(
+            test,
+            feature = "k8s-deployment-provider",
+            all(unix, feature = "container-deployment-provider")
         )
     ))]
     pub(crate) async fn node_image_inventory(
